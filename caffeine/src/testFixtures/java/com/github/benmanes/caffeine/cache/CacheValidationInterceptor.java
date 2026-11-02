@@ -95,6 +95,7 @@ public final class CacheValidationInterceptor implements InvocationInterceptor {
   }
 
   /** Returns the {@link CacheContext} from the environment. */
+  @SuppressWarnings("deprecation")
   private static Optional<CacheContext> findCacheContext(
       ReflectiveInvocationContext<?> invocationContext, ExtensionContext extensionContext) {
     for (var argument : invocationContext.getArguments()) {
@@ -102,6 +103,7 @@ public final class CacheValidationInterceptor implements InvocationInterceptor {
         return Optional.of((CacheContext) argument);
       }
     }
+    @SuppressWarnings("NullAway")
     var key = CacheProvider.getStoreKey(invocationContext.getArguments());
     return (key == null)
         ? Optional.empty()
@@ -191,12 +193,14 @@ public final class CacheValidationInterceptor implements InvocationInterceptor {
     if (invocationContext.getArguments().stream().anyMatch(CacheContext.class::isInstance)) {
       return; // not stored
     }
+    @SuppressWarnings("NullAway")
     var key = CacheProvider.getStoreKey(invocationContext.getArguments());
     if (key == null) {
       return;
     }
     @Var var extension = extensionContext;
     for (;;) {
+      @SuppressWarnings("deprecation")
       var cacheContext = extension.getStore(NAMESPACE).remove(key, CacheContext.class);
       if (cacheContext != null) {
         return;

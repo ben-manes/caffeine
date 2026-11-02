@@ -16,10 +16,11 @@
 package com.github.benmanes.caffeine.cache;
 
 import static com.google.common.base.Preconditions.checkNotNull;
-import static com.google.common.collect.ImmutableList.toImmutableList;
+import static java.util.stream.Collectors.toCollection;
 import static org.junit.jupiter.params.provider.Arguments.argumentSet;
 import static org.junit.platform.commons.support.AnnotationSupport.findAnnotation;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
@@ -79,6 +80,7 @@ public final class CacheProvider implements ArgumentsProvider {
    * Returns the test case parameters based on the method parameter types or an empty array if
    * incompatible.
    */
+  @SuppressWarnings("deprecation")
   @SuppressFBWarnings("UCC_UNRELATED_COLLECTION_CONTENTS")
   private static @Nullable Arguments asTestCases(List<ParameterDeclaration> parameters,
       ExtensionContext extension, CacheContext context) {
@@ -133,15 +135,16 @@ public final class CacheProvider implements ArgumentsProvider {
 
   /** Returns a key to the invocation's {@link CacheContext}, or null if not applicable. */
   @SuppressWarnings("SequencedCollectionGetFirst")
-  public static @Nullable Object getStoreKey(List<Object> arguments) {
+  public static @Nullable Object getStoreKey(List<@Nullable Object> arguments) {
     if (arguments.isEmpty()) {
       return null;
     } else if (arguments.size() == 1) {
-      return Equivalence.identity().wrap(arguments.get(0));
+      var argument = arguments.get(0);
+      return (argument == null) ? null : Equivalence.identity().wrap(argument);
     }
     return arguments.stream()
-        .map(Equivalence.identity()::wrap)
-        .collect(toImmutableList());
+        .map(argument -> (argument == null) ? null : Equivalence.identity().wrap(argument))
+        .collect(toCollection(() -> new ArrayList<>(arguments.size())));
   }
 
   /** Returns if the test parameters requires an asynchronous cache. */

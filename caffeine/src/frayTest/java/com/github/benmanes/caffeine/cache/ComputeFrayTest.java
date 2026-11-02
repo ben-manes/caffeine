@@ -31,7 +31,7 @@ import com.google.common.testing.FakeTicker;
 
 /** Fray concurrency tests for Caffeine's compute/merge exception handling paths. */
 @ExtendWith(FrayTestExtension.class)
-@SuppressWarnings({"CheckReturnValue", "FutureReturnValueIgnored", "PMD.ExceptionAsFlowControl"})
+@SuppressWarnings({"CheckReturnValue", "FutureReturnValueIgnored"})
 final class ComputeFrayTest {
 
   @FrayTest(iterations = 10_000, resetClassLoaderPerIteration = false)

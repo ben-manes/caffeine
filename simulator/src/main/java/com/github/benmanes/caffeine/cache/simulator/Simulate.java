@@ -148,6 +148,7 @@ public final class Simulate implements Runnable {
   }
 
   private static final class LongPreprocessor implements IParameterPreprocessor {
+    @SuppressWarnings("PMD.ReplaceJavaUtilVector")
     @Override public boolean preprocess(Stack<String> args,
         CommandSpec commandSpec, ArgSpec argSpec, Map<String, Object> info) {
       if (!args.isEmpty()) {

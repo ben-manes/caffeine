@@ -98,7 +98,7 @@ SKILLS_DEFAULT=(
 
 # lane := <report-dir>|<engine>|<model>|<effort>
 LANES_DEFAULT=(
-  "fable-5.1|claude|fable|max"
+  "fable-5.2|claude|fable|max"
   "opus-5.5|claude|opus|max"
   "gpt-6-astra|codex||ultra"
 )

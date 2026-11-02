@@ -110,7 +110,7 @@ jobs:
       JAVA_VERSION: ${{ matrix.jdk.java }}
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@dc2769abcc0fcfbadfc1df54081c1608579ef6b2 # v2.22.2
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
           disable-sudo: true
           egress-policy: block
@@ -140,7 +140,7 @@ jobs:
     if: github.event.repository.fork == false
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@dc2769abcc0fcfbadfc1df54081c1608579ef6b2 # v2.22.2
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
           disable-sudo-and-containers: true
           egress-policy: block
@@ -148,34 +148,34 @@ jobs:
       - name: Publish JMH benchmarks
         run: |
           {
-            echo '#### [Compute](https://jmh.morethan.io/?gists=511298014cc5629cbc5e57f09fd4c430)'
+            echo '#### [Compute](https://mlangc.github.io/jmh-visualizer/?gist=511298014cc5629cbc5e57f09fd4c430)'
             echo -n 'This benchmark that evaluates the overhead due to locking when the entry is '
             echo -n 'present. The scenarios graphed are all threads retrieving a single entry '
             echo -n '("sameKey") and threads retrieving different keys based on a Zipf '
             echo -n 'distribution ("spread").'
             echo -e '\n'
-            echo '#### [Get/Put](https://jmh.morethan.io/?gists=b231cf57cf8e144e2247716e777edcf3)'
+            echo '#### [Get/Put](https://mlangc.github.io/jmh-visualizer/?gist=b231cf57cf8e144e2247716e777edcf3)'
             echo -n 'A benchmark that evaluates the read/write performance of a cache. The cache '
             echo -n 'is prepopulated for a 100% hit rate and a Zipf distribution of keys is used '
             echo -n 'to mimic application usage patterns.'
             echo -e '\n'
-            echo '#### [Put/Remove](https://jmh.morethan.io/?gists=1359c399cb717e81976ee635c513340b)'
+            echo '#### [Put/Remove](https://mlangc.github.io/jmh-visualizer/?gist=1359c399cb717e81976ee635c513340b)'
             echo -n 'A benchmark that evaluates the insert/update/remove performance of a cache. '
             echo -n 'A Zipf distribution of keys is used but it is unpredictable if the entry is '
             echo -n 'present given the competing operations.'
             echo -e '\n'
-            echo '#### [Eviction](https://jmh.morethan.io/?gists=2f5b54540c2e67edc0d1a7f28a1139f5)'
+            echo '#### [Eviction](https://mlangc.github.io/jmh-visualizer/?gist=2f5b54540c2e67edc0d1a7f28a1139f5)'
             echo -n 'A benchmark that evaluates the evictions rate by always inserting a new entry.'
             echo -e '\n'
-            echo '#### [FrequencySketch](https://jmh.morethan.io/?gists=f93df1b66aa210bc23a1e672ef9bee16)'
+            echo '#### [FrequencySketch](https://mlangc.github.io/jmh-visualizer/?gist=f93df1b66aa210bc23a1e672ef9bee16)'
             echo -n 'A benchmark that evaluates the performance of a frequency sketch for use by '
             echo -n 'size eviction.'
             echo -e '\n'
-            echo '#### [TimerWheel](https://jmh.morethan.io/?gists=9abafdbc76fe34c0e63cef386b0b9ac0)'
+            echo '#### [TimerWheel](https://mlangc.github.io/jmh-visualizer/?gist=9abafdbc76fe34c0e63cef386b0b9ac0)'
             echo -n 'A benchmark that evaluates the performance of the timer wheel for use by '
             echo -n 'variable expiration.'
             echo -e '\n'
-            echo '#### [HotEntry](https://jmh.morethan.io/?gists=ce914bff9f87030ba395b0c1c8e927f6)'
+            echo '#### [HotEntry](https://mlangc.github.io/jmh-visualizer/?gist=ce914bff9f87030ba395b0c1c8e927f6)'
             echo -n 'A benchmark that evaluates the performance of a hot entry.'
             echo -e '\n'
             echo -e '---'

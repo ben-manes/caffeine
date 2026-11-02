@@ -13,11 +13,11 @@ dependencies {
   implementation(libs.bundles.hibernate)
   implementation(libs.caffeine)
 
-  runtimeOnly(libs.bundles.log4j2)
+  runtimeOnly(libs.slf4j.simple)
   runtimeOnly(libs.h2)
 
-  testImplementation(libs.truth)
   testImplementation(libs.junit.jupiter)
+  testImplementation(libs.truth)
 }
 
 testing.suites {

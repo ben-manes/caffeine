@@ -409,7 +409,6 @@ final class RefreshAfterWriteFrayTest {
    * catch-commit-rethrow path that makes the phantom eviction real. The refresh must not leave a
    * registration behind nor double-count the removal, whichever order the two commits land in.
    */
-  @SuppressWarnings("PMD.ExceptionAsFlowControl")
   @FrayTest(iterations = 10_000, resetClassLoaderPerIteration = false)
   void completion_racingExpiredComputeThrow() throws InterruptedException {
     var ticker = new FakeTicker();

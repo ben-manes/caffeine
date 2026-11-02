@@ -16,8 +16,8 @@ plugins {
   idea
   eclipse
   id("me.champeau.jmh")
-  id("io.morethan.jmhreport")
   id("java-library.caffeine")
+  id("io.github.mlangc.jmhreport")
 }
 
 val asyncProfiler = configurations.register("asyncProfiler")
@@ -86,13 +86,12 @@ jmh {
   }
 
   // Benchmark parameters: Separated by '&' for parameter types, and ',' for multiple values
-  benchmarkParameters = providers.gradleProperty("benchmarkParameters").flatMap { params ->
-    val parameters = objects.mapProperty<String, ListProperty<String>>()
-    parameters.value(params.split("&").associate { token ->
+  benchmarkParameters = providers.gradleProperty("benchmarkParameters").map { params ->
+    params.split("&").associate { token ->
       val param = token.split("=")
       require(param.size == 2) { "Expected two parts but was ${param.size} in $token" }
-      param[0] to objects.listProperty<String>().value(param[1].split(","))
-    })
+      param[0] to param[1].split(",")
+    }
   }.orElse(emptyMap())
 
   javaLauncher = javaToolchains.launcherFor {

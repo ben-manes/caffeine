@@ -1,0 +1,2 @@
+# JBoss Logging chooses SLF4J automatically only when Logback is present
+org.jboss.logging.Slf4jLoggerProvider

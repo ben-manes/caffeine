@@ -70,7 +70,7 @@ class CaffeinatedGuavaCache<K, V> implements Cache<K, V>, Serializable {
   }
 
   @Override
-  @SuppressWarnings({"PMD.ExceptionAsFlowControl", "PMD.PreserveStackTrace"})
+  @SuppressWarnings("PMD.PreserveStackTrace")
   public V get(K key, Callable<? extends @Nullable V> valueLoader) throws ExecutionException {
     requireNonNull(valueLoader);
     try {
