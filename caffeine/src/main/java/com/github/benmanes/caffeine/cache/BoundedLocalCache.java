@@ -2048,34 +2048,34 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
         climber().recordMiss();
       }
 
-      // ignore out-of-order write operations
-      boolean isAlive;
+      // a removal may precede this task; make its node dead to release the weight charged above
       synchronized (node) {
-        isAlive = node.isAlive();
+        if (!node.isAlive()) {
+          makeDead(node);
+          return;
+        }
       }
-      if (isAlive) {
-        if (expiresAfterWrite()) {
-          writeOrderDeque().offerLast(node);
+      if (expiresAfterWrite()) {
+        writeOrderDeque().offerLast(node);
+      }
+      if (expiresVariable()) {
+        timerWheel().schedule(node);
+      }
+      if (evicts()) {
+        var keyRef = node.getKeyReferenceOrNull();
+        if ((keyRef != null) && node.isAlive()) {
+          frequencySketch().increment(keyRef);
         }
-        if (expiresVariable()) {
-          timerWheel().schedule(node);
-        }
-        if (evicts()) {
-          var keyRef = node.getKeyReferenceOrNull();
-          if ((keyRef != null) && node.isAlive()) {
-            frequencySketch().increment(keyRef);
-          }
-          if (weight > windowMaximum()) {
-            accessOrderWindowDeque().offerFirst(node);
-          } else {
-            accessOrderWindowDeque().offerLast(node);
-          }
-          if (weight > maximum()) {
-            evictEntry(node, RemovalCause.SIZE, expirationTicker().read());
-          }
-        } else if (expiresAfterAccess()) {
+        if (weight > windowMaximum()) {
+          accessOrderWindowDeque().offerFirst(node);
+        } else {
           accessOrderWindowDeque().offerLast(node);
         }
+        if (weight > maximum()) {
+          evictEntry(node, RemovalCause.SIZE, expirationTicker().read());
+        }
+      } else if (expiresAfterAccess()) {
+        accessOrderWindowDeque().offerLast(node);
       }
     }
   }

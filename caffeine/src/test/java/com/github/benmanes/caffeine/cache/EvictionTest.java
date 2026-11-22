@@ -22,6 +22,7 @@ import static com.github.benmanes.caffeine.cache.CacheSpec.Expiration.AFTER_ACCE
 import static com.github.benmanes.caffeine.cache.CacheSpec.Expiration.AFTER_WRITE;
 import static com.github.benmanes.caffeine.cache.CacheSpec.Expiration.VARIABLE;
 import static com.github.benmanes.caffeine.cache.CacheSubject.assertThat;
+import static com.github.benmanes.caffeine.cache.RemovalCause.EXPLICIT;
 import static com.github.benmanes.caffeine.cache.RemovalCause.SIZE;
 import static com.github.benmanes.caffeine.testing.Awaits.await;
 import static com.github.benmanes.caffeine.testing.ConcurrentTestHarness.executor;
@@ -219,6 +220,36 @@ final class EvictionTest {
     if (context.isCaffeine()) {
       assertThat(context).stats().evictionWeight(20);
     }
+  }
+
+  @ParameterizedTest
+  @CacheSpec(implementation = Implementation.Caffeine, population = Population.EMPTY,
+      compute = Compute.SYNC, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      maximumSize = Maximum.ONE_FIFTY, weigher = CacheWeigher.VALUE,
+      removalListener = Listener.MOCKITO, executor = CacheExecutor.DIRECT)
+  void evict_weighted_removedBeforeInsertApplied(Cache<Int, Int> cache,
+      CacheContext context, Eviction<Int, Int> eviction) {
+    // An insert of 1000 is removed before the policy applies it. Nothing the policy holds exceeds
+    // the maximum, so the other entries stay
+    var others = putOthers(cache);
+    var releaseLock = holdEvictionLock(eviction);
+    cache.put(context.absentKey(), Int.valueOf(1000));
+
+    var arrived = new AtomicBoolean();
+    var release = new AtomicBoolean();
+    parkOnRemoval(context, Int.valueOf(1000), EXPLICIT, arrived, release);
+    var remover = CompletableFuture.runAsync(() ->
+        cache.asMap().computeIfPresent(context.absentKey(), (k, v) -> null), executor);
+    await().untilTrue(arrived);
+
+    releaseLock.run();
+    cache.cleanUp();
+    release.set(true);
+    remover.join();
+    cache.cleanUp();
+
+    assertThat(cache).containsExactlyEntriesIn(others);
+    assertThat(context).hasWeightedSize(100);
   }
 
   @ParameterizedTest
@@ -1746,5 +1777,50 @@ final class EvictionTest {
       release.set(true);
       writer.join();
     }
+  }
+
+  /** Adds ten entries that weigh 10 each and returns them. */
+  private static Map<Int, Int> putOthers(Cache<Int, Int> cache) {
+    var others = new HashMap<Int, Int>();
+    for (int i = 0; i < 10; i++) {
+      others.put(Int.valueOf(i), Int.valueOf(10));
+    }
+    cache.putAll(others);
+    return others;
+  }
+
+  /**
+   * Parks the writer that notifies the removal of {@code value} for {@code cause}, which it does
+   * before it queues the task for its write, until {@code release} is set.
+   */
+  private static void parkOnRemoval(CacheContext context, Int value,
+      RemovalCause cause, AtomicBoolean arrived, AtomicBoolean release) {
+    doAnswer(invocation -> {
+      if ((invocation.<RemovalCause>getArgument(2) == cause)
+          && value.equals(invocation.getArgument(1))) {
+        arrived.set(true);
+        await().untilTrue(release);
+      }
+      return null;
+    }).when(context.removalListener()).onRemoval(any(), any(), any());
+  }
+
+  /**
+   * Holds the eviction lock in a policy snapshot, so that writes leave their tasks buffered, and
+   * returns the action that releases it.
+   */
+  private static Runnable holdEvictionLock(Eviction<Int, Int> eviction) {
+    var held = new AtomicBoolean();
+    var release = new AtomicBoolean();
+    var snapshot = CompletableFuture.supplyAsync(() -> eviction.coldest(entries -> {
+      held.set(true);
+      await().untilTrue(release);
+      return true;
+    }), executor);
+    await().untilTrue(held);
+    return () -> {
+      release.set(true);
+      snapshot.join();
+    };
   }
 }

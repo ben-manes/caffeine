@@ -73,6 +73,8 @@ paths:
   pins refresh of an unfulfilled bulk key.
 - `fillProxies` fills a batch's proxies one at a time on the thread running the completer, and
   each completion can run that proxy's non-async dependent actions before the next proxy is filled.
+  It runs before the unrequested entries are stored, by design; see
+  [refresh internals](../docs/design-decisions.md#refresh-internals).
   A dependent running inline in this loop that waits for a sibling proxy, directly or through a
   `synchronous()` read of its key, waits on its own completer. The batch stalls until that wait
   ends or the sibling is completed elsewhere. No fill order avoids this hazard of blocking in a

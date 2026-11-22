@@ -2108,7 +2108,15 @@ for it. The asynchronous bulk load does not stomp a write to a requested key tha
 load: `fillProxies` completes the proxy the write displaced, so the caller receives the loaded
 value, the cache keeps the write, and the write's `REPLACED` notification carries the loaded value.
 Unrequested keys it returns are stored with `put` and do stomp such a write, or another caller's
-in-flight load of that key, whose waiters keep their own result.
+in-flight load of that key, whose waiters keep their own result. The completer fills the requested
+proxies before it stores the unrequested keys, so the values that callers wait for are not delayed
+behind those writes, which can be many and can wait on another computation's bin. A caller that
+obtained a requested key's future while the load was in flight, or that future's dependent action,
+can therefore write an unrequested key before the load stores it and have the write stomped, the
+same accepted race as a write during the load; the future that `getAll` returns completes after the
+stores. Storing the unrequested keys first was declined: it narrows that race without closing it,
+delays every requested value behind every extra write, and hangs a computation on an unrequested key
+whose function waits for a requested one.
 
 **`doComputeIfAbsent`'s new-node path preserves a racing refresh on a weigher/expiry throw —
 by design; don't add a `discardRefresh` there.** It discards on a clean value return (a real

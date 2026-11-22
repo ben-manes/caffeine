@@ -279,14 +279,21 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
   weight when an oversize insert is rewritten small before the drain (puts of 1000 then 1).
   `weight` and `policyWeight` are owned by
   different locking protocols, so the replay is inherent, and the javadoc's "may evict an
-  entry before this limit is exceeded" covers the result. The price is an extra miss on a
-  self-healing transient. Deciding either task's check from `node.getWeight()` closes only
-  that path: the same replay inflates the global `weightedSize` across drain cycles and
-  evicts through `evictEntries` instead, measured still losing the entry in 2 of 3
-  default-executor runs, so it is a special case rather than a repair. Resurrecting a victim
-  when size eviction no longer holds has the same gap, and does nothing for an update that
-  is not itself oversize and pushes other entries out. Weight-0 pinning is unaffected, which
-  is the case that would have made it more than premature eviction.
+  entry before this limit is exceeded" covers the result. The transient heals itself, but it is not
+  only an extra miss: `makeDead` takes back the node's new weight rather than the replayed one, and
+  the next pass evicts every other entry to cover the excess, which no deque holds; a rewrite to
+  weight 0 does the same. Deciding either task's check from `node.getWeight()` closes only that
+  path: the same replay inflates the global `weightedSize` across drain cycles and evicts through
+  `evictEntries` instead, measured still losing the entry in 2 of 3 default-executor runs, so it is
+  a special case rather than a repair. Resurrecting a victim when size eviction no longer holds has
+  the same gap, and does nothing for an update that is not itself oversize and pushes other entries
+  out. Taking back the policy weight in `makeDead`, paired with an `isDead` guard in `UpdateTask`,
+  closes all but the weight-0 rewrite and was declined: it rewrites the documented pairing of the
+  two weight fields for a partial repair. Weight-0 pinning is unaffected for the pinned key itself.
+- `AddTask` taking the node's monitor to read `isAlive()`, so maintenance waits on a slow
+  computation of a just-inserted key. The read needs the monitor: `isAlive()` reads the key
+  reference with opaque access, which promises no fresh value, and retirement writes it under that
+  monitor. A computation that holds it long is outside `compute`'s "short and simple".
 - `lock()`'s timed retry never reaching its uninterruptible fallback while another thread
   re-interrupts the writer faster than it loops, since `tryLock` checks the flag before trying.
   The loop rides out ordinary interrupts and restores the flag; a storm is a constructed trigger,
@@ -992,6 +999,17 @@ Read `jsr107-conformance.md`'s topic sections with this section.
   mutable subclass is copied shallowly. The subclass breaks the declared type's immutability.
 - `JavaSerializationCopier` defining a proxy class in the manager's loader, which fails for a
   non-public interface from another loader when Caffeine is loaded above that loader. No report.
+- A stored legacy date type changing itself under the copier or the cache's own comparisons.
+  `Calendar` swaps its zone and `SimpleTimeZone` rewrites its rules while serialized, and a `Date`
+  left unnormalized by a deprecated setter normalizes itself on its first `getTime()`, so under
+  store-by-value a concurrent comparison or copy of the stored instance can see the change (a
+  duplicate key, a stranded entry, a failed conditional write, a zone left rewritten, a copy with
+  the old time). These types are not thread-safe and `java.time` replaces them. A calendar or zone
+  reaches serialization only inside the application's own key or value class, since a top-level
+  `GregorianCalendar` is cloned. Cloning them through `ObjectOutputStream.replaceObject`, a
+  `SimpleTimeZone` deep-copy strategy, and copying a `Date` by its instant were declined. The
+  strategies match the exact class, which is why the dead `Calendar.class` entry became
+  `GregorianCalendar.class`.
 - A deserialized `CaffeineConfiguration` not equal to its original, as the default factories are
   method-reference lambdas with identity equality. Nothing compares a round-tripped configuration.
 
