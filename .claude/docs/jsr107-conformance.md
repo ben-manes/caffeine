@@ -1069,10 +1069,18 @@ Compose every outcome onto `dispatcher.chainSynchronous()`, so a failed load, a 
 checked exception included, is notified after its committed entries' synchronous listeners, with
 a listener failure suppressed onto the load's. Do not move it to an untracked continuation or
 join the chain in the load body: a single-thread executor must be released to run the listener
-dispatch. A stuck listener, or a CompletionListener that invokes `close()` directly or indirectly
-(self-close), waits out the ten-second timeout, reported as TimeoutException. An `Error` from
-`executor.execute` is governed by standing executor/JVM-Error principles; the bounded await ensures
-it does not hang indefinitely. The bounded await does not promise that timed-out work has stopped.
+dispatch. A chain still pending when the load ends is completed by the batch's last listener
+dispatch, and the notification then runs as an executor task rather than inside that completion. A
+write that another thread made to a batch key during the load queued its event behind that dispatch,
+and it fires only once the completion returns, so a CompletionListener that reads the key through
+read-through, or writes it, would wait forever on its own stack, as would every later
+synchronous-listener operation on that key. A chain already done notifies in place, and so does a
+notification whose submission throws, which is logged; an owned `AbortPolicy` pool throws once
+`close()` has shut it down. A stuck listener, or a CompletionListener that invokes `close()`
+directly or indirectly (self-close), waits out the ten-second timeout, reported as TimeoutException.
+An `Error` from `executor.execute` when `loadAll` submits the load is governed by standing
+executor/JVM-Error principles; the bounded await ensures it does not hang indefinitely. The bounded
+await does not promise that timed-out work has stopped.
 A loader `Error` during `Cache.loadAll` never notifies the RI's `CompletionListener` (its runnable
 catches only `Exception`), where Caffeine and Hazelcast deliver `onException(CacheLoaderException)`;
 a `CompletionListenerFuture` on the RI would block forever.
@@ -1084,7 +1092,9 @@ not see the cache at all once the first closer deregistered it; the spec does no
 wait for another, and this is accepted; an awaited listener that reads the configuration
 would otherwise wait out the timeout. Pins: `CacheProxyTest.loadAll_loaderFailure_notifiesListener`,
 `loadAll_storeFailsMidway_notifiesAfterSynchronousListeners`,
-`close_awaitsInFlightLoadAll`, `close_awaitsRejectedLoadAllNotification`, and
+`loadAll_completionListenerReadsKeyRemovedDuringStore_completes`,
+`close_awaitsInFlightLoadAll`, `close_awaitsRejectedLoadAllNotification`,
+`close_notifiesLoadAllWhoseListenerOutlastsShutdown`, and
 `close_awaitsListenerReadingConfiguration`.
 
 Manager close still holds its monitor across child close. A CompletionListener that looks up
@@ -1101,12 +1111,13 @@ its rejection handler. With a handler that drops work once the pool is shut down
 (`CallerRunsPolicy`, `DiscardPolicy`, `DiscardOldestPolicy`), an operation admitted before `close()`
 whose synchronous listener dispatch is submitted after the shutdown never has that dispatch run:
 its `put`, read-through `get` or `invoke` waits forever and ignores interrupts, and a `loadAll`
-caught the same way never notifies its CompletionListener while close waits out its timeout. This
-is accepted. The spec defines neither operations racing close nor executor shutdown, the handler is
-the application's choice, and a complete repair needs the operation-versus-close coordination
-rejected below (an `isShutdown()` check before submission only narrows the race). `AbortPolicy`
-surfaces the accepted `CacheEntryListenerException` instead, and a shared plain `Executor` is not
-shut down.
+caught the same way never notifies its CompletionListener while close waits out its timeout. So does
+a `loadAll` whose synchronous listeners are still running at the shutdown, since its notification
+task is then submitted after it. This is accepted. The spec defines neither operations racing close
+nor executor shutdown, the handler is the application's choice, and a complete repair needs the
+operation-versus-close coordination rejected below (an `isShutdown()` check before submission only
+narrows the race). `AbortPolicy` surfaces the accepted `CacheEntryListenerException` instead, and a
+shared plain `Executor` is not shut down.
 
 ### Racing operations and shutdown
 

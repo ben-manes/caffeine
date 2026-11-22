@@ -54,6 +54,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.slf4j.event.Level.WARN;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -134,9 +135,12 @@ import com.github.benmanes.caffeine.jcache.copy.Copier;
 import com.github.benmanes.caffeine.jcache.management.JmxRegistration;
 import com.github.benmanes.caffeine.jcache.processor.Action;
 import com.github.benmanes.caffeine.jcache.processor.EntryProcessorEntry;
+import com.github.valfirst.slf4jtest.TestLoggerFactory;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.Iterables;
 import com.google.common.collect.Iterators;
 import com.google.common.util.concurrent.MoreExecutors;
+import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import com.google.common.util.concurrent.UncheckedTimeoutException;
 
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
@@ -700,6 +704,97 @@ final class CacheProxyTest {
       }
       assertThat(created).containsExactly(KEY_1);
       verify(completion).onException(any(CacheLoaderException.class));
+    }
+  }
+
+  @Test
+  @SuppressFBWarnings("HES_LOCAL_EXECUTOR_SERVICE")
+  void loadAll_completionListenerReadsKeyRemovedDuringStore_completes() throws Exception {
+    // A removal committed while the load stores its batch queues its event behind the key's loaded
+    // one. When the loaded event's listener finishes last, the CompletionListener must not run
+    // inside that completion, where its read of the key waits for the removal's event, which is
+    // dispatched only once the completion returns
+    @SuppressWarnings("PMD.CloseResource")
+    var pool = Executors.newCachedThreadPool(new ThreadFactoryBuilder().setDaemon(true).build());
+    var counting = new AtomicBoolean();
+    var finished = new AtomicInteger();
+    Executor executor = task -> {
+      boolean counted = counting.get();
+      pool.execute(() -> {
+        task.run();
+        if (counted) {
+          finished.incrementAndGet();
+        }
+      });
+    };
+    var storePaused = new AtomicBoolean();
+    var letStoreProceed = new AtomicBoolean();
+    var copier = new Copier() {
+      @Override public <T> T copy(T object, ClassLoader classLoader) {
+        if (object.equals(VALUE_2) && !storePaused.getAndSet(true)) {
+          await().untilTrue(letStoreProceed);
+        }
+        return object;
+      }
+    };
+    var listenerEntered = new AtomicBoolean();
+    var letListenerProceed = new AtomicBoolean();
+    CacheOperationListener listener = Mockito.mock();
+    doAnswer(invocation -> {
+      listenerEntered.set(true);
+      await().untilTrue(letListenerProceed);
+      return null;
+    }).when(listener).onUpdated(any());
+    CacheLoader<Integer, Integer> loader = Mockito.mock();
+    when(loader.load(KEY_1)).thenReturn(VALUE_1);
+    when(loader.loadAll(anyIterable()))
+        .thenReturn(ImmutableMap.of(KEY_1, VALUE_1, KEY_2, VALUE_2));
+    try {
+      try (var fixture = JCacheFixture.builder()
+          .loading(config -> {
+            config.setReadThrough(true);
+            config.setExecutorFactory(() -> executor);
+            config.setCacheLoaderFactory(() -> loader);
+            config.setCopierFactory(() -> copier);
+            config.setStoreByValue(true);
+            config.addCacheEntryListenerConfiguration(new MutableCacheEntryListenerConfiguration<>(
+                () -> listener, /* filterFactory= */ null,
+                /* isOldValueRequired= */ false, /* isSynchronous= */ true));
+          }).build();
+          var cache = fixture.jcacheLoading()) {
+        cache.put(KEY_1, VALUE_3);
+
+        var read = new CompletableFuture<@Nullable Integer>();
+        counting.set(true);
+        cache.loadAll(Set.of(KEY_1, KEY_2), /* replaceExistingValues= */ true,
+            new CompletionListener() {
+              @Override public void onCompletion() {
+                read.complete(cache.get(KEY_1));
+              }
+              @Override public void onException(Exception e) {
+                read.completeExceptionally(e);
+              }
+            });
+
+        // the load replaces KEY_1, whose listener is held, and then pauses before storing KEY_2
+        await().untilTrue(listenerEntered);
+        await().untilTrue(storePaused);
+        var removal = new FutureTask<>(() -> cache.remove(KEY_1));
+        var remover = new Thread(removal);
+        remover.setDaemon(true);
+        remover.start();
+        await().until(() -> remover.getState() == WAITING);
+
+        // the load and KEY_2's listener finish, so KEY_1's listener is the batch's last to complete
+        letStoreProceed.set(true);
+        await().until(() -> finished.get() == 2);
+        letListenerProceed.set(true);
+
+        assertThat(read.get(5, TimeUnit.SECONDS)).isEqualTo(VALUE_1);
+        assertThat(removal.get()).isTrue();
+      }
+    } finally {
+      pool.shutdownNow();
     }
   }
 
@@ -2259,6 +2354,54 @@ final class CacheProxyTest {
       closeThread.join();
       loadAllThread.join();
       assertThat(listenerFinished.get()).isTrue();
+    }
+  }
+
+  @Test
+  @SuppressFBWarnings("HES_LOCAL_EXECUTOR_SERVICE")
+  void close_notifiesLoadAllWhoseListenerOutlastsShutdown() throws InterruptedException {
+    // close() shuts the owned executor down before it awaits the load, so the executor rejects the
+    // notification of a load whose synchronous listener is still running, and it runs in place
+    var logger = TestLoggerFactory.getTestLogger(CacheProxy.class);
+    logger.clearAll();
+    @SuppressWarnings("PMD.CloseResource")
+    var executor = Executors.newSingleThreadExecutor();
+    var listenerEntered = new AtomicBoolean();
+    var letListenerProceed = new AtomicBoolean();
+    CacheEntryCreatedListener<Integer, Integer> listener = events -> {
+      listenerEntered.set(true);
+      await().untilTrue(letListenerProceed);
+    };
+    var listenerConfig = new MutableCacheEntryListenerConfiguration<>(
+        /* listenerFactory= */ () -> listener, /* filterFactory= */ null,
+        /* isOldValueRequired= */ false, /* isSynchronous= */ true);
+    CompletionListener completion = Mockito.mock();
+    try {
+      try (var fixture = JCacheFixture.builder()
+          .configure(config -> {
+            config.setExecutorFactory(() -> executor);
+            config.addCacheEntryListenerConfiguration(listenerConfig);
+          }).build();
+          var cache = fixture.jcacheLoading()) {
+        cache.loadAll(Set.of(KEY_1), /* replaceExistingValues= */ false, completion);
+        await().untilTrue(listenerEntered);
+
+        var closeThread = new Thread(cache::close);
+        closeThread.start();
+        await().until(() -> closeThread.getState() == TIMED_WAITING);
+        assertThat(executor.isShutdown()).isTrue();
+
+        letListenerProceed.set(true);
+        closeThread.join();
+        verify(completion).onCompletion();
+
+        var event = Iterables.getOnlyElement(logger.getAllLoggingEvents());
+        assertThat(event.getLevel()).isEqualTo(WARN);
+        assertThat(event.getThrowable().orElseThrow())
+            .isInstanceOf(RejectedExecutionException.class);
+      }
+    } finally {
+      executor.shutdownNow();
     }
   }
 

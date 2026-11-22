@@ -307,7 +307,9 @@ public class CacheProxy<K, V> implements Cache<K, V> {
       failure = new CacheLoaderException(t);
     }
     var loadFailure = failure;
-    return dispatcher.chainSynchronous().<@Nullable Void>handle((listenerFailure, error) -> {
+    var chain = dispatcher.chainSynchronous();
+    Executor notifier = chain.isDone() ? Runnable::run : this::executeOrRun;
+    return chain.<@Nullable Void>handleAsync((listenerFailure, error) -> {
       var dispatchFailure = (error == null) ? listenerFailure : new CacheLoaderException(error);
       var outcome = suppress(loadFailure, dispatchFailure);
       if (outcome == null) {
@@ -316,7 +318,17 @@ public class CacheProxy<K, V> implements Cache<K, V> {
         listener.onException(outcome);
       }
       return null;
-    });
+    }, notifier);
+  }
+
+  /** Runs the task on the executor, or on this thread if the executor rejects it. */
+  private void executeOrRun(Runnable task) {
+    try {
+      executor.execute(task);
+    } catch (Throwable t) {
+      logger.log(Level.WARNING, "Exception thrown when submitting to executor", t);
+      task.run();
+    }
   }
 
   /** Performs the bulk load where the existing entries are replaced. */

@@ -157,7 +157,10 @@ adjudicating a finding; it records the accepted differences, boundaries, and tes
 - `inFlight` tracks explicit asynchronous work, including `loadAll`'s `CompletionListener`
   continuation. `loadAllAndNotify` returns that future; admission, submission failure handling,
   and retirement stay in `loadAll`. Compose every outcome, a failed load included, with
-  `chainSynchronous()`; never join it on the load executor. Do not add native refreshes to the
+  `chainSynchronous()`; never join it on the load executor. While the chain is pending, notify
+  from an executor task, in place and logged only if submitting it throws: the listener dispatch
+  that completes the chain may have a concurrent write's event queued behind it, which a
+  `CompletionListener` using that key would wait on. Do not add native refreshes to the
   barrier. Closed-cache event suppression uses dispatch's `isClosed()` check independently of the
   bounded await, which `close()` runs outside the configuration monitor after setting the closed
   flag under it. See [lifecycle](../docs/jsr107-conformance.md#lifecycle).
