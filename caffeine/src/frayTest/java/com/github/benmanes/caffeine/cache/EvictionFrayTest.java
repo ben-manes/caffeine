@@ -382,6 +382,34 @@ final class EvictionFrayTest {
   }
 
   /**
+   * An unbounded cache with a removal listener clears from a snapshot of its keys. A put and
+   * invalidate of another key can leave the map's count at zero while an entry is present, so the
+   * snapshot must traverse the map rather than trust its count.
+   */
+  @FrayTest(iterations = 10_000, resetClassLoaderPerIteration = false)
+  void clear_unbounded_concurrentPutAndInvalidate() throws InterruptedException {
+    Cache<Integer, Integer> cache = Caffeine.newBuilder()
+        .removalListener((key, value, cause) -> {})
+        .executor(Runnable::run)
+        .build();
+    cache.put(1, 1);
+
+    var threadA = new Thread(cache::invalidateAll);
+    var threadB = new Thread(() -> cache.put(2, 2));
+    var threadC = new Thread(() -> cache.invalidate(2));
+
+    threadA.start();
+    threadB.start();
+    threadC.start();
+    threadA.join();
+    threadB.join();
+    threadC.join();
+
+    assertThat(cache.getIfPresent(1)).isNull();
+    assertThat(cache).isValid();
+  }
+
+  /**
    * Two threads putting different new keys when the cache is at capacity. Both trigger eviction
    * and compete for evictionLock. The victim selection in evictFromMain reads deque state that
    * the other thread's AddTask may have modified.

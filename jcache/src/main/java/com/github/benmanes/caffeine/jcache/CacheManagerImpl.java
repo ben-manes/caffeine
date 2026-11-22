@@ -21,8 +21,9 @@ import java.lang.System.Logger;
 import java.lang.System.Logger.Level;
 import java.lang.ref.WeakReference;
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.Collection;
-import java.util.List;
+import java.util.Collections;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
@@ -186,10 +187,9 @@ public final class CacheManagerImpl implements CacheManager {
   }
 
   @Override
-  @SuppressWarnings("PreferredInterfaceType")
   public Collection<String> getCacheNames() {
     requireNotClosed();
-    return List.copyOf(caches.keySet());
+    return Collections.unmodifiableCollection(new ArrayList<>(caches.keySet()));
   }
 
   @Override

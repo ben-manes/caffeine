@@ -1539,6 +1539,17 @@ same way with no-op `complete`, `completeExceptionally`, and `cancel`. An execut
 maintenance by never running the task. `BoundedLocalCacheTest.cleanupTask_ignoreClear` pins the
 overrides.
 
+**`List.copyOf` can skip a concurrent collection.** Since JDK 21 it returns an empty list when
+`isEmpty()` is true, without traversing. A `ConcurrentHashMap` view's `isEmpty()` sums the map's
+counters without a lock, and `compute` updates them after releasing the bin lock, so a put and an
+invalidate of another key can read zero while entries are present. Snapshot a concurrent
+collection with a copy that traverses it, such as `new ArrayList<>(view)`. An unbounded cache with
+a removal listener cleared from `List.copyOf(data.keySet())`: with one entry and four threads
+writing other keys, `invalidateAll()` left the entry after 108 to 1,346 calls on JDK 21, 25 and 26
+(2 and 14 CPUs), and JDK 11 and 17 left none in 3,000,000. `CacheManagerImpl.getCacheNames()` had
+the same copy. `EvictionFrayTest.clear_unbounded_concurrentPutAndInvalidate` pins the unbounded
+cache; the unit suites run on JDK 11, which cannot fail it.
+
 ## Pacer
 
 The Pacer rate-limits expiration maintenance scheduling. It uses

@@ -29,11 +29,11 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.util.AbstractCollection;
 import java.util.AbstractSet;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -419,7 +419,7 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
       pending.clear();
     }
 
-    var keys = (removalListener == null) ? data.keySet() : List.copyOf(data.keySet());
+    var keys = (removalListener == null) ? data.keySet() : new ArrayList<>(data.keySet());
     for (K key : keys) {
       remove(key);
     }
