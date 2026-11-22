@@ -149,6 +149,11 @@ adjudicating a finding; it records the accepted differences, boundaries, and tes
   TCCL too. Weak registry keys do not prevent application values/factories retaining a loader;
   weakening managers would collect live managers. Use `CachingProvider.close(ClassLoader)`.
   See [classloaders](../docs/jsr107-conformance.md#classloaders).
+- `getCache` takes the manager's monitor only to create a cache from the external settings, which
+  serializes creation with `close()`. A lookup must not wait on it: `destroyCache` and `close()`
+  hold it while a child's clear waits for computations whose loader, writer or processor may look
+  a cache up. See
+  [lifecycle](../docs/jsr107-conformance.md#executor-ownership-and-asynchronous-work).
 - A configured `ExecutorService` is cache-owned and shut down on close. Common-pool shutdown is
   a no-op. Share an executor through a plain `Executor`, e.g. `shared::execute`; do not add a
   shutdown flag. The spec does not require executor shutdown. A handler that drops work after

@@ -937,9 +937,12 @@ Read `jsr107-conformance.md`'s topic sections with this section.
 - Operations racing `close()`. The spec explicitly permits a closed cache to retain
   contents, governs only *future* use, and punts concurrent behaviour to implementation
   dependent. Local in-memory means no OS resource leaks.
-- Manager close holding its monitor while awaiting child close, so an ordinary completion
-  callback's manager lookup can wait for the ten-second child timeout. Accepted bounded
-  shutdown delay, not an unbounded deadlock or a promised callback-disposal barrier.
+- Manager close and `destroyCache` holding the manager's monitor while a child clears and closes, so
+  a callback that creates a cache then, including a `getCache` that lazily instantiates an
+  externally defined one, waits on the monitor and deadlocks if its computation holds a bin the
+  clear needs. Creation must serialize with close, and creating a cache from a callback is the
+  lifecycle-reentry boundary below. An ordinary lookup of a registered name, or of one with no
+  external definition, takes no monitor.
 - `CacheProxy.close()` calling `executor.shutdown()` and `tryClose`. Spec-silent rather than
   spec-required; defensible as a cache-owned resource.
 - A jcache proxy "leaking" when abandoned without `close()`.

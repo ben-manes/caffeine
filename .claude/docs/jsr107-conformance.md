@@ -1097,11 +1097,22 @@ would otherwise wait out the timeout. Pins: `CacheProxyTest.loadAll_loaderFailur
 `close_notifiesLoadAllWhoseListenerOutlastsShutdown`, and
 `close_awaitsListenerReadingConfiguration`.
 
-Manager close still holds its monitor across child close. A CompletionListener that looks up
-a cache through that manager can therefore wait until the child's ten-second timeout. This
-bounded shutdown delay is accepted: neither shutdown latency nor a general callback-disposal
-barrier is promised. The cache-level configuration-monitor repair does not establish a broader
-manager-close guarantee, and ordinary lookup is not classified as invalid lifecycle reentry.
+Manager close holds its monitor across each child's close, and `destroyCache` across the child's
+clear and close, and each waits for the child's in-flight computations. So `getCache` answers a
+registered name, or one with no external definition, without the monitor: a loader, writer,
+processor or CompletionListener that looks a cache up by name would otherwise deadlock with that
+clear whenever its computation holds a bin the clear needs, and every later operation on the manager
+would wait on the monitor for good. Only lazy creation from the external settings takes the monitor,
+to serialize with close. A lookup that overlaps a destroy or close of its name can return the
+closing cache, the accepted outcome of operations racing close. A callback that creates a cache
+during a destroy or close, including a lookup that lazily instantiates an externally defined one,
+still waits on the monitor and can deadlock; that is lifecycle reentry from a callback, while
+ordinary lookup is not. Releasing the monitor inside `destroyCache` around the clear was rejected:
+it leaves `close()` deadlocking and needs its own handling of overlapping destroys. Neither shutdown
+latency nor a general callback-disposal barrier is promised, and the cache-level
+configuration-monitor repair does not establish one. Pins:
+`CacheManagerTest.destroyCache_computationLooksUpCache_doesNotDeadlock` and
+`close_computationLooksUpCache_doesNotDeadlock`.
 
 Native background refresh is best-effort and is not added to inFlight or awaited through
 `policy().refreshes()`. Blocking close on arbitrary user-executor refresh work was rejected.

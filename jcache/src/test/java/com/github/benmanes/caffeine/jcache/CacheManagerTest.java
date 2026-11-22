@@ -60,6 +60,7 @@ import org.mockito.Mockito;
 import com.facebook.infer.annotation.SuppressLint;
 import com.github.benmanes.caffeine.jcache.configuration.CaffeineConfiguration;
 import com.github.benmanes.caffeine.jcache.configuration.TypesafeConfigurator;
+import com.github.benmanes.caffeine.jcache.spi.CaffeineCachingProvider;
 import com.google.common.testing.GcFinalization;
 import com.typesafe.config.ConfigFactory;
 
@@ -612,6 +613,73 @@ final class CacheManagerTest {
       assertWithMessage("destroyCache unregistered the replacement's management bean")
           .that(server.isRegistered(objectName)).isTrue();
     }
+  }
+
+  @Test
+  @SuppressLint("THREAD_SAFETY_VIOLATION")
+  void destroyCache_computationLooksUpCache_doesNotDeadlock() throws Exception {
+    // destroyCache waits for an entry's computation, whose loader, writer or processor may look up
+    // another cache by name. The provider is closed only if nothing deadlocked, as it would hang
+    @SuppressWarnings("PMD.CloseResource")
+    var provider = new CaffeineCachingProvider();
+    @SuppressWarnings("PMD.CloseResource")
+    var manager = provider.getCacheManager(
+        URI.create(getClass().getName()), provider.getDefaultClassLoader());
+    manager.createCache("other", new MutableConfiguration<Integer, Integer>());
+    @SuppressWarnings("PMD.CloseResource")
+    Cache<Integer, Integer> cache = manager.createCache("destroyed", new MutableConfiguration<>());
+    cache.put(1, 1);
+
+    var destroyer = new Thread(() -> manager.destroyCache("destroyed"));
+    var invoke = new FutureTask<>(() -> cache.invoke(1, (entry, arguments) -> {
+      destroyer.start();
+      await().until(() -> destroyer.getState() == BLOCKED);
+      return manager.getCache("other") != null;
+    }));
+    var invoker = new Thread(invoke);
+    destroyer.setDaemon(true);
+    invoker.setDaemon(true);
+    invoker.start();
+
+    invoker.join(TimeUnit.SECONDS.toMillis(10));
+    destroyer.join(TimeUnit.SECONDS.toMillis(10));
+    assertWithMessage("deadlocked").that(invoker.isAlive() || destroyer.isAlive()).isFalse();
+    assertThat(invoke.get()).isTrue();
+    assertThat(manager.getCacheNames()).containsExactly("other");
+    provider.close();
+  }
+
+  @Test
+  @SuppressLint("THREAD_SAFETY_VIOLATION")
+  void close_computationLooksUpCache_doesNotDeadlock() throws Exception {
+    // close waits for an entry's computation, whose loader, writer or processor may look up
+    // another cache by name. The provider is closed only if nothing deadlocked, as it would hang
+    @SuppressWarnings("PMD.CloseResource")
+    var provider = new CaffeineCachingProvider();
+    @SuppressWarnings("PMD.CloseResource")
+    var manager = provider.getCacheManager(
+        URI.create(getClass().getName()), provider.getDefaultClassLoader());
+    @SuppressWarnings("PMD.CloseResource")
+    Cache<Integer, Integer> cache = manager.createCache("closed", new MutableConfiguration<>());
+    cache.put(1, 1);
+
+    var closer = new Thread(manager::close);
+    var invoke = new FutureTask<>(() -> cache.invoke(1, (entry, arguments) -> {
+      closer.start();
+      await().until(() -> closer.getState() == BLOCKED);
+      return manager.getCache("absent") == null;
+    }));
+    var invoker = new Thread(invoke);
+    closer.setDaemon(true);
+    invoker.setDaemon(true);
+    invoker.start();
+
+    invoker.join(TimeUnit.SECONDS.toMillis(10));
+    closer.join(TimeUnit.SECONDS.toMillis(10));
+    assertWithMessage("deadlocked").that(invoker.isAlive() || closer.isAlive()).isFalse();
+    assertThat(invoke.get()).isTrue();
+    assertThat(manager.isClosed()).isTrue();
+    provider.close();
   }
 
   private static void checkConfigurationJmx(Cache<?, ?> cache) throws OperationsException {

@@ -164,6 +164,14 @@ public final class CacheManagerImpl implements CacheManager {
         Thread.currentThread().setContextClassLoader(getClassLoader());
       }
 
+      requireNotClosed();
+      CacheProxy<?, ?> registered = caches.get(cacheName);
+      if ((registered != null) || !CacheFactory.isDefinedExternally(this, cacheName)) {
+        @SuppressWarnings("unchecked")
+        var castedCache = (CacheProxy<K, V>) registered;
+        return castedCache;
+      }
+
       synchronized (lock) {
         requireNotClosed();
         CacheProxy<?, ?> cache = caches.computeIfAbsent(cacheName, name -> {
