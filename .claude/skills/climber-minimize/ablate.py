@@ -28,15 +28,16 @@ import real as REAL
 # deleted 2026-08-21, so its summary sign reads inverted (the arm "helping" means the deletion
 # was wrong on that cell).
 ARMS = ["cornerprobe", "nostarve", "noladder", "noscale", "nocommit", "norepeat",
-        "nowedge", "nofollow", "noshield", "noveto", "noretest", "noreturncover", "nofreeze",
-        "noaudit"]
+        "nowedge", "nofollow", "noshield", "noveto", "noretest", "noreturncover",
+        "nostridecover", "nofreeze", "noaudit"]
 
 # The firing counter each arm's step reports under ship. An arm absent here has no counter, so
 # its verdict rests on the deltas alone: `cornerprobe` restores a deleted step, whose site cannot
 # fire in the tree being measured, and `noreturncover` and `noaudit` remove more than one site.
 STEP_OF = {"nostarve": "starve", "noladder": "ladder", "noscale": "scale", "nocommit": "commit",
            "norepeat": "repeat", "nowedge": "wedge", "nofollow": "follow", "noshield": "shield",
-           "noveto": "veto", "noretest": "retest", "nofreeze": "freeze"}
+           "noveto": "veto", "noretest": "retest", "nostridecover": "stride",
+           "nofreeze": "freeze"}
 
 # Cell presets. `quick` is a smoke pass over the families most mechanisms touch; `standard`
 # adds the rest of the constructed families and the whole real corpus, which is what a
@@ -47,7 +48,7 @@ STANDARD = QUICK + ["moat_h3000", "moat_h5000", "moat_h7800", "whisper_mod_p6",
                     "whisper_mod_a12", "crashnoise_a12", "bandtrap2", "balloonflip",
                     "shieldtrap_s11", "norank_flood_j100", "absolve_p8", "ghostclaim",
                     "mixture_d010_long", "phases_d050", "blindlock_blind", "slowswap_ramp",
-                    "regimeramp", "posjam_d0"] + [c[0] for c in REAL.CELLS]
+                    "regimeramp", "posjam_d0", "longreturn"] + [c[0] for c in REAL.CELLS]
 
 
 def cell_table(traces):

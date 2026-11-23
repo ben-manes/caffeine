@@ -129,6 +129,12 @@ FLAGS = '''
    * the widening's.
    */
   static final boolean NOWIDECOVER = VARIANT.equals("nowidecover");
+  /**
+   * nostridecover: a veto return's strides are judged for a workload shift while the rate
+   * recovers toward the claim, as before the cover reached them (2026-11-22), so a return longer
+   * than one stride stands down on its own recovery.
+   */
+  static final boolean NOSTRIDECOVER = VARIANT.equals("nostridecover");
   /** pricedshift: the stand-down's trigger priced off the rate's scatter, clamped to [1x, 3x]. */
   static final boolean PRICEDSHIFT = VARIANT.equals("pricedshift");
   /*
@@ -191,9 +197,9 @@ FLAGS = '''
    */
   static final boolean COUNTS = Boolean.getBoolean("caffeine.climber.counts");
   static final String[] STEP_NAMES = {"corner", "starve", "ladder", "scale", "commit",
-      "repeat", "wedge", "follow", "shield", "veto", "freeze", "retest"};
+      "repeat", "wedge", "follow", "shield", "veto", "freeze", "retest", "stride"};
   static final int CORNER = 0, STARVE = 1, LADDER = 2, SCALE = 3, COMMIT = 4, REPEAT = 5,
-      WEDGE = 6, FOLLOW = 7, SHIELD = 8, VETO = 9, FREEZE = 10, RETEST = 11;
+      WEDGE = 6, FOLLOW = 7, SHIELD = 8, VETO = 9, FREEZE = 10, RETEST = 11, STRIDE = 12;
   static final java.util.concurrent.atomic.AtomicLongArray FIRED =
       new java.util.concurrent.atomic.AtomicLongArray(STEP_NAMES.length);
 
@@ -459,24 +465,26 @@ EDITS = [
     ("pricedshift", W,
      "    private boolean isWorkloadShift(Reading reading) {\n"
      "      return (Math.abs(reading.hitRateChange) >= RESTART_THRESHOLD)\n"
-     "          && !isShielded() && !isParkTest() && !isReturnTest();\n"
+     "          && !isShielded() && !isParkTest() && !isReturnTest(reading);\n"
      "    }\n",
      "    private boolean isWorkloadShift(Reading reading) {\n"
      "      double threshold = PRICEDSHIFT\n"
      "          ? Math.min(3 * RESTART_THRESHOLD, Math.max(RESTART_THRESHOLD, rates.noiseBand()))\n"
      "          : RESTART_THRESHOLD;\n"
      "      return (Math.abs(reading.hitRateChange) >= threshold)\n"
-     "          && !isShielded() && !isParkTest() && !isReturnTest();\n"
+     "          && !isShielded() && !isParkTest() && !isReturnTest(reading);\n"
      "    }\n"),
 
     ("noreturncover", W,
-     "    private boolean isReturnTest() {\n"
-     "      return (retreatLeft > 0) || ((anchor.retestClaim >= 0) && !anchor.returning);\n"
+     "    private boolean isReturnTest(Reading reading) {\n"
+     "      return (retreatLeft > 0)\n"
+     "          || ((anchor.retestClaim >= 0) && (!anchor.returning || isRecovering(reading)));\n"
      "    }\n",
-     "    private boolean isReturnTest() {\n"
+     "    private boolean isReturnTest(Reading reading) {\n"
      "      return !NORETURNCOVER\n"
      "          && (((retreatLeft > 0) && (!NOWIDECOVER || anchor.held))\n"
-     "              || ((anchor.retestClaim >= 0) && !anchor.returning));\n"
+     "              || ((anchor.retestClaim >= 0) && (!anchor.returning\n"
+     "                  || (!NOSTRIDECOVER && isRecovering(reading) && fired(STRIDE)))));\n"
      "    }\n"),
 
     # the discarding stand-down's site (the isWorkloadShift one; the retest's discard in

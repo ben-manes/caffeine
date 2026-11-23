@@ -27,7 +27,8 @@ For adjudication, also read your module's section of [ruled-out](../docs/ruled-o
   bucket re-walked the rescheduled survivors once per 1,000 evictions. Rewinding after a cascade
   cap would repeatedly reprocess the moved nodes and can livelock. A flushed bucket makes one
   synchronous `evictionListener` call per eviction under `evictionLock`; that overshoot is
-  accepted.
+  accepted. The current tick's bucket counts too: its evictions are work the cap amortizes, even
+  though a rewind on their account repeats while 1,000 come due there per cycle.
 - With a custom executor and no `Scheduler`, an idle cache can remain over maximum by the
   bounded write-buffer debt. A scheduler requests prompt expiration; size-only caches have
   no pacer. Do not add another immediate re-arm or move submission into `PerformCleanupTask`.

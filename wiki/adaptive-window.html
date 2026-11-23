@@ -3234,12 +3234,13 @@ window = max(window + step, 0.02·C)</pre>
     that retest the only check would be the drop the arrival itself produces, which can
     stay under the crash threshold while the claim belongs to a past regime, leaving
     the window parked on it for the rest of the run. The landing's own swing is not the
-    verdict, because the recovery a return produces is the machine's own move; the
-    stand-down waits for the retest rather than reading the swing as a workload
-    change. The frozen claim is the judge rather than the live one because the re-sync
-    above would decay the live claim into the very shortfall being tested. A return
-    that spends its budget short of the anchor never reached the position its claim
-    describes, so there is nothing to test.</li>
+    verdict, and neither is a stride's rise toward the claim, because the recovery a
+    return produces is the machine's own move; the stand-down waits for the retest
+    rather than reading the swing as a workload change. The frozen claim is the judge
+    rather than the live one because the re-sync above would decay the live claim into
+    the very shortfall being tested. A return that spends its budget short of the
+    anchor never reached the position its claim describes, so there is nothing to
+    test.</li>
   <li><b>Ratchet on cleared evidence.</b> Standing elsewhere with the rate a full
     margin above the claim moves the anchor there. (Requiring the new position to
     also be still first was measured: no benefit, and it destabilized an alternation
@@ -3803,8 +3804,10 @@ window = max(window + step, 0.02·C)</pre>
       </tr>
       <tr>
         <td><b>veto return</b>, striding home</td>
-        <td>ends the return and releases the hold; the claim is discarded only if the
-          window already stands on the anchor</td>
+        <td>a rise while the rate is still short of the claim is covered, as the return's
+          own recovery; a drop, or a rise once the claim is regained, ends the return and
+          releases the hold, and the claim is discarded only if the window already stands
+          on the anchor</td>
         <td>waits</td>
         <td>already answering it</td>
         <td>waits</td>

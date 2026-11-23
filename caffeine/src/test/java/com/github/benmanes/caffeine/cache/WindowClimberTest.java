@@ -2259,6 +2259,27 @@ final class WindowClimberTest {
   }
 
   @Test
+  void guardRail_vetoReturn_recoveryMidReturn_continuesHome() {
+    // a return of several strides recovers the rate before it lands. While the smoothed rate is
+    // still short of the claim the return set out for, that rise is the return's own and must not
+    // stand it down, or density slides the window off again and the rail re-vetoes in a cycle
+    var climber = seededShortfall();
+    var density = (DensityClimber) climber.tier;
+    density.auditClock.waitSamples = AUDIT_WAIT_INITIAL;
+    density.anchor.window = 7000; // too far to reach in one stride, so the return is in flight
+    for (int i = 0; i < VETO_STREAK; i++) {
+      steadySample(climber, /* windowMax= */ 1500, /* hitRate= */ 0.66);
+    }
+    assertThat(density.anchor.returning).isTrue();
+
+    long stride = steadySample(climber, /* windowMax= */ 3957, /* hitRate= */ 0.72);
+    assertThat(density.anchor.held).isTrue();
+    assertThat(density.anchor.returning).isTrue();
+    assertThat(density.anchor.retestClaim).isWithin(1.0e-6).of(0.70);
+    assertThat(stride).isEqualTo((long) (MAX_STEP_FRACTION * MAXIMUM));
+  }
+
+  @Test
   void guardRail_returnShortOfTheAnchor_hasNothingToRetest() {
     // a return that spends its budget without arriving never reached the position its claim
     // describes, so there is no claim to judge and the reached position keeps its park

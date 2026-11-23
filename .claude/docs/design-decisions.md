@@ -717,11 +717,24 @@ lets a large population expire logically, then returns to traffic — one mainte
 otherwise evict the whole backlog under `evictionLock`, stalling any writer that overflows the write
 buffer and assists (post "Assist maintenance directly when the write buffer is full"). The deques'
 work isn't reduced, only sliced, and since eviction runs async by default the slicing keeps a single
-cycle from blocking a thread too long. The **timer wheel** checks the budget only between buckets: a
+cycle from blocking a thread too long. Sustained traffic reaches the cap only when maintenance
+falls behind. With 9 or more CPUs a cycle can apply up to `WRITE_BUFFER_MAX + 1` (2,049) inserts,
+more than it expires, so an expiration-only cache then retains a growing overdue backlog; with
+1–4 CPUs the write buffer fills first and the writers assist, which slows them instead. At 16
+reported CPUs a 20 µs `evictionListener` under 64k inserts/s expired 50k/s, the listener's
+ceiling, and without a listener growth began near 7M distinct inserts/s, where 4 CPUs expired at
+the same rate. The cap itself is the limit only when the executor spaces the cycles out: one that
+delays each task 500 ms held expiration to 2,000/s. In each case the listener, the insert rate,
+or the executor already cannot keep up, so the cap changes the symptom from slowed writers to
+retained entries. Sizing it from the write buffer was rejected: it bounds the backlog only by
+slowing the writers, and an idle-recovery cycle grows to 4,096 evictions at 16 CPUs and 16,384
+at 64. The **timer wheel** checks the budget only between buckets: a
 cycle flushes the bucket it is in whole, so it can exceed the cap by that bucket's population,
 then rewinds `nanos` to `previousTimeNanos` and the next advance repeats the sweep. The repeat
 re-walks the survivors that the sweep rescheduled (wrap aliases and nodes cascaded into finer
-wheels), at most once per bucket holding a backlog. A budget checked within a bucket re-walked
+wheels), at most once per bucket holding a backlog. The current tick's bucket is the exception:
+entries keep coming due in it, so while 1,000 do per cycle each cycle rewinds to the same clock
+and re-walks the elapsed buckets. A budget checked within a bucket re-walked
 them once per 1,000 evictions instead: 2M entries with 1–3 h lifetimes after a 2 h idle took
 1,008 cycles, 185M node visits and 13.2 s, against 20 cycles, 2.05M visits and 0.16 s by
 bucket, whose largest cycle evicted 697k entries in 57 ms. The overshoot is also a count of
@@ -734,7 +747,13 @@ bucket's start instead of rewinding stranded entries, as successive stops carrie
 coarse buckets that were never swept; and stopping at the budget while the advance has
 rescheduled no survivor held such a cohort to 1,000 per cycle, but a mixed bucket reschedules a
 survivor before it reaches the budget and is flushed whole, leaving the 2M workload's largest
-cycle unchanged. Pinned
+cycle unchanged. Leaving the current tick's evictions uncounted was rejected too: they are work
+the cap amortizes, and in a paired rerun the 2M workload drained in one cycle fewer but its worst
+cycle took 49 ms against 43 (27–32 against 18 with 70 s–2.3 h lifetimes after a 73 min idle).
+The stall it prevents needs 1,000 coming due per cycle without pause and a large population
+filed a revolution ahead of the clock: 1M entries at 68.65 s with 150k expirations/s held the
+clock in 5 of 6 runs, slowing a writer that fills the write buffer about 80-fold (14 CPUs,
+common pool). Pinned
 by `TimerWheelTest.advance_boundedPerCycle` and
 `BoundedLocalCacheTest.expireVariableEntries_boundedPerCycle`. The eviction check keeps non-expired
 nodes from being evicted early. A capped cycle can briefly leave expired entries counting
@@ -794,8 +813,9 @@ capping it bounds a lock-hold no worse than one already-accepted post-cap evicti
 the wheel. **Critically, a cascade cap must never reuse the eviction rewind:** the rewound
 re-advance re-scans the finer levels the cascaded nodes moved to and re-cascades them,
 starving the eviction drain (or livelocking). Evictions can rewind because an evicted node is
-gone and each cycle finishes at least one bucket holding a backlog, so the re-traversals are
-bounded by the buckets swept. Don't cap cascades via the rewind.
+gone: each rewinding cycle finishes a bucket holding a backlog or has evicted the budget from the
+current tick's, so the re-traversals are bounded by the buckets swept and the evictions. Don't cap
+cascades via the rewind.
 
 *If ever revisited (needs a repro — a coarse bucket with ~10^6 live entries pinning
 `evictionLock` past the eviction cap while a writer-assist blocks):* a safe cascade cap needs

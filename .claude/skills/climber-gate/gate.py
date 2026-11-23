@@ -179,6 +179,12 @@ CELLS = [
     # 288 samples (the discard lands near s116); seeds 1-8 are one decision path.
     ("needle", "needle_8192.lirs", 8192, 8),
     ("needle_wide", "needle_wide_8192.lirs", 8192, 8),
+    # 2026-11-22: a guard-rail return longer than one stride. A hot-key burst releases the park,
+    # density slides the window off a cliff, and the rail returns it in two strides, the first of
+    # which recovers most of the shortfall and must wait for the retest. One basin at seeds 1-8;
+    # the steady row is the dose-matched control.
+    ("longreturn", "longreturn_5000.lirs", 5000, 2),
+    ("longreturn_steady", "longreturn_steady_5000.lirs", 5000, 2),
 ]
 
 

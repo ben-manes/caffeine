@@ -562,6 +562,28 @@ owns it; a confirmed family lands here and in the gate table.
   class 6 on the plants: the C2 arrival-discard shape on the rail's return, which the
   re-price found unreachable because the rail never fired across the battery. Rowed as the
   main-side mask's sentinel.
+- **longreturn** (`climber-gate/gen_longreturn.py`, burst and steady, 340 samples at a 5,000
+  maximum; the visitor traffic of an OSS Scanner report): a static shelf at 36.0 from a 1% to a
+  50% window under a cliff to 53.19 at 70%, LRU 49.51. The audits climb the window to the 80.2%
+  cap and park it (`noaudit` 35.15, `reactive` 35.18). One sample then carries 7,500 requests on
+  the 500 hottest pages, a real shift: the stand-down discards the park's anchor, the anchor
+  planted next claims a rate the burst inflated, density slides the window off the cliff, and the
+  rail vetoes it back from about 39% to 74%, two strides at the 30% cap. The first stride
+  recovers about 14pp while the smoothed rate is still far below the claim, and before the cover
+  reached a return's strides `isWorkloadShift` read that rise as a workload change: the return
+  stood down short of the anchor, density slid the window off again, and the rail re-vetoed every
+  12–24 samples with the anchor creeping down (seeds 1–8: 45.32, the 100 measured samples
+  41.3–42.3% against 49.3%; `noveto` 43.94). Implemented as the stride cover (`isRecovering` in
+  `isReturnTest`): a stride's rise while the smoothed rate is short of the claim waits for the
+  retest, and a drop, or a rise once the claim is regained, still ends the return. Seeds 1–8 read
+  47.64 (47.60–47.67), one veto each, and the dose-matched steady control is identical in both
+  arms at 48.07. Across the rest of the battery, the `mainsat` plants, the corpus, the `cp_w097`
+  2× and 4× replays, the floors, the descent plants and the prefix rows (906 runs at seeds 1–8,
+  101 of them with a veto), the cover fires only on `cp_w058` seeds 3 and 4, +0.10 and +0.11,
+  where a −18pp drop ends the return one stride later; every other run is bit-identical, so the
+  return cover's HOLD recheck is unchanged by it. Class 6 on the rail's return, as on the
+  `mainsat` plants, reached through a stride rather than the landing; rowed as the stride cover's
+  sentinel, since no other row reaches it.
 - **sidecliff** (spec `audit-regret/specs/sidecliff.json`, 96
   samples): a zipf core (0.15·max, α 1.0) at half of traffic, a near band 300 requests apart at 8%
   that the 2% floor already catches in full, and a far band 7,000 apart at 30% caught only from a
@@ -1399,9 +1421,11 @@ because it is free and is the sole exit on a rowed adversarial family — which 
 conditional: **if the moat rows were ever retired, the case for the rail goes with them**, and §5's
 `agedown` kill, which rests on disarming the rail, would need re-grounding. Two facts not to
 re-derive: the streak is not consecutive **in time** (walk, undo, return and blind samples neither
-increment nor reset it), and `beginReturn`'s hold is cleared only incidentally, when the return's
-own rate move trips `isWorkloadShift` — which suppresses density steering, not exploration, since a
-due clock outranks the hold.
+increment nor reset it), and `beginReturn`'s hold is not cleared by the return's own rate move:
+the landing and settle samples, and a stride's rise toward the claim, wait for the retest
+(`isReturnTest`). The hold ends at a failed retest or at a shift the cover does not claim; a
+passed retest keeps it, which suppresses density steering, not exploration, since a due clock
+outranks the hold.
 
 **`AUDIT_CRASH_PERSISTENCE`'s tolerance is one-shot by construction.** Any non-crash ending,
 including the tolerant retry's own budget expiry, retires the crash streak. A workload that runs
@@ -1502,6 +1526,14 @@ back to a held park, the return half kept) is bit-identical on 66 of 68 rows and
 0.08 on `cp_w081`'s two seeds. So `noreturncover`'s 44.12pp belongs to the held-park retreat cover
 and the return half rather than to the widening, which is why the moat and `hazefloor` rows move
 under that arm while the commit landing the return half read them bit-identical.
+
+**The stride cover is held by one row.** `nostridecover` judges a return's strides for a shift
+again while the rate recovers toward the claim. Its `stride` counter never fires on the battery's
+other cells; with the plants, the corpus, the floors and the prefix rows it fires twice, on
+`cp_w058` seeds 3 and 4, for +0.10 and +0.11. On `longreturn` it is worth 2.32pp of the whole
+trace and 7.9pp of the measured samples on every seed; without it the rail keeps 1.4 of the
+3.7pp it is worth there (`noveto` 43.94). As with the rail and the `mainsat` plants, without that
+row the battery reads the step dead.
 
 ### A detected regime change must not restart the audit schedule
 

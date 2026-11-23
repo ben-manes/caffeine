@@ -42,7 +42,8 @@ each seed, so every arm sees the same machine state and the same admission draws
 ## The arms
 
 Each is a single disable at the step's own site. `noaudit` and the tier arms predate this skill;
-most of the rest were wired 2026-08-18, `noreturncover` and `nowidecover` in 2026-08.
+most of the rest were wired 2026-08-18, `noreturncover` and `nowidecover` in 2026-08, and
+`nostridecover` in 2026-11.
 
 | arm | the step it removes |
 |---|---|
@@ -59,6 +60,7 @@ most of the rest were wired 2026-08-18, `noreturncover` and `nowidecover` in 202
 | `noretest` | a veto's return re-tests the claim that sent it, on arrival |
 | `noreturncover` | a veto's return's landing and settle samples wait for that retest instead of standing the anchor down |
 | `nowidecover` | a retreat's cover runs without a held park (the 2026-08-21 widening) |
+| `nostridecover` | a veto return's strides wait for the retest while the rate recovers toward the claim, instead of standing the return down |
 | `nofreeze` | an up-probe is judged against probation frozen at the arm |
 | `noaudit` | the whole equilibrium-audit layer |
 
@@ -179,8 +181,9 @@ is two things: the held-park retreat cover that predates 2026-08-21 and the wide
 run without a held park. `nowidecover` scopes the cover back to a held park with the return half
 kept, and it is bit-identical on 66 of 68 rows, costing 0.07 and 0.08 on `cp_w081`. So the 44.12pp
 is the older cover and the return half, which is why the moat and `hazefloor` rows move under
-`noreturncover` while the commit that landed the return half read them bit-identical. When an arm
-removes more than one thing, split it before quoting its ratio as one step's price.
+`noreturncover` while the commit that landed the return half read them bit-identical. It also
+removes the stride cover, which `nostridecover` prices alone and only `longreturn` reaches. When
+an arm removes more than one thing, split it before quoting its ratio as one step's price.
 
 ## Reporting
 

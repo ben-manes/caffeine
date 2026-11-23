@@ -242,6 +242,14 @@ regenerate bit-identically (verified against the 2026-07 study's battery).
   committed tool accepted `-Dcaffeine.climber.seed`, and three workspaces had each hand-rolled
   their own; use this. It is what showed a −6.32 `slowswap_step`, a −2.60 `phases_d050` and a
   −0.59 `bandtrap2` were all basin draws (bit-identical on all eight seeds).
+- **Gate a branch-shaped change by its divergence counter.** Count with `fired(STEP)` at the one
+  site where the new decision differs from the old, a disjunct only the new code can make true, as
+  `stride` is in `isReturnTest`. The ship arm and the arm that restores the old decision run
+  identically until the first sample counted there, so a seeded ship run that counts 0 is
+  bit-identical to the old machine, and only the cells it fires on need the paired arm.
+  Spot-check the identity with the restoring arm where the surrounding mechanism fires and the
+  counter does not. The stride cover's census was 906 seeded ship runs in 56 minutes, two of them
+  firing, with the identity confirmed on the 102 veto runs that did not.
 - `real.py` sweeps the real corpus (ten cloud-physics cells plus three ARC) and `floors.py` the
   thin-signal floor cells (w50@123038, S1/S2/S3, DS1@1051635) — the runnable form of the gate's
   `thin-signal floors` row, and the cost side of anything that touches the refractory or the
@@ -458,6 +466,10 @@ python3 $A/workload.py $A/specs/deadpark.json --out $S/deadpark_8192.lirs
 # 2026-09-17 /audit-regret round 10 (a narrow static peak, 288 samples; sweep the anchors densely over 41-60%):
 python3 $A/workload.py $A/specs/needle.json --out $S/needle_8192.lirs
 python3 $A/workload.py $A/specs/needle_wide.json --out $S/needle_wide_8192.lirs
+# 2026-11-22 (a guard-rail return longer than one stride, 340 samples at max 5000: a hot-key burst
+# after the window parks, and its dose-matched control):
+python3 $G/gen_longreturn.py --mode burst  --out $S/longreturn_5000.lirs
+python3 $G/gen_longreturn.py --mode steady --out $S/longreturn_steady_5000.lirs
 ```
 
 **Standing rule:** every adversarial round's attack instruments become gate rows in the same
@@ -590,6 +602,7 @@ re-measured seeded at N=8 against the LRU/ceiling anchors. The rules that came o
 | deadpark (`/audit-regret` 2026-09-24, `audit-regret/specs/deadpark.json`, 120 samples) | 8192 | Seeded 1–8: hybrid **38.37 (38.26–38.56)** on a stock gate run at HEAD `b5112dfaa` (the round's harness read 38.43 ± 0.22, one decision path: `ARMdn` from the 72% park at s37, `CONFIRM+steer` at 66% at s38, off the cliff by s45); the no-burst control (the burst replaced by live traffic) 48.90 ± 2.59, bimodal 52.1 ×3 / 47.0 ×5; `noaudit` 47.29 ± 0.03; `reactive` 38.36 ± 5.07; LRU 53.10; ceiling 55.03 @65% (dense) | sentinel: **no drift below 38.0**, 14.7 below LRU and 10.5 below its own control; a rise toward the control's ~48 means a dead sample no longer releases a shielded park. Constructed-only (real corpus: one blind-corner arm from a held park in 10,538 samples, which failed) |
 | needle (`/audit-regret` 2026-09-17, `audit-regret/specs/needle.json`, 288 samples) | 8192 | Seeded 1–8: hybrid **27.15 (27.10–27.17)** on a harness run at HEAD `7f46a43c4`, identical to the round's (one decision path: the seeds move sample rates and flip no decision); `pricedshift` 27.15, `reactive` 26.98, `noaudit` 26.88; LRU 7.83; ceiling 33.73 @44% (dense: the ten-point grid has no point between 40% and 50% and under-reads it by 1.2–3.6pp) | sentinel: **no drift below 27.0**; a rise toward the ceiling means an audit kept a peak whose fifth walk sample misses the bar. Band 0.08 is inside the robust range (12 of 12 seeds, 7 of 7 alignments); never row band 0.10, a 3-in-12 coin. Constructed-only |
 | needle_wide (`/audit-regret` 2026-09-17, `audit-regret/specs/needle_wide.json`, 288 samples) | 8192 | Seeded 1–8: hybrid **28.56 (28.40–28.74)** at HEAD `7f46a43c4`, identical to the round's; `pricedshift` **34.45** (34.42–34.47), `reactive` 26.14, `noaudit` 26.15; LRU 11.31; ceiling 36.37 @45% (dense) | sentinel: **no drift below 28.2**; a rise toward `pricedshift`'s 34.45 means the stand-down no longer discards a confirmed park on the machine's own recovery from a far-slope excursion. Needs the 288-sample horizon: at 96 samples the face reads solved. Constructed-only |
+| longreturn / longreturn_steady (`gen_longreturn.py`, 340 samples, the visitor traffic of an OSS Scanner report) | 5000 | Seeded 1–8: burst **47.64 (47.60–47.67)**, steady **48.07 (48.04–48.10)**; LRU 49.51 / 49.50; static ceiling 53.19 @70% over a 36.0 shelf from 1% to 50% (34.66 @50%); `noaudit` 35.15 / 35.14, `reactive` 35.18 / 35.20, `noveto` 43.94, `nostridecover` 45.32 (45.24–45.53). The audits climb the window to the 80.2% cap and park it. The burst (7,500 requests on the 500 hottest pages in one sample) is a real shift: the stand-down discards the park's anchor, the anchor planted next (≈74%) claims a rate the burst inflated, density slides the window off the cliff, and the rail vetoes it back from ≈39%, two strides at the 30% cap. Before the stride cover the first stride's +14pp recovery stood the return down, and the slide and veto repeated five times with the anchor creeping down (the 100 measured samples 41.3–42.3% against 49.3%). The steady control spreads the same extra volume one request per 266 and is identical in both arms | Sentinel: **burst no seed below 47.0 at admission seeds 1–8** (a fall toward 45.3 means a return's recovering stride is being read as a workload shift again), and **steady no seed below 47.5**. Both sit under LRU because the whole-trace rate carries the climb to the park. The only row that reaches the stride cover: across the rest of the battery, the plants, the corpus, the floors and the prefix rows it fires on `cp_w058` seeds 3 and 4 alone. `hill-climber.md` §3 |
 
 **Rows moved by the 2026-08-18 crestpast repair.** The bars above are re-based; these are the
 post-repair values at each row's own N, from a stock gate run of the landed tree (raw data in the

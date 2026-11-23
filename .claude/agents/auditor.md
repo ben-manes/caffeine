@@ -374,11 +374,19 @@ For each such finding, before writing the report:
 4. **Check the mitigation, not only the mechanism.** The most-corroborated finding of the
    last cycle was two models independently measuring the same loop, and neither measured
    what removes it. Before reporting an O(N) walk, a lock hold, or a stall, ask what in the
-   surrounding system already absorbs it, and measure that too.
+   surrounding system already absorbs it, and measure that too. A harness that removes the
+   mitigation, such as a discarding executor or one `cleanUp()` per batch where maintenance would
+   re-arm, has not measured it.
 5. **When it looks like a regression, bisect it.** `git worktree` plus
    `:caffeine:compileJava` at a few commits is minutes, and the provenance often tells the
    maintainer the fix. Never call a line an oversight without reading the commit that wrote
    it (`git log -L <start>,<end>:<file>`).
+6. **Price a proposed fix on the workload the mechanism exists for.** A budget, an order or a
+   lock was built for a scenario, so run the fix there too, by the cost the mechanism bounds:
+   time per lock hold, not only counts. Exempting the timer wheel's current tick from the
+   expiration budget left two idle drains' largest cycles the same by count but 13% and 73%
+   longer by time. A fix that relieves a rare case by loosening the bound is a trade for the
+   maintainer, not a repair.
 
 Record the outcome in the finding: **Priced**: what you ran, on what configuration, and what
 it measured. If you could not build a witness, say that instead and rate the finding

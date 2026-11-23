@@ -324,12 +324,18 @@ final class WindowClimber {
      */
     private boolean isWorkloadShift(Reading reading) {
       return (Math.abs(reading.hitRateChange) >= RESTART_THRESHOLD)
-          && !isShielded() && !isParkTest() && !isReturnTest();
+          && !isShielded() && !isParkTest() && !isReturnTest(reading);
     }
 
     /** Returns whether a retreat or anchor retest is suppressing workload-change detection. */
-    private boolean isReturnTest() {
-      return (retreatLeft > 0) || ((anchor.retestClaim >= 0) && !anchor.returning);
+    private boolean isReturnTest(Reading reading) {
+      return (retreatLeft > 0)
+          || ((anchor.retestClaim >= 0) && (!anchor.returning || isRecovering(reading)));
+    }
+
+    /** Returns whether the hit rate is rising toward the rate that the return set out to regain. */
+    private boolean isRecovering(Reading reading) {
+      return (reading.hitRateChange > 0) && (rates.smoothed < anchor.retestClaim);
     }
 
     /** Returns whether an audit is testing a parked position. */

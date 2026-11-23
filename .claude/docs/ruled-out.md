@@ -32,14 +32,19 @@ next reader can tell what it covers.
 
 ## Standing principles
 
-These dispose of whole families. Check them first.
+These dispose of whole families. Check them first. Most declined findings described a real
+mechanism that a look at its scenario and intent would have dismissed: whether a user's
+configuration reaches it, whether that configuration is already failing, and what the code is
+for.
 
 - **A JVM `Error` is not our problem.** OOME and SOE leave the JVM corrupt. A window that
   opens only between an OOME and the next statement is not a defect, and defensive
   containment for it is not wanted.
 - **A contract-violating user component is the user's bug.** A hostile `CompletableFuture`
   (throwing `isDone`/`whenComplete`), a throwing `Ticker`, broken `equals`/`hashCode`, a
-  mutating `Weigher`. Caffeine breaks reasonably and pushes back; it does not add defensive
+  mutating `Weigher`, or a key or value that the application mutates while the cache holds or
+  copies it, legacy types that mutate themselves included (`Calendar`, `SimpleTimeZone`).
+  Caffeine breaks reasonably and pushes back; it does not add defensive
   ceremony or a javadoc note. Precedent: Quarkus shipped a broken `CompletableFuture`,
   Caffeine pushed back, Quarkus fixed it.
 - **Value-bearing callbacks propagate; fire-and-forget callbacks are guarded.** A loader,
@@ -95,6 +100,37 @@ These dispose of whole families. Check them first.
   `executor(Runnable::run)` are instruments that manufacture impact nobody can reach. See
   `finding-taxonomy.md`, *Severity must be priced on a realistic configuration*. A real
   mechanism and a reachable impact are two separate claims.
+- **An order that no contract promises is a design choice.** A deterministic reproduction of
+  which of two writes lands first, or of a fill preceding a store, is a defect only when a
+  javadoc, a specification or a design note promises that order. Otherwise compare what each
+  order gets right and leave the choice to the maintainer: the bulk loader fills the requested
+  proxies before it stores the unrequested entries, so callers get their values without waiting
+  on those writes, which a concurrent compute on an unrequested key can block.
+- **A per-cycle budget defers work; it does not drop it.** `EXPIRATION_THRESHOLD`,
+  `REFERENCE_THRESHOLD`, `QUEUE_TRANSFER_THRESHOLD` and the write buffer's drain bound the work
+  of one lock hold and re-arm `PROCESSING_TO_REQUIRED` for the rest; the common pool runs the
+  next cycle at once, and a custom executor on the next write. A claim that a budget falls
+  behind has to survive that next cycle on the default executor, and a harness that drops it
+  (`CacheExecutor.DISCARDING`, one `cleanUp()` per batch) fails for any budget smaller than its
+  batch. A fix that exempts work from a budget, by raising it or by not counting some of it,
+  loosens the bound the budget exists for, so price it on that workload first: a large
+  population expiring at once after an idle period, timed per lock hold rather than counted.
+  Sizing the expiration cap from the write buffer and leaving the timer wheel's current tick
+  uncounted were both declined for what they cost that workload (design-decisions,
+  *Expiration*).
+- **A saturated component fails either way.** When the measured rate equals the ceiling of the
+  work being done, such as a synchronous listener's per-call cost or the single maintenance
+  thread, no budget, buffer or ordering keeps up, and a change that bounds the backlog does it
+  only by slowing the writers. An executor that holds every task for hundreds of milliseconds
+  is in the same position for everything it runs. The configuration was failing before the
+  change, and trading which symptom it shows is not a fix: a 20 µs `evictionListener` expires
+  at most 50k entries/s however maintenance is scheduled.
+- **A lock that looks redundant may be what makes a read fresh.** A claim that a monitor
+  protects nothing is a claim about the access mode of every field read under it. A plain or
+  opaque read needs the monitor, or another happens-before edge, to be sure of the latest write,
+  so read the accessors before proposing to remove one: `AddTask` checks `isAlive()` under
+  `synchronized (node)` because the key is read opaquely and every removal retires the node
+  under that monitor.
 - **Lossy and approximate by design.** Read-buffer drops, sketch counter saturation,
   eventual consistency of weight and size. Sub-1% hit-rate deltas on a probabilistic sketch
   are noise, not signal.
@@ -448,7 +484,12 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
   cascade cap must not reuse the rewind (it livelocks). The overshoot counts synchronous
   `evictionListener` calls too, each under `evictionLock`. A strict bound needs a sweep position
   held across advances, and stopping only while the advance has rescheduled nothing still flushes
-  a mixed bucket whole; see [Expiration](design-decisions.md#expiration).
+  a mixed bucket whole. The current tick's bucket is counted although a rewind on its account
+  repeats while 1,000 come due there per cycle; leaving it out lengthened the idle drain's worst
+  cycle. From 9 CPUs a cycle can apply more inserts than the cap expires; only a
+  listener, insert rate, or executor that cannot keep up sustains that, and a cap sized from the
+  write buffer bounds the backlog only by slowing the writers. See
+  [Expiration](design-decisions.md#expiration).
 - Collected references drained at `REFERENCE_THRESHOLD` (1000) per queue per cycle, counting
   polls rather than evictions. The cap bounds the lock *hold*, not a waiter's *wait*; the
   lock is not fair, so a backlog still monopolizes it. That residual is not the cap failing.
@@ -526,7 +567,8 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
   and 6,000 entries due: 12,294 elements over 2,049 distinct keys (the write buffer's capacity plus
   one), each six times (the backlog over the 1,000-entry expiration budget), then CME. That was
   measured while the budget stopped within a bucket; buckets are now flushed whole, so the
-  budget-exhausting cycles number at most the buckets holding the backlog. Both results
+  budget-exhausting cycles number at most the buckets holding the backlog, plus those in which
+  1,000 come due in the current tick's bucket. Both results
   fall within the best-effort view the `Policy` snapshot entry under *Views, iteration, and the Map
   contract* accepts, for a computation `Policy` already documents as throwing CME when it
   detectably writes an entry.

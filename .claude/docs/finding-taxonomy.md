@@ -48,6 +48,10 @@ production:
 - **`executor(Runnable::run)` or `CacheExecutor.DIRECT`.** Inline maintenance removes the
   coalescing that hides per-operation cost and turns an asynchronous drain into a re-entrant one.
   Use it to control scheduling; its timings do not price default-executor behavior.
+- **`CacheExecutor.DISCARDING`, or one `cleanUp()` per batch.** A cycle that spends a budget
+  re-arms, and the common pool runs the next one at once. A harness that never runs it measures
+  one cycle in isolation, so any per-cycle budget smaller than the batch fails by construction;
+  the scenario is the discarding executor that ruled-out's *Standing principles* call user error.
 
 Before assigning `high` or `critical`, re-run the witness with the defaults a user gets: the
 system ticker and the common pool. If the impact depends on harness effects absent from the
