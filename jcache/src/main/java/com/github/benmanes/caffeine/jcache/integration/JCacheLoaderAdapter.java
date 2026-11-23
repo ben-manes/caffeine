@@ -163,12 +163,14 @@ public final class JCacheLoaderAdapter<K, V>
   @SuppressWarnings("CatchingUnchecked")
   public @Nullable Expirable<V> reload(K key, Expirable<V> oldValue) {
     try {
-      if (!oldValue.isEternal()
-          && oldValue.hasExpired(TimeUnit.NANOSECONDS.toMillis(ticker.read()))) {
+      if (hasExpired(oldValue)) {
         return oldValue;
       }
       V value = delegate.load(key);
       requireNonNull(cache);
+      if (hasExpired(oldValue)) {
+        return oldValue;
+      }
       if (value == null) {
         dispatcher.publishRemovedQuietly(cache, key, oldValue.get());
         return null;
@@ -190,6 +192,12 @@ public final class JCacheLoaderAdapter<K, V>
       restoreInterrupt(e);
       throw new CacheLoaderException(e);
     }
+  }
+
+  /** Returns whether the entry's JCache deadline has passed. */
+  private boolean hasExpired(Expirable<V> expirable) {
+    return !expirable.isEternal()
+        && expirable.hasExpired(TimeUnit.NANOSECONDS.toMillis(ticker.read()));
   }
 
   /** Returns a copy of the value if value-based caching is enabled. */

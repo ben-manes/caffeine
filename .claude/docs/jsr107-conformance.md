@@ -710,7 +710,14 @@ EXPIRED from the reload doubles it when the read reaps first. Pin:
 starts after a deadline that its triggering read saw as live, as an executor running it later
 can. Under Modified or Touched expiry that late reload used to revive the entry with an UPDATED;
 now the entry expires and the next read loads it with EXPIRED and CREATED, one load either way,
-since the deadline had passed before any load began. Native eviction and expiry
+since the deadline had passed before any load began. The check is repeated when the loader
+returns, for a deadline that passes during the load. Such a reload used to publish an UPDATED for
+a value that core then discarded, as without a vendor expiration the native timer mirrors the
+deadline, and with one it committed, reviving the entry under Modified or Touched expiry; now the
+entry expires and the next read loads it, one load more where the reload would have revived it.
+Pin: `CacheLoaderTest.reload_expiresDuringLoad_publishesExpiredNotUpdated`. A deadline that passes
+between that check and core's commit still lets the reload commit, as the adapter cannot make the
+check atomic with the commit. Native eviction and expiry
 publish the same way, from core's eviction listener inside the eviction's compute on an unmarked
 maintenance thread, so their dispatch is not staged either: a size-evicted entry's REMOVED listener
 can read the mapping back before the removal commits, within microseconds of it, and on a

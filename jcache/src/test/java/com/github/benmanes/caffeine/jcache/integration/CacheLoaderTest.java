@@ -36,6 +36,7 @@ import java.util.Map;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -52,6 +53,7 @@ import javax.cache.event.EventType;
 import javax.cache.expiry.CreatedExpiryPolicy;
 import javax.cache.expiry.Duration;
 import javax.cache.expiry.ExpiryPolicy;
+import javax.cache.expiry.ModifiedExpiryPolicy;
 import javax.cache.integration.CacheLoader;
 import javax.cache.integration.CacheLoaderException;
 import javax.cache.processor.EntryProcessor;
@@ -614,6 +616,61 @@ final class CacheLoaderTest {
     }
   }
 
+  @ParameterizedTest
+  @MethodSource("readOperationsAndNativeExpiry")
+  void reload_expiresDuringLoad_publishesExpiredNotUpdated(
+      Consumer<Cache<Integer, Integer>> operation, Set<Integer> keys, boolean nativeExpiry) {
+    // The entry's deadline passes while the reload's loader runs, so the reload is discarded and
+    // the entry expires, even when a native expiration would keep it live
+    var fixture = new AtomicReference<@Nullable JCacheFixture>();
+    var slowLoad = new AtomicBoolean();
+    CacheLoader<Integer, Integer> loader = Mockito.mock();
+    when(loader.load(any())).thenAnswer(invocation -> {
+      if (slowLoad.getAndSet(false)) {
+        requireNonNull(fixture.get()).ticker().advance(java.time.Duration.ofMinutes(1));
+      }
+      return -invocation.<Integer>getArgument(0);
+    });
+    when(loader.loadAll(anyIterable())).thenAnswer(invocation -> {
+      Iterable<Integer> loadedKeys = invocation.getArgument(0);
+      return Maps.toMap(loadedKeys, key -> -key);
+    });
+    var updated = new AtomicInteger();
+    var expired = new AtomicInteger();
+    CacheEntryUpdatedListener<Integer, Integer> updatedListener =
+        events -> events.forEach(event -> updated.incrementAndGet());
+    CacheEntryExpiredListener<Integer, Integer> expiredListener =
+        events -> events.forEach(event -> expired.incrementAndGet());
+    try (var jcacheFixture = JCacheFixture.builder()
+        .loading(config -> {
+          config.setReadThrough(true);
+          config.setCacheLoaderFactory(() -> loader);
+          config.setExpiryPolicyFactory(() -> new ModifiedExpiryPolicy(Duration.ONE_MINUTE));
+          config.setExecutorFactory(MoreExecutors::directExecutor);
+          config.setRefreshAfterWrite(OptionalLong.of(TimeUnit.SECONDS.toNanos(30)));
+          if (nativeExpiry) {
+            config.setExpireAfterWrite(OptionalLong.of(TimeUnit.HOURS.toNanos(1)));
+          }
+          config.addCacheEntryListenerConfiguration(new MutableCacheEntryListenerConfiguration<>(
+              () -> updatedListener, /* filterFactory= */ null,
+              /* isOldValueRequired= */ false, /* isSynchronous= */ true));
+          config.addCacheEntryListenerConfiguration(new MutableCacheEntryListenerConfiguration<>(
+              () -> expiredListener, /* filterFactory= */ null,
+              /* isOldValueRequired= */ false, /* isSynchronous= */ true));
+        }).build();
+        var cache = jcacheFixture.jcacheLoading()) {
+      fixture.set(jcacheFixture);
+      operation.accept(cache);
+      jcacheFixture.ticker().advance(java.time.Duration.ofSeconds(45));
+      slowLoad.set(true);
+      operation.accept(cache);
+
+      assertThat(slowLoad.get()).isFalse();
+      assertThat(updated.get()).isEqualTo(0);
+      assertThat(expired.get()).isEqualTo(keys.size());
+    }
+  }
+
   @Test
   void reload_zeroExpiry_publishesUpdatedThenExpired() {
     // A reload whose update expiry is ZERO updates the entry and immediately expires the reloaded
@@ -1005,6 +1062,11 @@ final class CacheLoaderTest {
         arguments((Consumer<Cache<Integer, Integer>>) cache -> cache.get(1), Set.of(1)),
         arguments((Consumer<Cache<Integer, Integer>>) cache -> cache.getAll(Set.of(1, 2)),
             Set.of(1, 2)));
+  }
+
+  static Stream<Arguments> readOperationsAndNativeExpiry() {
+    return readOperations().flatMap(read -> Stream.of(false, true)
+        .map(nativeExpiry -> arguments(read.get()[0], read.get()[1], nativeExpiry)));
   }
 
   static Stream<Boolean> processorOperations() {

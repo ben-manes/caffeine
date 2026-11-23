@@ -22,9 +22,9 @@ adjudicating a finding; it records the accepted differences, boundaries, and tes
 - A vendor refresh of a wrapper past its JCache deadline returns it unchanged without loading,
   leaving the reap and its EXPIRED to the read that started it. Do not return null: core removes
   that as EXPLICIT, which no listener receives. A reload that starts after a deadline its read saw
-  as live is skipped too, so under Modified or Touched expiry the next read loads the entry
-  rather than the late reload reviving it. See
-  [dispatch and commit](../docs/jsr107-conformance.md#dispatch-and-commit).
+  as live is skipped too, and one whose deadline passes during its load is discarded, so under
+  Modified or Touched expiry the next read loads the entry rather than the late reload reviving
+  it. See [dispatch and commit](../docs/jsr107-conformance.md#dispatch-and-commit).
 - Access expiry writes the held wrapper's timestamp, then updates the native timer **only on
   read paths** (`get`, `getAll`, iterator), and writes neither when the millisecond deadline is
   unchanged. A vendor `Expiry` owns the native timer, so with one those paths write only the
