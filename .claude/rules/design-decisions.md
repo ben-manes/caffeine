@@ -164,7 +164,9 @@ Details: [expiration](../docs/design-decisions.md#expiration),
   can defer one automatic load but cannot commit a stale value through the ABA guards. Every
   refresh but the async view's absent-key load calls its loader only after its registration
   is published, so the writes the race misses precede the load, and no loader runs under a
-  `refreshes` bin.
+  `refreshes` bin. That load registers after its insert, so a write in between leaves it for
+  later refreshes to join until it completes, never installed; like the prescreen's race, it is
+  accepted rather than closed with the entry's lock.
 - The token and public result are the loader's original future. Reusing one pending future
   across generations or overriding future equality is outside the supported model; wrapping
   per generation changes identity and cancellation semantics. Until its loader returns, a

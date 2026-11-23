@@ -154,6 +154,41 @@ final class RefreshAfterWriteFrayTest {
     assertThat(cache).isValid();
   }
 
+  /** Explicit refresh(k) of an expired entry racing writes that follow its source to a removal. */
+  @FrayTest(iterations = 10_000, resetClassLoaderPerIteration = false)
+  void explicitRefresh_expired_concurrentPutAndInvalidate() throws InterruptedException {
+    var ticker = new FakeTicker();
+    var source = new AtomicInteger(10);
+    LoadingCache<Integer, Integer> cache = Caffeine.newBuilder()
+        .expireAfterWrite(Duration.ofMinutes(1))
+        .executor(Runnable::run)
+        .ticker(ticker::read)
+        .maximumSize(10)
+        .build(key -> source.get());
+    cache.put(1, 5);
+    ticker.advance(Duration.ofMinutes(2));
+
+    var threadA = new Thread(() -> cache.refresh(1));
+    var threadB = new Thread(() -> {
+      source.set(999);
+      cache.put(1, 999);
+      source.set(0);
+      cache.invalidate(1);
+    });
+
+    threadA.start();
+    threadB.start();
+    threadA.join();
+    threadB.join();
+    cache.cleanUp();
+
+    var value = cache.getIfPresent(1);
+    assertWithMessage("Key 1 should be absent or 0, but was %s", value)
+        .that(value).isAnyOf(null, 0);
+    assertThat(cache.policy().refreshes()).isEmpty();
+    assertThat(cache).isValid();
+  }
+
   /**
    * An explicit {@code refresh(k)} on an async cache racing a put. The
    * {@code LocalAsyncLoadingCache} reload completion holds the token across the value swap, rather

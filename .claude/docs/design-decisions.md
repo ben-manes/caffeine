@@ -1890,10 +1890,15 @@ executor does not avoid it, since the task can read the source before the regist
 A write inside the remaining window, between reading `oldValue` and publishing the placeholder,
 precedes the loader's call, so at worst it discards a load that was current. Pinned by
 `LoadingCacheTest.refresh_absent_writtenWhileRegistering`, its `present` twin, and
-`RefreshAfterWriteFrayTest.explicitRefresh_absent_concurrentPutAndInvalidate` with its `present`
-twin. The asynchronous cache does not share the shape: its absent case installs an in-flight
-future through `computeIfAbsent` on `data`, and its present case compares futures that every
-write replaces.
+`RefreshAfterWriteFrayTest.explicitRefresh_absent_concurrentPutAndInvalidate` with its `present` and
+`expired` twins. The asynchronous cache does not share the shape: its absent case installs an
+in-flight future through `computeIfAbsent` on `data`, and its present case compares futures that
+every write replaces. Its absent case registers that future after inserting it, so a write in
+between leaves the superseded load registered until it completes, the residue the `containsKey`
+prescreen leaves (accepted): a later `refresh(k)` joins it, but it never installs, since its
+completion replaces only its own future
+(`AsyncLoadingCacheTest.refresh_absent_writtenWhileRegistering`). See ruled-out for why the
+registration does not take the entry's lock.
 
 **The unbounded cache keeps the unconditional `remove`.** It has no automatic refresh, and a
 manual refresh holds a `refreshes` bin only to register, so the `remove` waits for that compute
@@ -2097,11 +2102,21 @@ reap, `isPendingEviction` stayed true for the lingering entry, so every later sy
 replaced the in-flight load as if it were a stale reload of the dead value (200 calls, 200
 loads), and a maintenance reap that won the race discarded the registration and notified the
 loaded value as `EXPLICIT`. Pinned by `LoadingCacheTest.refresh_expired_coalesces`. The sync
-reap runs after the loader's future replaces the placeholder: before it, a same-thread removal
-listener that refreshes the reaped key would coalesce onto its own placeholder. Pinned by
-`refresh_expired_listenerCoalesces`, with a direct executor. Don't try
-to make the sync cache dedup a refresh against a `get`; pinned by
-`RefreshAfterWriteTest.refresh_absent_sideLoad_*`.
+reap runs while the refresh's placeholder is registered, as `register()` replaces any other
+registration of a dead entry, and the placeholder is completed first, so a refresh that coalesces
+gets the loader's future without waiting. The reap waits for whatever holds the entry's bin, such as
+a `get` reloading the dead entry in place; publishing the future before the reap let each refresh
+during that wait replace it (8 refreshes during one `get`: 8 loads, 8 blocked callers). A
+same-thread removal listener that refreshes the reaped key joins the completed placeholder, since
+`resolve` rejects recursion only until the loader has returned. Until the reap returns,
+`Policy.refreshes()` omits the refresh and a write discards the placeholder, leaving the load
+unowned as for an absent key. Only the first refresh waits. Leaving the dead entry to an
+asynchronous maintenance run, as the iterators do, would spare that wait but let later refreshes
+replace the load until the eviction lands, and let the eviction discard the load. Pinned by
+`refresh_expired_coalescesWhileReaping` and, with a direct executor,
+`refresh_expired_listenerCoalesces`. The async view needs no such order: its refresh loads through
+the entry's compute, so one that waits there joins the load it finds. Don't try to make the sync
+cache dedup a refresh against a `get`; pinned by `RefreshAfterWriteTest.refresh_absent_sideLoad_*`.
 
 **Sync `getAll` discards an unloaded key's refresh only on the sequential path — by design,
 and it reflects a real consistency difference, not a bug.** For a key that fails to load

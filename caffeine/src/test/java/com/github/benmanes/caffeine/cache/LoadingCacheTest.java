@@ -1344,6 +1344,63 @@ final class LoadingCacheTest {
   }
 
   @Test
+  void refresh_expired_coalescesWhileReaping() throws InterruptedException {
+    // A refresh of a dead entry joins one that is waiting to reap it behind a lookup loading the
+    // entry in place, and the lookup's write then supersedes that refresh
+    var nanos = new AtomicLong();
+    var inLoad = new CountDownLatch(1);
+    var release = new CountDownLatch(1);
+    var loads = new AtomicInteger();
+    LoadingCache<Integer, Integer> cache = Caffeine.newBuilder()
+        .expireAfterWrite(Duration.ofMinutes(1))
+        .executor(Runnable::run)
+        .ticker(nanos::get)
+        .build(new CacheLoader<>() {
+          @Override public Integer load(Integer key) throws InterruptedException {
+            inLoad.countDown();
+            release.await();
+            return -key;
+          }
+          @Override public CompletableFuture<Integer> asyncLoad(Integer key, Executor executor) {
+            loads.incrementAndGet();
+            return new CompletableFuture<>();
+          }
+        });
+    cache.put(1, 1);
+    nanos.addAndGet(Duration.ofMinutes(2).toNanos());
+
+    var read = new AtomicReference<@Nullable Integer>();
+    var reader = new Thread(() -> read.set(cache.get(1)));
+    reader.start();
+    assertThat(inLoad.await(5, TimeUnit.SECONDS)).isTrue();
+
+    var reaping = new AtomicReference<@Nullable CompletableFuture<Integer>>();
+    var reaper = new Thread(() -> reaping.set(cache.refresh(1)));
+    reaper.start();
+    await().until(() -> (loads.get() == 1) && (reaper.getState() == BLOCKED));
+
+    var joined = new AtomicReference<@Nullable CompletableFuture<Integer>>();
+    var joiner = new Thread(() -> joined.set(cache.refresh(1)));
+    joiner.start();
+    try {
+      await().until(() -> (joined.get() != null) || (loads.get() > 1));
+    } finally {
+      release.countDown();
+    }
+    reader.join();
+    reaper.join();
+    joiner.join();
+    assertThat(read.get()).isEqualTo(-1);
+    assertThat(loads.get()).isEqualTo(1);
+    assertThat(joined.get()).isSameInstanceAs(reaping.get());
+
+    requireNonNull(reaping.get()).complete(100);
+    assertThat(cache.getIfPresent(1)).isEqualTo(-1);
+    assertThat(cache.policy().refreshes()).isEmpty();
+    assertThat(cache).isValid();
+  }
+
+  @Test
   void refresh_expiredDuringReload_joinsReload() throws InterruptedException {
     // A refresh that arrives after the entry expired during another's reload joins that reload,
     // which the commit discards as it would had the entry expired after the join

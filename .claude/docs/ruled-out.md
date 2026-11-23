@@ -920,6 +920,15 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
   registering the absent-key load. Conditional registry cleanup preserves newer cached mappings
   and distinct refresh tokens; refresh does not promise the newest cached future or an immediate
   retry. Cleanup runs when the original invocation resumes; this is not permanent token poisoning.
+- A `synchronous().refresh(k)` joining an absent-key refresh's load that a write superseded, even
+  when it begins after the write returns, because the optimistic path registers the load after
+  inserting it (design-decisions, *Refresh Internals*). The load is never installed, and completing
+  releases its registration. Refresh has been a best effort since it became a non-blocking write
+  (#56, #69: computed under its hash bin, it blocked other writes and deadlocked). Its invariant is
+  that a superseded value is never installed; the future signals completion without an ordering
+  promise, and `refresh` returns an existing future while another load of the key is in flight.
+  Registering under the entry's lock closes the window but takes the data bin a second time, waiting
+  behind any slow computation of a key that shares it. A strict reload uses `Map.compute`.
 - Overlapping `getAll` calls sharing a per-key proxy and its failure or omitted result. Each loader
   owns only the proxies it installed; aggregates retain shared futures even after cache removal.
   A caller that owns additional missing keys records its own bulk load, not another load for the

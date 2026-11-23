@@ -5,7 +5,7 @@
 #   .github/scripts/run-audits.sh                  # everything not already done
 #   .github/scripts/run-audits.sh --dry-run        # print the plan, run nothing
 #   .github/scripts/run-audits.sh --smoke          # one cheap run per lane; no consolidation
-#   .github/scripts/run-audits.sh --lanes opus-5.5 # one lane
+#   .github/scripts/run-audits.sh --lanes opus     # one lane
 #   .github/scripts/run-audits.sh --skills audit-jmm,audit-liveness
 #   .github/scripts/run-audits.sh --consolidate    # only the consolidation pass
 #   .github/scripts/run-audits.sh --status         # what is banked and what is outstanding
@@ -98,9 +98,9 @@ SKILLS_DEFAULT=(
 
 # lane := <report-dir>|<engine>|<model>|<effort>
 LANES_DEFAULT=(
-  "fable-5.2|claude|fable|max"
-  "opus-5.5|claude|opus|max"
-  "gpt-6-astra|codex||ultra"
+  "fable|claude|fable|max"
+  "opus|claude|opus|max"
+  "gpt-astra|codex||ultra"
 )
 
 # The one skill used by --smoke: cheap, narrow, and it exercises the whole path (skill resolution,
@@ -151,7 +151,7 @@ while [ $# -gt 0 ]; do
       for w in "${want[@]}"; do
         for l in "${LANES_DEFAULT[@]}"; do [ "${l%%|*}" = "$w" ] && sel+=("$l"); done
       done
-      [ ${#sel[@]} -gt 0 ] || die "no lane matched: $arg (have: fable-5.1, opus-5.5, gpt-6-astra)"
+      [ ${#sel[@]} -gt 0 ] || die "no lane matched: $arg (have: fable, opus, gpt-astra)"
       LANES=("${sel[@]}") ;;
     --skills)
       [ $# -ge 2 ] || die "--skills needs a value"

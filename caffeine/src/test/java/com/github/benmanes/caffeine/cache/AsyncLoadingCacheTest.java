@@ -856,6 +856,42 @@ final class AsyncLoadingCacheTest {
   }
 
   @ParameterizedTest
+  @CacheSpec(population = Population.EMPTY, compute = Compute.ASYNC, keys = ReferenceType.STRONG,
+      maximumSize = { Maximum.DISABLED, Maximum.UNREACHABLE }, executor = CacheExecutor.THREADED)
+  void refresh_absent_writtenWhileRegistering(CacheContext context) {
+    var key = new RacingKey();
+    var source = new AtomicReference<>(context.absentValue());
+    var response = new CompletableFuture<@Nullable Void>();
+    AsyncLoadingCache<RacingKey, Int> cache = context.buildAsync((RacingKey k, Executor e) -> {
+      k.loadingThread = Thread.currentThread();
+      var value = source.get();
+      return response.thenApply(ignored -> value);
+    });
+
+    // An absent-key refresh installs its load and then registers it, so writes in between leave
+    // the superseded load registered until it completes. It is never installed, and completing
+    // releases its registration so that the next refresh loads again.
+    key.onHash = new Runnable() {
+      @Override public void run() {
+        if (cache.asMap().containsKey(key)) {
+          cache.synchronous().put(key, context.absentValue());
+          source.set(context.absentKey());
+          cache.synchronous().invalidate(key);
+        } else {
+          key.onHash = this; // a lookup inside the load's computation, before it is visible
+        }
+      }
+    };
+    var superseded = cache.synchronous().refresh(key);
+    response.complete(null);
+
+    assertThat(superseded).succeedsWith(context.absentValue());
+    assertThat(cache).doesNotContainKey(key);
+    assertThat(cache.synchronous().policy().refreshes()).isEmpty();
+    assertThat(cache.synchronous().refresh(key)).succeedsWith(context.absentKey());
+  }
+
+  @ParameterizedTest
   @CacheSpec(loader = Loader.REFRESH_EXCEPTIONAL)
   void refresh_throwsException(AsyncLoadingCache<Int, Int> cache, CacheContext context) {
     var key = context.original().isEmpty() ? context.absentKey() : context.firstKey();

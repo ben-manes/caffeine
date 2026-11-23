@@ -178,12 +178,12 @@ interface LocalLoadingCache<K, V> extends LocalManualCache<K, V>, LoadingCache<K
     /**
      * Returns the refresh that the registration stands for, waiting for a pending one's loader to
      * return it. A loader that refreshes its own key would wait on itself, so that recursion is
-     * rejected.
+     * rejected until the loader has returned.
      */
     static CompletableFuture<?> resolve(CompletableFuture<?> registered) {
       if (registered instanceof PendingRefresh) {
         var pending = (PendingRefresh) registered;
-        if (pending.owner == Thread.currentThread()) {
+        if (!pending.isDone() && (pending.owner == Thread.currentThread())) {
           throw new IllegalStateException("Recursive refresh");
         }
         return pending.join();
@@ -231,10 +231,16 @@ interface LocalLoadingCache<K, V> extends LocalManualCache<K, V>, LoadingCache<K
         throw toUnchecked(t);
       }
 
-      pending.publish(cache.refreshes(), keyReference, reloading);
-      reloading.whenComplete(this::complete);
-      if (oldValue == null) {
-        evictIfPending();
+      try {
+        if (oldValue == null) {
+          // Keep the placeholder registered through the reap, as register() replaces any other
+          // registration of a dead entry, and complete it first as the reap may wait on the entry
+          pending.complete(reloading);
+          evictIfPending();
+        }
+      } finally {
+        pending.publish(cache.refreshes(), keyReference, reloading);
+        reloading.whenComplete(this::complete);
       }
       @SuppressWarnings("unchecked")
       var castedFuture = (CompletableFuture<V>) reloading;
