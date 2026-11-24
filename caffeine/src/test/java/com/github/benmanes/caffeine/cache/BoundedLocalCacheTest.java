@@ -6476,6 +6476,43 @@ final class BoundedLocalCacheTest {
 
   @ParameterizedTest
   @CacheSpec(population = Population.EMPTY, expireAfterWrite = Expire.ONE_MINUTE)
+  void expireAfterWriteEntries_agedTail_keepsLiveOrder(
+      BoundedLocalCache<Int, Int> cache, CacheContext context) {
+    // A write that waited to be linked, such as for the eviction lock when the write buffer is
+    // full, is appended already aged. The live entries ahead of it are in order, so the scan must
+    // not relink all of them to reach it, as that walk is not charged to the expiration budget.
+    var keys = Int.listOf(1, 2, 3, 4, 5, 6);
+    for (var key : keys) {
+      context.ticker().advance(Duration.ofSeconds(1));
+      assertThat(cache.put(key, key)).isNull();
+    }
+    cache.cleanUp();
+
+    long now = cache.expirationTicker().read();
+    var aged = cache.writeOrderDeque().getLast();
+    assertThat(aged.getKey()).isEqualTo(keys.get(5));
+
+    // Older than the live entries, but not expired
+    aged.setWriteTime(toWriteTime(now - Duration.ofSeconds(30).toNanos()));
+    cache.expireAfterWriteEntries(now);
+    assertThat(Iterables.transform(cache.writeOrderDeque(), Node::getKey))
+        .containsExactlyElementsIn(keys).inOrder();
+
+    // Expired while it waited, so it is unreadable and reaped once the entries ahead of it expire
+    aged.setWriteTime(toWriteTime(now - Duration.ofMinutes(2).toNanos()));
+    cache.expireAfterWriteEntries(now);
+    assertThat(Iterables.transform(cache.writeOrderDeque(), Node::getKey))
+        .containsExactlyElementsIn(keys).inOrder();
+    assertThat(cache.getIfPresentQuietly(keys.get(5))).isNull();
+
+    context.ticker().advance(Duration.ofMinutes(1));
+    cache.cleanUp();
+    assertThat(cache.writeOrderDeque()).isEmpty();
+    assertThat(cache).isEmpty();
+  }
+
+  @ParameterizedTest
+  @CacheSpec(population = Population.EMPTY, expireAfterWrite = Expire.ONE_MINUTE)
   void expireAfterWriteEntries_boundedPerCycle(
       BoundedLocalCache<Int, Int> cache, CacheContext context) {
     for (int i = 0; i < (2 * EXPIRATION_THRESHOLD); i++) {

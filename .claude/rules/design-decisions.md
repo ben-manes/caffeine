@@ -113,7 +113,8 @@ Details: [eviction](../docs/design-decisions.md#eviction),
   `pending` is empty. Deque scans instead resume from their head and re-check their captured
   tail after callbacks; access-order checks need both membership and queue type.
 - The access-order scan moves only an in-flight head, while the write-order scan also moves a
-  head fresher than the tail. The access-order deques are the eviction order, which transfers and
+  head fresher than the tail when the entry behind it has expired, so an aged tail is not walked
+  to. The access-order deques are the eviction order, which transfers and
   the tolerance keep out of access-time order, so don't mirror write order there. A lost read
   reorder defers reaping behind its head, without limit under a repeated over-stripe read and no
   maximum; variable expiration has no such stop.

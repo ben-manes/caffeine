@@ -19,7 +19,10 @@ each cycle and never relocate a zero-weight node, and `evictFromMain` skips its 
 cold pinned entries at the LRU end are re-traversed whenever a region is over budget or the window
 is shrinking — O(pinned) per cycle in the worst case. A dedicated zero-weight queue to hold them
 out of the scan was explored and rejected: it made the eviction paths messier for little value.
-Don't propose it again without a measurement showing the scan actually costs something.
+Don't propose it again without a measurement showing the scan actually costs something. One exists
+for in-flight async loads on a one-worker common pool (JDK 25 and later, one or two CPUs), where a
+cycle runs per completion: the walk made a burst quadratic, and a set-aside state that held passed
+loads out of the window was measured and still declined (ruled-out, the pending-async scans).
 
 **Region transfers are budgeted per maintenance cycle and re-armed.** `evictFromWindow` and
 `demoteFromMainProtected` move at most `QUEUE_TRANSFER_THRESHOLD` entries per cycle and set
@@ -512,10 +515,15 @@ contract does not say when the clock starts, and either placement satisfies it. 
 the value before the call, so after an hour's wait the value is an hour older, and dating it from
 the call does not overstate its freshness. A computation dates its result after the function
 instead (#191), because the cache produced that value under the lock. The price of a back-dated
-insert is in the order deques: appended at the tail with the oldest time, it makes the next
-`expireAfterWriteEntries` scan relink every fresher live head before reaching it (one walk of the
-live deque, once per such insert), and in access order it can linger unreadable behind live
-heads until they expire, with size eviction reporting it as `EXPIRED`.
+insert is in the order deques: appended at the tail with the oldest time, it can linger unreadable
+behind live heads until they expire, in write order as in access order, with size eviction
+reporting it as `EXPIRED`. The write-order scan used to relink every fresher live head to reach it,
+a walk not charged to the expiration budget; it now moves a live head only when the entry behind it
+has expired, so each relink precedes a counted eviction. A writer that waited for `evictionLock` in
+its own assist links such a tail just before its scan, and the walk under the lock aged the next
+waiting writer's entry in turn: with a 1s duration and thousands of inserting callers the cache
+stayed collapsed after a burst in 4 of 5 runs, and in none of 4 with the narrower check. Pinned by
+`BoundedLocalCacheTest.expireAfterWriteEntries_agedTail_keepsLiveOrder`.
 
 **ASYNC_EXPIRY = ~220 years** (`Async.java`). Computing futures get this sentinel
 duration to prevent expiration during async computation. The `isComputingAsync()`
@@ -1320,8 +1328,11 @@ inline eviction in tests, or call `cleanUp()` before assertions.
 That determinism has a cost worth knowing before reaching for it under load. The expiration and
 window scans bound *evictions*, not traversal: `remaining--` runs only on an eviction or a
 transfer, so a node the scan relinks and skips (an in-flight async load, a zero-weight entry) is
-free and the walk continues past it. The default executor hides that, since maintenance coalesces
-through the drain status and many writes share one cycle. `Runnable::run` removes the coalescing,
+free and the walk continues past it. The default executor usually hides that, since maintenance
+coalesces through the drain status and many writes share one cycle. It does not on JDK 25 and later
+at a common-pool parallelism of 1 (one or two CPUs): a load completes on the pool's only worker,
+which runs the maintenance it just queued before the next load, a cycle per completion as under
+`Runnable::run` (priced in the ruled-out entry). `Runnable::run` removes the coalescing,
 so a burst of pending async loads pays a walk over the pending set on every write in the burst,
 which is quadratic across it. Fine for a test with a handful of entries; not a knob to reach for
 in a benchmark or a reproduction that holds thousands of loads in flight. The expiration scans are

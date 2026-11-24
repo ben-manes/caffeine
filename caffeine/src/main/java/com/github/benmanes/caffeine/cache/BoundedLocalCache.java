@@ -195,10 +195,10 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
    * entry if the last update was within a short time window. This is done to avoid overwhelming the
    * write buffer and to avoid false sharing on reads due to modifying the access time. The
    * write-order scan compensates by moving a stale-positioned head to the back of the queue when
-   * its timestamp is fresher than the tail, so subsequent passes can resume from the next-oldest
-   * entry. The access-order scan does not, because those queues are also the eviction order, so a
-   * lost reorder defers reaping the entries behind its head until that head is read again or
-   * expires.
+   * its timestamp is fresher than the tail and the entry behind it has expired, so subsequent
+   * passes can resume from the next-oldest entry. The access-order scan does not, because those
+   * queues are also the eviction order, so a lost reorder defers reaping the entries behind its
+   * head until that head is read again or expires.
    *
    * [1] BP-Wrapper: A Framework Making Any Replacement Algorithms (Almost) Lock Contention Free
    * https://web.njit.edu/~dingxn/papers/BP-Wrapper.pdf
@@ -966,7 +966,8 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     for (var node = head; (node != null) && (remaining > 0);) {
       var next = (node == last) ? null : node.getNextInWriteOrder();
       if ((now - node.getWriteTime()) < duration) {
-        boolean stalePosition = ((last.getWriteTime() - node.getWriteTime()) < 0);
+        boolean stalePosition = ((last.getWriteTime() - node.getWriteTime()) < 0)
+            && (next != null) && ((now - next.getWriteTime()) >= duration);
         if (stalePosition || isComputingAsync(node.getValue())) {
           writeOrderDeque().moveToBack(node);
           node = next;

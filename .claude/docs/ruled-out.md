@@ -383,6 +383,21 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
   such entries even at 1k writes/s (18-30% at 10k). Both candidate fixes measured worse, and a
   pending-only relink would not reach weight-0 pinning. Residue that is real and documented:
   under `executor(Runnable::run)` the cost is linear per pending entry, so a burst is quadratic.
+  On JDK 25 and later at a common-pool parallelism of 1 (one or two CPUs) the default executor is
+  that case: a load completes on the pool's only worker, which runs the maintenance it just queued
+  before the next load. Measured there (JDK 25, two CPUs), 100,000 unanswered loads made an
+  unrelated miss wait 19.2s against 0.4s in a size-bounded cache, and a lookup 32.3s against 0.25s
+  in an expiring cache whose loads returned null; with lookups continuing at 5,000-10,000/s
+  afterwards, none was answered in 20s while the pool's queue grew. JDK 24 and earlier give each
+  load a thread, so maintenance coalesces (3.4s for the same burst on 17). Accepted on the
+  joining-loader entry's terms: the default stays the common pool, and a one-worker setup that takes
+  such bursts needs its own executor. The window walk's measured fix, a set-aside queue state that
+  unlinks an in-flight node when a scan passes it and relinks it on completion (visits from 2.24G to
+  about 200k), adds a fourth queue type, changes four write-path sites and enqueues an `UpdateTask`
+  for every write over a weight-0 entry. The expiration deques have no queue-type bits for it, and a
+  per-cycle budget brings back #1954's head-of-line delay. Keeping in-flight loads out of the policy
+  deques until they complete would remove both walks and #1954's blocking; that is a design change,
+  not a repair of either scan.
 - Recursive and nested maintenance in `afterWrite`.
 - Maintenance that a read inside a computation or eviction listener runs inline on a caller-runs
   executor, and the corruption or deadlock that follows; see
