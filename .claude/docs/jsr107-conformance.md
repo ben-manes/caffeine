@@ -724,7 +724,16 @@ can read the mapping back before the removal commits, within microseconds of it,
 caller-runs executor the listener runs inside that compute, where writing its own key fails with
 `ConcurrentHashMap`'s `Recursive update`. An expired entry is hidden from reads, so EXPIRED shows
 nothing stale. Accepted on the same terms: JSR-107 defines no eviction, and staging it would need
-core's post-unmap removal callback to release a gate per eviction.
+core's post-unmap removal callback to release a gate per eviction. No quiet event is staged on a
+marked thread either (inline maintenance, a natively expired prior inside a write, a reload inside a
+bulk load, `clear()` and `close()`): a staged one held the key's later events until the computation
+ended, so a synchronous writer of a key that `clear()` had already removed waited for the rest of
+the sweep, which waits on any busy bin. Pin:
+`CacheProxyTest.clear_waitsOnAnEntry_doesNotStallWriterOfClearedKey`. A read-through `getAll` stages
+its CREATED events until core has stored every loaded key, one `put` at a time, so a synchronous
+writer of a key it already stored can wait the same way while it blocks on a later key's bin. That
+is accepted, bounded by that computation as the bin blocking is, since a release per key would need
+a hook after each of core's bulk stores.
 
 ### Listener failures
 

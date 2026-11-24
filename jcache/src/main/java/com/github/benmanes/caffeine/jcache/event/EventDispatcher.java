@@ -90,7 +90,7 @@ public final class EventDispatcher<K, V> {
 
   /**
    * Marks the start of a computation, during which the cache's callbacks run and the events they
-   * publish are staged rather than dispatched.
+   * publish are staged rather than dispatched, except those published quietly.
    */
   public void beginComputation() {
     inCallback.set(true);
@@ -351,7 +351,7 @@ public final class EventDispatcher<K, V> {
       @SuppressWarnings("PMD.CloseResource")
       var listener = registration.getCacheEntryListener();
       var future = dispatchQueue.compute(key, (k, queue) -> {
-        var predecessor = gated(queue);
+        var predecessor = quiet ? queue : gated(queue);
         var ready = (predecessor == null) ? CompletableFuture.completedFuture(null) : predecessor;
         return ready.handleAsync((result, error) -> listener.dispatch(e), executor);
       });

@@ -142,6 +142,7 @@ import com.google.common.collect.Iterators;
 import com.google.common.util.concurrent.MoreExecutors;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import com.google.common.util.concurrent.UncheckedTimeoutException;
+import com.google.common.util.concurrent.Uninterruptibles;
 
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 
@@ -2588,6 +2589,47 @@ final class CacheProxyTest {
          var cache = fixture.jcache()) {
       cache.close();
       assertThrows(IllegalStateException.class, cache::clear);
+    }
+  }
+
+  @Test
+  void clear_waitsOnAnEntry_doesNotStallWriterOfClearedKey() throws InterruptedException {
+    // clear() removes an expired entry and then waits on another entry's computation, which must
+    // not stall a synchronous writer of the removed key
+    CacheOperationListener listener = Mockito.mock();
+    try (var fixture = JCacheFixture.builder().configure(config -> {
+          config.setExecutorFactory(MoreExecutors::directExecutor);
+          config.setExpiryPolicyFactory(() -> new CreatedExpiryPolicy(
+              new Duration(TimeUnit.MILLISECONDS, EXPIRY_DURATION.toMillis())));
+          config.addCacheEntryListenerConfiguration(new MutableCacheEntryListenerConfiguration<>(
+              /* listenerFactory= */ () -> listener, /* filterFactory= */ null,
+              /* isOldValueRequired= */ false, /* isSynchronous= */ true));
+        }).build();
+        var cache = fixture.jcache()) {
+      cache.put(KEY_1, VALUE_1);
+      cache.put(KEY_2, VALUE_2);
+      fixture.advancePastExpiry();
+
+      var holding = new CountDownLatch(1);
+      var release = new CountDownLatch(1);
+      var holder = CompletableFuture.runAsync(() ->
+          cache.cache.asMap().compute(KEY_2, (key, expirable) -> {
+            holding.countDown();
+            Uninterruptibles.awaitUninterruptibly(release);
+            return expirable;
+          }));
+      holding.await();
+      var clear = CompletableFuture.runAsync(cache::clear);
+      await().until(() -> cache.cache.asMap().size() == 1);
+
+      try {
+        assertTimeoutPreemptively(java.time.Duration.ofSeconds(5),
+            () -> cache.put(KEY_1, VALUE_3));
+      } finally {
+        release.countDown();
+        holder.join();
+        clear.join();
+      }
     }
   }
 

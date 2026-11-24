@@ -104,10 +104,13 @@ adjudicating a finding; it records the accepted differences, boundaries, and tes
 - Append inside `compute`, but stage listener execution until it ends. `beginComputation` marks
   the publishing thread; the first publish lazily creates its gate. `endComputation` releases it
   from `finally`, keeping the mark during release for caller-runs executors. Do not stage a
-  publication outside a computation: an `unwrap` loader has no release point. Native eviction and
-  expiry publish unstaged from the maintenance thread, so a REMOVED listener can briefly read an
-  evicted mapping; that is accepted, as JSR-107 defines no eviction. No listeners means
-  no gate allocation; `endComputation` clears the slot with `set(null)`, since `remove()` would
+  publication outside a computation: an `unwrap` loader has no release point. Quiet events
+  (eviction, expiry, refresh) are never staged, on the maintenance thread or a marked one, so a
+  REMOVED listener can briefly read an evicted mapping; that is accepted, as JSR-107 defines no
+  eviction. Staged, they held a writer of a key that `clear()` had removed until its sweep ended. A
+  read-through `getAll`'s staged CREATED can hold a writer of a key it already stored while it waits
+  on a later key's bin; that is accepted, bounded by that computation. No listeners means no gate
+  allocation; `endComputation` clears the slot with `set(null)`, since `remove()` would
   discard and reallocate the thread-local entry on every computation. A synchronous drain clears
   the pending list in place too, and releases only one grown past `MAX_RETAINED_PENDING`.
 - Queue append uses atomic `compute`; cleanup uses conditional `remove(key, future)`. The
