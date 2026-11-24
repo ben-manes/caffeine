@@ -20,6 +20,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
 
 import java.time.Duration;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.jspecify.annotations.Nullable;
@@ -232,6 +233,44 @@ final class ExpirationFrayTest {
     assertThat(cache.getIfPresent(1)).isNull();
     assertThat(cache.getIfPresent(2)).isNotNull();
     assertThat(cache).isValid();
+  }
+
+  /**
+   * A read that extends the lifetime must not revive an entry that a concurrent write made due. In
+   * either order the entry ends expired: a read that follows the write finds it absent, and one
+   * that precedes it is overwritten. The write reads a later clock than the read, as a real clock
+   * would give it, and counting the clock reads lets a thread be preempted after its sample.
+   */
+  @FrayTest(iterations = 10_000, resetClassLoaderPerIteration = false)
+  void variableExpiry_setExpiresAfterZero_concurrentRead() throws InterruptedException {
+    var ticker = new FakeTicker();
+    var reads = new AtomicInteger();
+    Cache<Integer, Integer> cache = Caffeine.newBuilder()
+        .expireAfter(Expiry.accessing((Integer key, Integer value) -> Duration.ofMinutes(1)))
+        .executor(Runnable::run)
+        .ticker(() -> {
+          long now = ticker.read();
+          reads.incrementAndGet();
+          return now;
+        })
+        .maximumSize(10)
+        .build();
+    var policy = cache.policy().expireVariably().orElseThrow();
+    cache.put(1, 100);
+
+    var threadA = new Thread(() -> {
+      ticker.advance(Duration.ofNanos(1));
+      policy.setExpiresAfter(1, Duration.ZERO);
+    });
+    var threadB = new Thread(() -> cache.getIfPresent(1));
+
+    threadA.start();
+    threadB.start();
+    threadA.join();
+    threadB.join();
+
+    assertThat(policy.getExpiresAfter(1)).isEmpty();
+    assertThat(cache.getIfPresent(1)).isNull();
   }
 
   /* --------------- Variable Expiry Variants --------------- */

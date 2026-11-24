@@ -833,6 +833,45 @@ final class ExpireAfterVarTest {
   }
 
   @ParameterizedTest
+  @SuppressWarnings("CheckReturnValue")
+  @CacheSpec(population = Population.EMPTY, implementation = Implementation.Caffeine,
+      compute = Compute.SYNC, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      stats = Stats.DISABLED, maximumSize = Maximum.DISABLED, weigher = CacheWeigher.DISABLED,
+      loader = Loader.DISABLED, executor = CacheExecutor.DISCARDING,
+      removalListener = Listener.DISABLED, evictionListener = Listener.DISABLED,
+      expiry = CacheExpiry.MOCKITO, expiryTime = Expire.ONE_MINUTE,
+      expireAfterAccess = Expire.DISABLED, expireAfterWrite = Expire.DISABLED,
+      refreshAfterWrite = Expire.DISABLED)
+  void getAllPresent_concurrentEnd(Cache<Int, Int> cache, CacheContext context) {
+    // A bulk read judges its keys at the time it read first, so it may report a key that a write
+    // ended during the scan as present, but it must not revive that key
+    Int first = context.absentKey();
+    Int second = first.add(1);
+    cache.put(first, context.absentValue());
+    cache.put(second, context.absentValue());
+    var inRead = new AtomicBoolean();
+    var releaseRead = new AtomicBoolean();
+    when(context.expiry().expireAfterRead(any(), any(), anyLong(), anyLong()))
+        .thenAnswer(invocation -> {
+          if (first.equals(invocation.getArgument(0))) {
+            inRead.set(true);
+            await().untilTrue(releaseRead);
+          }
+          return Duration.ofHours(1).toNanos();
+        });
+
+    var read = CompletableFuture.runAsync(() ->
+        cache.getAllPresent(ImmutableList.of(first, second)), executor);
+    await().untilTrue(inRead);
+    context.ticker().advance(Duration.ofSeconds(1));
+    cache.policy().expireVariably().orElseThrow().setExpiresAfter(second, Duration.ZERO);
+    releaseRead.set(true);
+    read.join();
+
+    assertThat(cache.getIfPresent(second)).isNull();
+  }
+
+  @ParameterizedTest
   @CacheSpec(population = Population.FULL, expiry = CacheExpiry.MOCKITO)
   void put_insert_expiryFails(Cache<Int, Int> cache, CacheContext context) {
     context.ticker().advance(Duration.ofHours(1));

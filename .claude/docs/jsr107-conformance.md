@@ -562,7 +562,15 @@ non-clearing writer and was rejected for both. Pins:
 writer that removes each entry as it writes it, as the TCK's recording writer does, runs in
 linear time. The RI's `ArrayList` made one 400,000-entry `putAll` take 7.8s against 0.17s, and a
 `LinkedHashSet` would hash the entries, whose `key ^ value` hash collides for a map such as
-`i -> i` (100,000 entries built and drained in 38s against 1.8ms).
+`i -> i` (100,000 entries built and drained in 38s against 1.8ms). A writer that keeps the entries
+it refused ahead of those it removes deletes from the middle instead, shifting up to half the deque
+each time: 400,000 entries with the first third refused took 2.6s, against 0.05s with them last.
+That is accepted, since only a failing batch pays it. The providers that build a batch (the RI
+1.1.1, Ehcache 3.12.0, Coherence CE 26.10's partitioned cache, Triava 2.0.1, Blazing 3.7.0) hand an
+`ArrayList`, which shifts on a head removal too; Ignite 2.18.0 and Redisson 4.7.0 pass views over a
+map, whose removals are constant time; and Hazelcast 5.7.0, Infinispan 16.2.3, cache2k 2.6.1, JCS
+3.2.1 and Coherence's local cache write per key. A `LinkedList` removes the cost but allocates a
+node per entry on every write-through `putAll`.
 
 A partial batch failure reconciles the same way whatever `Exception` the writer throws, including
 a checked exception thrown undeclared by another JVM language. A writer `Error` after a partial

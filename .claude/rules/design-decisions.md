@@ -74,7 +74,8 @@ Details: [eviction](../docs/design-decisions.md#eviction),
 
 - The 1s tolerance can expire entries early, never late, and is bypassed for durations at or
   below it. Opaque access-time writes avoid read-path contention. Read-extension can briefly
-  revive an expired entry; a fresh-clock check still races. Keep the value-identity guard, which
+  revive an entry the clock expired; the clock read before its CAS only narrows that, but keeps a
+  read from reviving a deadline a write made due, so keep it. Keep the value-identity guard, which
   prevents applying a read duration to a replacement value, except one that keeps the exact
   deadline and lands between the check and the CAS.
 - `put` dates a new entry from its call, before an insertion that may wait on another thread's bin

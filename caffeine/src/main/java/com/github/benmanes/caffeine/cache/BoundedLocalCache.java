@@ -1546,7 +1546,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     if ((extension != 0)
         && ((duration <= tolerance) || (extension < 0) || (extension > tolerance))) {
       VarHandle.loadLoadFence();
-      if (node.getValue() == value) {
+      if ((node.getValue() == value) && ((expirationTicker().read() - variableTime) < 0)) {
         node.casVariableTime(variableTime, expirationTime);
       }
     }

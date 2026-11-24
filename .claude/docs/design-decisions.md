@@ -605,8 +605,18 @@ races a context switch between the read and the write; only a read-path lock (re
 close it. The window is a few instructions for a normal `Expiry` callback; a wide one requires a
 slow `expireAfterRead` (callback misuse, like a slow `Weigher`). So "never visible later than
 expiry" is best-effort for read-extension — the over-stay is bounded by one duration and
-self-heals on the next maintenance. Don't add a *fresh-clock* re-check guard for this
-over-stay — it still races a context switch and can't reject an already-expired entry.
+self-heals on the next maintenance. The variable-expiry CAS does re-read the clock, for a
+different trigger: a write that made the deadline due, such as `setExpiresAfter(key, ZERO)`. The
+read loads the deadline its CAS expects after its own clock read, so without the re-read it
+could expect the write's due deadline and replace it, losing the end (2.6-3.1% of ends with two
+threads polling the key under `Expiry.accessing`). A due deadline stored before that load is due
+by the later clock read, and one stored after fails the CAS, so this case is closed rather than
+narrowed (none of 300,000 ends); for the clock alone crossing the deadline the re-read only
+narrows the window above. Only an extending read pays it, which is every read when the duration
+is within the tolerance (about 23% on such reads, single-threaded); loading the deadline before
+the read's clock instead cost about 3% on every read whose `Expiry` never extends. Pinned by
+`ExpirationFrayTest.variableExpiry_setExpiresAfterZero_concurrentRead` and, for the bulk scan,
+`ExpireAfterVarTest.getAllPresent_concurrentEnd`.
 (Distinct from the `node.getValue() == value` value-identity check that `casVariableTime`
 *does* carry: it stops a read duration rebinding onto a *replaced* value and is load-bearing;
 keep it. It covers a replacement during the `expireAfterRead` callback because a `loadLoadFence`
@@ -630,7 +640,9 @@ best-effort: a concurrent single-key read can always disagree with a bulk read o
 boundary entry under lock-free expiration, the over-stay self-heals on the next
 maintenance/access, and it lasts no longer than the scan (measured at up to about 2 ms for
 10,000 keys and 140 ms for 1,000,000), inside `EXPIRE_TOLERANCE` unless a *user*
-`Expiry.expireAfterRead` callback is slow (callback misuse). Don't "fix" this by re-reading
+`Expiry.expireAfterRead` callback is slow (callback misuse). An extending read re-reads the
+clock before its CAS (above), so a key that a write ended during the scan is reported but not
+extended, at one clock read per extension rather than per element. Don't "fix" this by re-reading
 the ticker per element — it judges keys of the same call at different instants (a downgrade
 of the snapshot) and adds a `nanoTime` read per key on the hot path.
 
@@ -688,8 +700,15 @@ and a `put` or `replace` over a live entry, which judges liveness under the node
 calling `expireAfterUpdate` (a read crossing the old deadline in between reports the key absent
 while the write returns or replaces that value with `REPLACED`; a few instructions for fixed
 expiry, the callback's run time for variable expiry).
-Each is bounded; closing them needs a read-path lock or a second ticker read per read, both
-rejected above, or applying the function twice, which the compute contract forbids. A caller
+Each is bounded; closing them needs a read-path lock or a second ticker read per read, both rejected
+above, or applying the function twice, which the compute contract forbids. Two more are accepted for
+an `Expiry` whose read shortens the deadline. An update that keeps the lifetime loads the deadline
+before a concurrent read's CAS and stores it after, restoring the earlier deadline until the next
+read shortens it again; and a read that returns a replacing write's value judges it against the old
+value's deadline, so its shorter duration loses to the write's. Both stay within a deadline the
+entry was given. Closing the first takes a CAS in every update of a live variable-expiry entry
+(2-2.5% on single-thread updates); the second needs that and a reader retry, and still misses a read
+whose answer depends on `currentDuration`. A caller
 acting on an expired verdict must exempt an in-flight async load by
 probing `isComputingAsync` against a value loaded after `hasExpired` returns. `writeTime`'s
 setter is opaque (it was plain, a formal tearing gap on 32-bit VMs), and the swap in `put`

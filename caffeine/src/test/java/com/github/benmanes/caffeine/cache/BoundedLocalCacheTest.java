@@ -6682,7 +6682,7 @@ final class BoundedLocalCacheTest {
 
     cache.tryExpireAfterRead(node, key, value, expiry, now);
     verify(expiry).expireAfterRead(key, value, now, 0L);
-    assertThat(node.getVariableTime()).isEqualTo(now);
+    assertThat(node.getVariableTime()).isAtMost(now);
     assertThat(cache.hasExpired(node, now)).isTrue();
   }
 

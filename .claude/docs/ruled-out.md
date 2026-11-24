@@ -468,9 +468,14 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
 
 - `EXPIRE_TOLERANCE` (1s) inexactness. Expiration is a maximum lifetime, not a minimum hold
   time; entries may expire up to 1s early from timestamp tolerance. Applies to `writeTime` reorder
-  decisions and read-path `accessTime` and `variableTime` updates; a read that shortens the
-  variable deadline is always stored, so the tolerance never makes an entry expire late. Read-extension's accepted over-stay is a
-  separate race described in [expiration](design-decisions.md#expiration).
+  decisions and read-path `accessTime` and `variableTime` updates; the tolerance never skips a
+  read that shortens the variable deadline, so it never makes an entry expire late. Read-extension's
+  accepted over-stay, and a concurrent update restoring the deadline a read shortened, are separate
+  races described in [expiration](design-decisions.md#expiration).
+- A writer CAS on the variable deadline, or a reader retry after a failed extension, to keep a
+  read's shorter deadline across a concurrent update or replacement: a CAS in every update of a live
+  variable-expiry entry for an over-stay bounded by a deadline the entry was given. See
+  [expiration](design-decisions.md#expiration).
 - The fixed and refresh `ageOf` accessors returning empty for a present entry whose timestamp a
   concurrent read or write moved past the query's clock, while `getEntryIfPresentQuietly` and
   the ordered snapshots clamp that negative age to 0 and report the entry. Both are deliberate
@@ -664,7 +669,8 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
 - `BoundedLocalCache.replace(K, V, V)` calling the weigher before the oldValue check.
 - `BoundedLocalCache.getIfPresent` casting the lookup `Object` to `K` for
   `tryExpireAfterRead`.
-- Read-path expiry extension resurrecting a just-expired entry.
+- Read-path expiry extension resurrecting an entry whose deadline the clock just crossed. A
+  deadline that a write made due is not extended: the clock read before the CAS closes that case.
 - A read that returns a value already reported EXPIRED, during a concurrent rewrite. Real and
   historically deferred, then repaired by the timestamps-before-value protocol. The protocol
   orders a timestamp stored by the rewriting thread; a fixed `expireAfterAccess` reader's opaque
@@ -1063,6 +1069,11 @@ Read `jsr107-conformance.md`'s topic sections with this section.
   `GregorianCalendar.class`.
 - A deserialized `CaffeineConfiguration` not equal to its original, as the default factories are
   method-reference lambdas with identity equality. Nothing compares a round-tripped configuration.
+- A write-through `putAll` batch that removes from its middle in constant time (a `LinkedList`, a
+  keyed batch) for a writer that keeps the entries it refused ahead of those it removes. Only a
+  failing batch reaches the `ArrayDeque`'s interior shifts, every provider that copies the entries
+  into a list hands an `ArrayList`, which shifts on every removal, and a list node per entry would
+  cost every write-through `putAll`. See [write-through](jsr107-conformance.md#write-through).
 
 ---
 
