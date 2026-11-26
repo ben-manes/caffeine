@@ -30,11 +30,30 @@ Audit for:
 - Weight delta computation in UpdateTask (sign conventions, can
   intermediate sums overflow when weights are near Integer.MAX_VALUE?)
 
-For each suspected issue:
-- Provide a concrete input (specific key, value, weight, time values)
-- Show step-by-step evaluation through the code
-- Show expected vs actual behavior
-- If it requires billions of operations, state the count needed
+Settle each suspected issue that reduces to integer or bit arithmetic on primitives with a
+bit-vector solver (z3py, or Lean's `bv_decide`), whether you report it or dismiss it. Hand
+evaluation is where arithmetic claims go wrong in both directions. Work in
+`.local/experiments/arithmetic-<date>/`.
+- Model each expression at its Java width (`>>` is arithmetic, `>>>` logical, `(long)` of an
+  `int` sign-extends, a narrowing cast keeps the low bits). Java shifts by the count's low 5 bits
+  for an `int` and 6 for a `long`, so `x >>> 32` is `x`, while a solver shifts every bit out once
+  the count reaches the width: mask a variable count in the model. State the intended result at a
+  wider width, and ask for a counterexample first.
+- Take each precondition from the code (a clamp, a cap, an array-length limit) and cite it. If
+  the code does not fix a bound, such as how many updates reorder or how much time elapses, widen
+  it until the verdict stops changing. A sign guard on a 32-bit weight holds for three reordered
+  updates and fails at four.
+- Include a mutant that must fail (drop the guard, narrow the type). If the mutant passes too,
+  the check proves nothing.
+- Replay the witness and boundary values (0, ±1, ±2^k ± 1, MIN, MAX) through both the model and
+  the compiled class, and require identical results. A single-file `java --class-path
+  caffeine/build/classes/java/main:caffeine/build/classes/java/codeGen Replay.java` reaches a
+  package-private class by reflection. Rebuild the classes if they are older than the source.
+  State it when a model cannot be replayed, for example because it needs a whole cache.
+
+A proof covers the model, not the code. A claim that is not pure arithmetic, such as drift over
+billions of operations, needs a concrete input, a step-by-step trace, expected against actual
+behavior, and the operation count.
 
 Ignore style and performance.
-Only report high-confidence defects supported by evaluation traces.
+Only report high-confidence defects that a replayed witness or such a trace supports.

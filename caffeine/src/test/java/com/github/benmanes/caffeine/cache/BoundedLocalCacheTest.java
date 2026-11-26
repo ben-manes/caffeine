@@ -1969,6 +1969,56 @@ final class BoundedLocalCacheTest {
     requireNonNull(context.build(key -> key));
   }
 
+  @ParameterizedTest
+  @CacheSpec(population = Population.FULL)
+  void containsKey_notAlive(BoundedLocalCache<Int, Int> cache, CacheContext context) {
+    requireNonNull(cache.data.get(cache.referenceKey(context.firstKey()))).retire();
+    assertThat(cache.containsKey(context.firstKey())).isFalse();
+    // reset due to intentionally corrupting the internal state
+    requireNonNull(context.build(key -> key));
+  }
+
+  @ParameterizedTest
+  @CacheSpec(population = Population.FULL)
+  void getIfPresent_notAlive(BoundedLocalCache<Int, Int> cache, CacheContext context) {
+    requireNonNull(cache.data.get(cache.referenceKey(context.firstKey()))).retire();
+    assertThat(cache.getIfPresent(context.firstKey(), /* recordStats= */ false)).isNull();
+    // reset due to intentionally corrupting the internal state
+    requireNonNull(context.build(key -> key));
+  }
+
+  @ParameterizedTest
+  @CacheSpec(population = Population.FULL)
+  void getIfPresentQuietly_notAlive(BoundedLocalCache<Int, Int> cache, CacheContext context) {
+    requireNonNull(cache.data.get(cache.referenceKey(context.firstKey()))).retire();
+    assertThat(cache.getIfPresentQuietly(context.firstKey())).isNull();
+    // reset due to intentionally corrupting the internal state
+    requireNonNull(context.build(key -> key));
+  }
+
+  @ParameterizedTest
+  @CacheSpec(population = Population.FULL)
+  void getAllPresent_notAlive(BoundedLocalCache<Int, Int> cache, CacheContext context) {
+    requireNonNull(cache.data.get(cache.referenceKey(context.firstKey()))).retire();
+    var result = new HashMap<Int, @Nullable Int>();
+    result.put(context.firstKey(), null);
+    assertThat(cache.getAllPresent(result, /* retainAbsent= */ false)).isEqualTo(1);
+    assertThat(result.keySet()).isEmpty();
+    // reset due to intentionally corrupting the internal state
+    requireNonNull(context.build(key -> key));
+  }
+
+  @ParameterizedTest
+  @CacheSpec(population = Population.FULL)
+  void entrySet_contains_notAlive(BoundedLocalCache<Int, Int> cache, CacheContext context) {
+    var node = requireNonNull(cache.data.get(cache.referenceKey(context.firstKey())));
+    var entry = Map.entry(context.firstKey(), requireNonNull(node.getValue()));
+    node.retire();
+    assertThat(cache.entrySet().contains(entry)).isFalse();
+    // reset due to intentionally corrupting the internal state
+    requireNonNull(context.build(key -> key));
+  }
+
   /**
    * An async cache always wraps its weigher, so identity against the singleton cannot answer
    * whether weights vary. The answer sizes the frequency sketch, which the public API does not

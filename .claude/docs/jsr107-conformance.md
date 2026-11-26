@@ -230,6 +230,14 @@ timer. `getExpiryForAccess()` is still called once per access, which the TCK cou
 Rewriting them made every hit take the node's lock and queue a write-buffer task through
 `setExpiresAfter`. Under `AccessedExpiryPolicy` on 8 threads a hit cost ~2.2 us, and ~0.2 us with
 the skip. Pin: `JCacheAccessExpiryTest.get_sameMillisecond_keepsNativeExpiration`.
+A hit whose extension exceeds the 1s tolerance still queues that task, so while the write buffer is
+full, as during the accepted bin-blocking stall (a slow read-through load holding a bin that an
+eviction waits on under the eviction lock), it waits on that lock like a write. At two CPUs, a
+256-slot buffer, with equal-hash keys, cached reads stopped for 15-17s of 30. Accepted: having core
+reschedule only a shortening keeps the hit off the lock, but leaves `oldest()` and `youngest()` up
+to one duration stale for an extended entry and drops a direct extension's reorder, a cost to every
+user for the adapter; skipping the adapter's native update would let the timer expire the entry at
+its old deadline.
 
 A replacement between a read and its by-key timer update can receive the old read's native deadline.
 The old wrapper alone receives the timestamp, so this does not permit a stale value through its

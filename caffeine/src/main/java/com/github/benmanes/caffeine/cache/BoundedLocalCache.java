@@ -2331,7 +2331,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     }
     boolean expired = hasExpired(node, expirationTicker().read());
     V value = node.getValue();
-    if ((value == null) || (expired && !isComputingAsync(value))) {
+    if ((value == null) || (expired && !isComputingAsync(value)) || !node.isAlive()) {
       scheduleDrainBuffers();
       return false;
     }
@@ -2378,7 +2378,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     long now = expirationTicker().read();
     boolean expired = hasExpired(node, now);
     V value = node.getValue();
-    if ((value == null) || (expired && !isComputingAsync(value))) {
+    if ((value == null) || (expired && !isComputingAsync(value)) || !node.isAlive()) {
       if (recordStats) {
         statsCounter().recordMisses(1);
       }
@@ -2404,7 +2404,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     }
     boolean expired = hasExpired(node, expirationTicker().read());
     V value = node.getValue();
-    if ((value == null) || (expired && !isComputingAsync(value))) {
+    if ((value == null) || (expired && !isComputingAsync(value)) || !node.isAlive()) {
       return null;
     }
     return value;
@@ -2442,7 +2442,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
       if (node != null) {
         boolean expired = hasExpired(node, now);
         V value = node.getValue();
-        if ((value != null) && !expired) {
+        if ((value != null) && !expired && node.isAlive()) {
           setAccessTime(node, now);
           tryExpireAfterRead(node, entry.getKey(), value, expiry(), now);
           V refreshed = afterRead(node, now, /* recordHit= */ false);
@@ -2531,7 +2531,8 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
         long now = expirationTicker().read();
         boolean expired = hasExpired(prior, now);
         V currentValue = prior.getValue();
-        if ((currentValue != null) && (!expired || isComputingAsync(currentValue))) {
+        if ((currentValue != null) && (!expired || isComputingAsync(currentValue))
+            && prior.isAlive()) {
           if (!isComputingAsync(currentValue)) {
             tryExpireAfterRead(prior, key, currentValue, expiry, now);
             setAccessTime(prior, now);
@@ -2879,7 +2880,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
       long now = expirationTicker().read();
       boolean expired = hasExpired(node, now);
       V value = node.getValue();
-      if ((value != null) && (!expired || isComputingAsync(value))) {
+      if ((value != null) && (!expired || isComputingAsync(value)) && node.isAlive()) {
         if (expiresAfterRead() && !isComputingAsync(value)) {
           tryExpireAfterRead(node, key, value, expiry(), now);
           setAccessTime(node, now);
@@ -4093,7 +4094,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
       boolean expired = cache.hasExpired(node, cache.expirationTicker().read());
       V nodeValue = node.getValue();
       return (nodeValue != null) && node.containsValue(value)
-          && (!expired || cache.isComputingAsync(nodeValue));
+          && (!expired || cache.isComputingAsync(nodeValue)) && node.isAlive();
     }
 
     @Override

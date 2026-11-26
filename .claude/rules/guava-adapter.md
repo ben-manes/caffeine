@@ -96,6 +96,12 @@ The two `build` overloads bridge different contracts:
   thread's cache operation is still a prohibited cache dependency, even when its own body makes no
   cache call; Guava's different lock granularity does not establish an independent-progress
   guarantee for the facade.
+- **A reload that outlasts the entry is dropped.** Guava's default `reload` calls `load` on the
+  caller, so under `refreshAfterWrite` a read's reload completes before the read returns. When it
+  runs past the entry's expiry, core's commit removes the entry as `EXPIRED` and discards the
+  reload, and the read returns the old value where Guava returns the reload; `getAllPresent` can
+  also return a later key that expired during the reload. See design-decisions, *A read's inline
+  reload that outlasts the entry is dropped*.
 - **Failed synchronous loads are retried by waiters.** Guava shares one
   `LoadingValueReference` failure. Core `computeIfAbsent` serializes waiters at the bin lock,
   each retrying the failed load: three waiting callers can make three calls and receive

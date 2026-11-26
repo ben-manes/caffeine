@@ -38,7 +38,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Qlty
-        uses: qltysh/qlty-action/install@a46e29cfd54065ae8a2c6b1fd3446aed1b1a4257 # v2.8.0
+        uses: qltysh/qlty-action/install@56bee2d751c94b7bd8de22f64c9b5f398048e13f # v2.8.1
       - name: Setup Qlty
         run: |
           qlty init --skip-plugins -n
@@ -55,7 +55,7 @@ jobs:
         with:
           files: results.sarif
       - name: Upload result to GitHub Code Scanning
-        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         if: steps.check_files.outputs.files_exists == 'true'
         with:
           sarif_file: results.sarif
@@ -88,7 +88,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Qlty
-        uses: qltysh/qlty-action/install@a46e29cfd54065ae8a2c6b1fd3446aed1b1a4257 # v2.8.0
+        uses: qltysh/qlty-action/install@56bee2d751c94b7bd8de22f64c9b5f398048e13f # v2.8.1
       - name: Setup Qlty
         run: |
           qlty init --skip-plugins -n
@@ -109,7 +109,7 @@ jobs:
         with:
           files: results.sarif
       - name: Upload result to GitHub Code Scanning
-        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         if: steps.check_files.outputs.files_exists == 'true'
         with:
           sarif_file: results.sarif

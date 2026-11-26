@@ -648,11 +648,13 @@ best-effort: a concurrent single-key read can always disagree with a bulk read o
 boundary entry under lock-free expiration, the over-stay self-heals on the next
 maintenance/access, and it lasts no longer than the scan (measured at up to about 2 ms for
 10,000 keys and 140 ms for 1,000,000), inside `EXPIRE_TOLERANCE` unless a *user*
-`Expiry.expireAfterRead` callback is slow (callback misuse). An extending read re-reads the
-clock before its CAS (above), so a key that a write ended during the scan is reported but not
-extended, at one clock read per extension rather than per element. Don't "fix" this by re-reading
-the ticker per element — it judges keys of the same call at different instants (a downgrade
-of the snapshot) and adds a `nanoTime` read per key on the hot path.
+`Expiry.expireAfterRead` callback is slow (callback misuse) or a refresh-due key's reload runs
+inline, which adds the reload to the scan, so a later key that expired during it is still returned
+(see [Refresh](#refresh)). An extending read re-reads the clock before its CAS (above), so a key
+that expired, or that a write ended, during the scan is reported but not extended, at one clock
+read per extension rather than per element. Don't "fix" this by re-reading the ticker per element
+or after each inline reload: either judges keys of the same call at different instants (a
+downgrade of the snapshot), and the first adds a `nanoTime` read per key on the hot path.
 
 **A removal's cause is attributed at the instant that removal is performed, and `clear()` is not
 an exception to that.** `clear()` reads the ticker once and passes that `now` to `removeNode`,
@@ -1185,6 +1187,24 @@ clamp the transfer quota against negative weights, and don't "fix" the offer ord
 **Queue type constants** are plain ints, not enums: WINDOW=0, PROBATION=1, PROTECTED=2.
 The field is plain (not volatile), guarded by evictionLock.
 
+**A lock-free read treats a retired node as absent.** A removal retires its node inside the map
+computation, and `ConcurrentHashMap.get` still finds the node until that computation returns. The
+iterators skip a node that is not alive, so a bulk removal (`removeIf`, `clear`) passes over one
+that another thread is removing, and a read that returned it would hand back, after the bulk
+removal returned, the value it passed over. `getIfPresent`, `getIfPresentQuietly`,
+`getAllPresent`, `containsKey`, `entrySet().contains` and the `computeIfAbsent` and `putIfAbsent`
+fast paths therefore check `isAlive()`; the two fast paths fall through to their locked paths,
+which wait for the removal. The check is an opaque load of the key, coherent with the iterator's
+read of it, and single-threaded hits measured no cost (`GetPutBenchmark` reads 0.991 and
+`ComputeBenchmark` computing hits 1.014 of the unscreened build, medians of four paired rounds on
+an Apple M3 Max, Corretto 25). Only a strong key with a strong value needs it: retiring clears a weak key's referent,
+so the lookup misses, and a weak or soft value's reference, so the value check does. An audit had
+ruled the filter unnecessary because a node is never retired while mapped outside the removal's
+lambda, which holds only for a reader that takes the bin lock. The `Policy` metadata reads
+(`ageOf`, `getExpiresAfter`) and `isPendingEviction` are not screened. Pinned by
+`EvictionFrayTest.removeIf_concurrentRemove_thenRead` with its `thenPutIfAbsent` and
+`thenComputingGet` twins, and by `BoundedLocalCacheTest.getIfPresent_notAlive` and its siblings.
+
 ## ConcurrentHashMap Constraints
 
 **No recursive computations.** Writing to the cache from inside an atomic
@@ -1359,6 +1379,17 @@ with explicit close semantics, as required by JSR-107.)
 **Refresh returns the stale value, not the fresh one.** `get()` returns the current
 value immediately and triggers an async reload. The next `get()` returns the
 refreshed value. This is the entire point — hiding reload latency from callers.
+
+**A read's inline reload that outlasts the entry is dropped, and the read returns the old value.**
+A read returns a reload that completed before `asyncReload` returned (#688), as one does under
+`executor(Runnable::run)` with the default `asyncReload`, with an `asyncReload` that does its work
+synchronously, and with the Guava adapter's default `reload`, which calls `load`. When that reload
+runs past the entry's expiry, the commit's `compute` evicts the entry as `EXPIRED` and takes the
+absent exit, so the reload is notified `EXPLICIT` rather than installed, and the read returns the
+value it read before the reload. That value was live at the read's clock sample, so the read stays
+linearizable, and the next read misses and loads. Native Guava returns the reload. Installing it
+would change every commit's absent exit, and treating the read as a miss costs a check after every
+read that refreshes and a second load in `get`.
 
 **Refresh only triggers on access.** An idle cache with no reads will never refresh.
 For proactive refresh, use `ScheduledExecutorService` with `cache.refresh(key)`.

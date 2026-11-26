@@ -670,9 +670,8 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
   duplicate equal keys in every trial; without comparison, or without clearing, never.
 - A never-completing async or refresh loader retaining weak keys and values via callback
   capture.
-- `BoundedLocalCache.containsKey` and `EntrySetView.contains` lacking an `isAlive()` filter;
-  `computeIfPresent`'s fast path bypassing `requireIsAlive` for value==null nodes;
-  `getKey(K)` lacking expiry, value and alive filtering.
+- `computeIfPresent`'s fast path bypassing `requireIsAlive` for value==null nodes; `getKey(K)`
+  lacking expiry, value and alive filtering.
 - `BoundedLocalCache.put` missing an `isAlive()` re-check after the `Expiry` callback.
 - `put` and `putIfAbsent` weighing and dating a candidate node before `data.putIfAbsent`, so a
   writer that loses that race has called `Weigher.weigh` and `Expiry.expireAfterCreate` for a node
@@ -752,6 +751,11 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
 - Quiet refresh or async completion skipping the timer-wheel reschedule under variable
   expiry plus `refreshAfterWrite`.
 - Refresh only triggering on access, and returning the stale value rather than the fresh one.
+- A read whose reload completes inline but outlasts the entry returning the old value and
+  dropping the reload, where native Guava returns the reload, and `getAllPresent` returning a
+  later key that expired during an earlier key's inline reload. Each value was live at its
+  read's clock sample, so the reads stay linearizable, and the cache is ephemeral (Ben,
+  2026-11-25); see [refresh](design-decisions.md#refresh).
 - A computation that blocks in `CompletableFuture.join()` or `get()` on a pool worker running the
   cache's own refresh inside it. A blocked worker runs the `AsynchronousCompletionTask`s at the
   base of its queue on its own stack (`helpAsyncBlocker`, JDK 9 and later). A reload or async load
@@ -1089,6 +1093,11 @@ Read `jsr107-conformance.md`'s topic sections with this section.
   failing batch reaches the `ArrayDeque`'s interior shifts, every provider that copies the entries
   into a list hands an `ArrayList`, which shifts on every removal, and a list node per entry would
   cost every write-through `putAll`. See [write-through](jsr107-conformance.md#write-through).
+- Keeping a JCache access-expiry hit off the eviction lock when its timer extension queues an
+  `UpdateTask` into a full write buffer. The change belongs to core's `setExpiresAfter` and costs
+  every user snapshot accuracy and a direct extension's reorder, for a wait that the accepted
+  bin-blocking stall already imposes on writes. See
+  [access expiry](jsr107-conformance.md#access-expiry).
 
 ---
 

@@ -20,7 +20,9 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
 
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicReference;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.pastalab.fray.junit.junit5.FrayTestExtension;
 import org.pastalab.fray.junit.junit5.annotations.FrayTest;
@@ -406,6 +408,94 @@ final class EvictionFrayTest {
     threadC.join();
 
     assertThat(cache.getIfPresent(1)).isNull();
+    assertThat(cache).isValid();
+  }
+
+  /**
+   * A removal retires the entry inside its map computation, so the entry stays in the hash table
+   * until that computation returns. A read that begins after a bulk removal has returned must not
+   * find the removed value.
+   */
+  @FrayTest(iterations = 10_000, resetClassLoaderPerIteration = false)
+  void removeIf_concurrentRemove_thenRead() throws InterruptedException {
+    Cache<Integer, Integer> cache = Caffeine.newBuilder()
+        .executor(Runnable::run)
+        .maximumSize(10)
+        .build();
+    cache.put(1, 1);
+
+    var found = new AtomicReference<@Nullable Integer>();
+    var threadA = new Thread(() -> cache.invalidate(1));
+    var threadB = new Thread(() -> {
+      cache.asMap().keySet().removeIf(key -> true);
+      found.set(cache.getIfPresent(1));
+    });
+
+    threadA.start();
+    threadB.start();
+    threadA.join();
+    threadB.join();
+    cache.cleanUp();
+
+    assertThat(found.get()).isNull();
+    assertThat(cache).isValid();
+  }
+
+  /**
+   * A putIfAbsent that begins after a bulk removal has returned must insert rather than find the
+   * removed value.
+   */
+  @FrayTest(iterations = 10_000, resetClassLoaderPerIteration = false)
+  void removeIf_concurrentRemove_thenPutIfAbsent() throws InterruptedException {
+    Cache<Integer, Integer> cache = Caffeine.newBuilder()
+        .executor(Runnable::run)
+        .maximumSize(10)
+        .build();
+    cache.put(1, 1);
+
+    var found = new AtomicReference<@Nullable Integer>();
+    var threadA = new Thread(() -> cache.invalidate(1));
+    var threadB = new Thread(() -> {
+      cache.asMap().keySet().removeIf(key -> true);
+      found.set(cache.asMap().putIfAbsent(1, 2));
+    });
+
+    threadA.start();
+    threadB.start();
+    threadA.join();
+    threadB.join();
+    cache.cleanUp();
+
+    assertThat(found.get()).isNull();
+    assertThat(cache).isValid();
+  }
+
+  /**
+   * A computing get that begins after a bulk removal has returned must load rather than find the
+   * removed value.
+   */
+  @FrayTest(iterations = 10_000, resetClassLoaderPerIteration = false)
+  void removeIf_concurrentRemove_thenComputingGet() throws InterruptedException {
+    Cache<Integer, Integer> cache = Caffeine.newBuilder()
+        .executor(Runnable::run)
+        .maximumSize(10)
+        .build();
+    cache.put(1, 1);
+
+    var found = new AtomicReference<@Nullable Integer>();
+    var threadA = new Thread(() -> cache.invalidate(1));
+    var threadB = new Thread(() -> {
+      cache.asMap().keySet().removeIf(key -> true);
+      found.set(cache.get(1, key -> 2));
+    });
+
+    threadA.start();
+    threadB.start();
+    threadA.join();
+    threadB.join();
+    cache.cleanUp();
+
+    assertThat(found.get()).isEqualTo(2);
     assertThat(cache).isValid();
   }
 

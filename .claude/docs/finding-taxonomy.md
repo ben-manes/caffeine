@@ -90,6 +90,10 @@ synchronous chaining stage after checking it for executor rejection only, and th
 lose a key's queue slot inside the append. A ruling or design note whose reason is a measurement
 records its conditions beside the conclusion, so the next reader can tell what it covers.
 
+A claim that reduces to integer or bit arithmetic is settled by a solver check, not by trials:
+bounds come from the code, a mutant serves as the positive control, and the model is replayed
+against the compiled class, as `/audit-arithmetic` describes.
+
 ## Confidence
 
 | Level | Meaning |
