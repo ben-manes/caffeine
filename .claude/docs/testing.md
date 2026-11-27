@@ -243,6 +243,7 @@ it — an unported skeleton is a TODO, not a resolution.
 | Interleaving of operations at synchronization points | Fray (`caffeine/src/frayTest/`) | Systematic scheduler exploration; cannot see plain-field data races (sync-point granularity) |
 | Plain/opaque-field data race, SC-reachable | LinCheck model checking (`caffeine/src/lincheckTest/`) | Field-access granularity catches races Fray cannot |
 | Weak-memory publication/reordering (store-buffer etc.) | jcstress (`caffeine/src/jcstress/`) | The only tool that exercises the hardware memory model |
+| Fence or access-mode ordering between a writer's and a reader's steps | LinCheck with `MemoryModel.RelaxedJava`, driving the protocol's own methods | Explores Java memory model executions on any hardware; through whole cache operations the search misses within budget and runs 4-9x slower |
 
 jcstress caveat: model the real structure, not an isolated primitive — isolated
 shapes over-state reachability (a single-slot repro can be unreachable once the
@@ -250,6 +251,12 @@ real ring buffer's wrap gap is modeled). A reproduced result on a simplified
 shape justifies a fix only if the real structure also reproduces or the fix is
 free. For suspected JIT-dependent interleavings a single run is not evidence of
 absence — vary seeds across many short launches instead of one long run.
+
+LinCheck relaxed-model caveat: it models `loadLoadFence` and `storeStoreFence` as acquire and
+release fences, so a fence is never treated as absent, but a bug that needs the weaker real fence
+can pass. Its event-structure engine crashes on the generated factory lookup, so build a cache of
+the same shape before `runConcurrentTest`, as
+`ExpirationLincheckTest.relaxedMemory_expiringRewrite_neverReturnsExpiredValue` does.
 
 These tools answer an escalated interleaving. A path that sequential tests pin and that no report
 left ambiguous does not get a Fray, LinCheck or jcstress test for coverage.

@@ -1803,6 +1803,24 @@ final class ExpireAfterVarTest {
   }
 
   @ParameterizedTest
+  @CacheSpec(population = Population.EMPTY, expiry = CacheExpiry.CREATE,
+      expiryTime = Expire.ONE_MINUTE)
+  void putIfAbsent_duration_joinedStage_keepsCreation(AsyncCache<Int, Int> cache,
+      CacheContext context, VarExpiration<Int, Int> expireAfterVar) {
+    // A rejected putIfAbsent, made by a caller's stage before the load's completion dated the
+    // entry, leaves the entry to the cache's expiry rather than the duration it was given
+    var future = new CompletableFuture<Int>();
+    assertThat(cache.get(context.absentKey(), (key, executor) -> future)).isSameInstanceAs(future);
+    var stage = cache.get(context.absentKey(), (key, executor) -> future).thenApply(value ->
+        expireAfterVar.putIfAbsent(context.absentKey(), context.absentKey(), Duration.ofHours(1)));
+    future.complete(context.absentValue());
+
+    assertThat(stage).succeedsWith(context.absentValue());
+    assertThat(expireAfterVar.getExpiresAfter(context.absentKey()))
+        .hasValue(Duration.ofMinutes(1));
+  }
+
+  @ParameterizedTest
   @CacheSpec(expiry = CacheExpiry.ACCESS)
   void setExpiresAfter_negative(
       CacheContext context, VarExpiration<Int, Int> expireAfterVar) {

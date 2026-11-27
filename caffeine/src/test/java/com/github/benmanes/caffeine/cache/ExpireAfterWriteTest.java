@@ -213,6 +213,28 @@ final class ExpireAfterWriteTest {
         .contains(context.original()).exclusively();
   }
 
+  @ParameterizedTest
+  @CacheSpec(population = Population.EMPTY, expireAfterWrite = Expire.ONE_MINUTE)
+  void getAll_earlyProxyCompletion_datesBulkValue(
+      AsyncCache<Int, Int> cache, CacheContext context) {
+    // A proxy that a caller completed early, then read, is dated when the bulk load obtrudes its
+    // own value onto it
+    var bulk = new CompletableFuture<Map<Int, Int>>();
+    var result = cache.getAll(List.of(context.absentKey()), (keys, executor) -> bulk);
+    var proxy = requireNonNull(cache.asMap().get(context.absentKey()));
+    proxy.complete(context.absentKey());
+    assertThat(cache.synchronous().getIfPresent(context.absentKey()))
+        .isEqualTo(context.absentKey());
+
+    context.ticker().advance(Duration.ofSeconds(45));
+    bulk.complete(Map.of(context.absentKey(), context.absentValue()));
+    assertThat(result).succeedsWith(Map.of(context.absentKey(), context.absentValue()));
+
+    context.ticker().advance(Duration.ofSeconds(30));
+    assertThat(cache.synchronous().getIfPresent(context.absentKey()))
+        .isEqualTo(context.absentValue());
+  }
+
   /* --------------- Map --------------- */
 
   @ParameterizedTest

@@ -19,11 +19,10 @@ import static java.util.Objects.requireNonNullElse;
 
 import java.util.Map;
 
+import org.jetbrains.lincheck.Lincheck;
 import org.jetbrains.lincheck.datastructures.IntGen;
-import org.jetbrains.lincheck.datastructures.ModelCheckingOptions;
 import org.jetbrains.lincheck.datastructures.Operation;
 import org.jetbrains.lincheck.datastructures.Param;
-import org.jetbrains.lincheck.datastructures.StressOptions;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
@@ -48,20 +47,12 @@ abstract class AbstractLincheckCacheTest {
 
   @Test
   void modelCheckingTest() {
-    var options = LincheckOptions.modelChecking();
-    new ModelCheckingOptions()
-        .iterations(options.iterations)
-        .invocationsPerIteration(options.invocationsPerIteration)
-        .check(getClass());
+    Lincheck.runConcurrentTest(LincheckOptions.modelChecking().settings(), getClass());
   }
 
   @Test
   void stressTest() {
-    var options = LincheckOptions.stress();
-    new StressOptions()
-        .iterations(options.iterations)
-        .invocationsPerIteration(options.invocationsPerIteration)
-        .check(getClass());
+    Lincheck.runConcurrentTest(LincheckOptions.stress().settings(), getClass());
   }
 
   /* --------------- Cache --------------- */

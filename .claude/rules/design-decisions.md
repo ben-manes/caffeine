@@ -93,7 +93,10 @@ Details: [eviction](../docs/design-decisions.md#eviction),
   `tryExpireAfterRead` preserve it. Completion checks readiness before installation and quiet
   replacement checks the sentinel again, so the completion neither skips a creation nor charges
   it again as an update. A write or read that lands on the sentinel after a synchronous-view
-  caller has the value is accounted as meeting an in-flight load.
+  caller has the value is accounted as meeting an in-flight load. Only a writer holding the node
+  lock clears the write or variable time's sentinel: a read that starts that lifetime early, to
+  shorten the overstay that callers' synchronous stages cause, breaks the wheel position, bulk
+  obtrusion and the `VarExpiration.putIfAbsent` duration.
 - Weak/soft references' `keyReference` accessors are opaque, not plain or volatile. Preserve
   the fence between publishing a replacement value reference and clearing the old one.
 - Outside `evictionLock`, use `maximumAcquire` / `weightedSizeAcquire`. Plain long reads can

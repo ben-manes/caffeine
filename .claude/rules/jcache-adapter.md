@@ -17,8 +17,11 @@ adjudicating a finding; it records the accepted differences, boundaries, and tes
   and continues with a live replacement, since both are happen-before. See
   [access expiry](../docs/jsr107-conformance.md#access-expiry).
 - Read-through lookup can find a concurrent insertion/replacement after the initial miss and
-  skip one JCache access-policy call. Native expiry still applies; this is an accepted race in
-  `get` and `getAll`, including expired-wrapper recovery. See the access-expiry reference.
+  skip one JCache access-policy call. With a vendor expiration it can also return a wrapper that
+  expired while it waited, live during the call, since nothing mirrors the JCache deadline. Both
+  are accepted races in `get` and `getAll`, including expired-wrapper recovery, as is `getAll`
+  judging its batch at a clock read from before another caller's lock wait. See the access-expiry
+  reference.
 - A vendor refresh of a wrapper past its JCache deadline returns it unchanged without loading,
   leaving the reap and its EXPIRED to the read that started it. Do not return null: core removes
   that as EXPLICIT, which no listener receives. A reload that starts after a deadline its read saw

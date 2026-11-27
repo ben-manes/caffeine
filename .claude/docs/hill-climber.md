@@ -2371,7 +2371,13 @@ rather than tuning.
   nothing (priced 2026-10-15) gains at most +0.30 and costs recs@4096 −0.55, and only frees the
   construct's window to 545 (34.0%), since one restart stride near the cap is below the sample
   noise. A re-exploring audit in this tier runs long, so it needs the floor above. Accepted, with no
-  gate row; one belongs with any change to the reactive tier.
+  gate row; one belongs with any change to the reactive tier. The freeze can also land at the
+  one-entry floor (2026-11-27): a 513-4,096 cache's first adapted sample sends the window there,
+  and a source at 95% or more of the requests whose sampled rate never falls keeps it there while
+  commands that move nothing still decay the step. At 2,000 entries the visitors then read 79.8%,
+  the static 1% start's 80.4%, against 94.4% never attacked and LRU's 95.0%. Skipping the decay
+  for a command that moved nothing cost −0.04 mean over 12 reactive cells (gradle@1024 −0.35) and
+  broke four reactive pins that hold a window still across samples.
 
 Two results from that study are **not** kills: the magnitude deficit is
 partly a reversal-rule problem rather than purely a signal one, and the trap gallery's value is

@@ -59,7 +59,6 @@ public final class SimulatedAnnealingClimber extends AbstractClimber {
   }
 
   @Override
-  @SuppressWarnings("PMD.UnusedAssignment")
   protected double adjust(double hitRate) {
     if (firstSample) {
       // No proposal has been evaluated yet; adopt the starting window as the incumbent

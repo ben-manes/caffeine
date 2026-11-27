@@ -28,10 +28,13 @@ paths:
   Finalization is a dependent action, so a caller can read the value while `Policy` reports weight
   0 and no expiration (`getExpiresAfter`, `ageOf` empty), the common case with a costly `Weigher`
   or `Expiry` since finalization runs them after the caller is released; a `setExpiresAfter` made
-  in that window is kept. A `Weigher` or `Expiry` that throws there is logged, counted as a load
-  failure, and removes the mapping the caller already received. Single-key `handleCompletion`
-  leaves the completed loader future successful. Bulk finalization continues through the proxies
-  and fails the aggregate `getAll` future if it encounters an error.
+  in that window is kept. Dependents run newest first, so finalization also follows every
+  synchronous stage that callers attached during the load, and the value stays readable past its
+  write or variable lifetime by their run time; reads do not start that lifetime early (declined,
+  see design-decisions, *Async Synchronous View*). A `Weigher` or `Expiry` that throws there is
+  logged, counted as a load failure, and removes the mapping the caller already received.
+  Single-key `handleCompletion` leaves the completed loader future successful. Bulk finalization
+  continues through the proxies and fails the aggregate `getAll` future if it encounters an error.
   Failure cleanup preserves a distinct successor future in both single and bulk completions;
   the two `AsyncCacheTest.*weigherFails_preservesConcurrentReplacement` methods pin that boundary.
   Reinserting the same future creates no separate cleanup owner; its earlier failing finalizer

@@ -96,6 +96,7 @@ irr
 jacoco
 javac
 JAVACMD
+jboss
 JBridge
 jcache
 JCP
@@ -128,6 +129,7 @@ lincheck
 linearizability
 lirs
 Llirs
+Logback
 lrb
 lun
 maxcount
@@ -183,6 +185,7 @@ semgrep
 SGC
 shellness
 Sigmetrics
+simplelogger
 sjiang
 slf
 sln

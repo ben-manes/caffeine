@@ -1,7 +1,7 @@
 [versions]
 caffeine = "3.3.1"
 h2 = "2.5.252"
-hibernate = "8.0.0.CR1"
+hibernate = "8.0.0.CR2"
 junit-jupiter = "6.2.0-M1"
 slf4j = "2.0.20"
 truth = "1.4.5"

@@ -15,23 +15,31 @@
  */
 package com.github.benmanes.caffeine.cache;
 
+import org.jetbrains.lincheck.LincheckSettings;
+import org.jetbrains.lincheck.LincheckSettings.ScenarioGeneration;
+import org.jetbrains.lincheck.LincheckSettings.TestingStrategy;
+
 /**
  * The Lincheck test options. The default configuration allows for quick sanity testing and can be
  * overridden using system properties,
  * <p>
- * <code>lincheck.[modelChecking, stress].[iterations, invocationsPerIteration]</code>
+ * <code>lincheck.[modelChecking, stress].[randomScenarios, invocationsPerIteration]</code>
  *
  * @author ben.manes@gmail.com (Ben Manes)
  */
 final class LincheckOptions {
   /** The number of different scenarios. */
-  public final int iterations;
+  public final int randomScenarios;
   /** How deeply each scenario is tested. */
   public final int invocationsPerIteration;
 
-  private LincheckOptions(int iterations, int invocationsPerIteration) {
+  private final TestingStrategy strategy;
+
+  private LincheckOptions(TestingStrategy strategy,
+      int randomScenarios, int invocationsPerIteration) {
     this.invocationsPerIteration = invocationsPerIteration;
-    this.iterations = iterations;
+    this.randomScenarios = randomScenarios;
+    this.strategy = strategy;
   }
 
   /**
@@ -41,16 +49,26 @@ final class LincheckOptions {
    * it is recommended to have both test modes.
    */
   public static LincheckOptions modelChecking() {
-    return new LincheckOptions(
-        Integer.getInteger(propertyName("modelChecking", "iterations"), 25),
+    return new LincheckOptions(new TestingStrategy.ModelChecking(),
+        Integer.getInteger(propertyName("modelChecking", "randomScenarios"), 25),
         Integer.getInteger(propertyName("modelChecking", "invocationsPerIteration"), 400));
   }
 
   /** For checking linearizability with stress testing. */
   public static LincheckOptions stress() {
-    return new LincheckOptions(
-        Integer.getInteger(propertyName("stress", "iterations"), 30),
+    return new LincheckOptions(new TestingStrategy.Stress(),
+        Integer.getInteger(propertyName("stress", "randomScenarios"), 30),
         Integer.getInteger(propertyName("stress", "invocationsPerIteration"), 3_000));
+  }
+
+  /** Returns the settings for checking a test class's annotated operations. */
+  public LincheckSettings settings() {
+    return new LincheckSettings()
+        .strategy(strategy)
+        .scenarioGeneration(new ScenarioGeneration()
+            .invocationsPerScenario(invocationsPerIteration)
+            .randomScenarios(randomScenarios)
+            .printExecutionScenarios(false));
   }
 
   private static String propertyName(String strategy, String option) {

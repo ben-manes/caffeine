@@ -13,6 +13,7 @@
     <exclude name="UseVarargs"/>
     <exclude name="LooseCoupling"/>
     <exclude name="SystemPrintln"/>
+    <exclude name="ControlFlowInTest"/>
     <exclude name="GuardLogStatement"/>
     <exclude name="LiteralsFirstInComparisons"/>
     <exclude name="UnitTestShouldIncludeAssert"/>

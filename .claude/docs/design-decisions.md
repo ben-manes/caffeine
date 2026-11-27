@@ -403,9 +403,10 @@ They also check the sketch increment, which a quiet update would incorrectly sup
 **Random admission of rejected candidates.** The TinyLFU admission filter admits 1 in 128
 candidates of frequency 6 or more that would otherwise be rejected. This is the HashDoS
 protection: an entry whose frequency hash collisions have raised, whether it is the victim or was
-admitted as an inflated candidate, is eventually evicted rather than holding its place. It lets the
-inflated entry leave the cache; it does not prevent its admission (see
-[ruled-out](ruled-out.md#core), *Eviction and maintenance*).
+admitted as an inflated candidate, is eventually evicted rather than holding its place, by a warm
+candidate's draw or by a window increase that moves the probation head. It lets the inflated entry
+leave the cache; it does not prevent its admission, nor keep a colder working set from losing hit
+rate until then (see [ruled-out](ruled-out.md#core), *Eviction and maintenance*).
 
 ## Climber review constraints
 
@@ -725,9 +726,11 @@ setter is opaque (it was plain, a formal tearing gap on 32-bit VMs), and the swa
 shifts a nanosecond `refreshIfNeeded` window from suppressing a refresh to launching one
 wasted best-effort reload, absorbed by the reservation re-check and the ABA commit guards.
 Pinned by `ExpirationFrayTest.getIfPresent_expiringRewrite_neverReturnsExpiredValue` (failed
-on the first iteration before the reorder) and the `ExpiredReadTear` jcstress test, whose
+on the first iteration before the reorder), the `ExpiredReadTear` jcstress test, whose
 old-modes model reproduced the tear at 0.21% of samples on aarch64 while the fixed pairing
-produced zero across a tough-mode soak. The measured price on the M3 Max is nil: the reader
+produced zero across a tough-mode soak, and, for the fences on any hardware,
+`ExpirationLincheckTest.relaxedMemory_expiringRewrite_neverReturnsExpiredValue`, which fails
+under Lincheck's relaxed Java memory model when either fence is deleted. The measured price on the M3 Max is nil: the reader
 fence sits within run-to-run drift on `HotEntryBenchmark`'s expiring configs, and the writer
 fence is below `GetPutBenchmark.write_only`'s noise floor (interleaved baseline/fixed forks;
 that cell drifts more between forks than any fence effect, so judge it with paired runs, not a
@@ -1593,9 +1596,11 @@ task: a sustained burst, or a pool that is slow to start it. A copy that finds a
 own thread holds the lock: a same-thread executor runs the task inside the submission, where
 returning would hand the maintenance to a waiter and leave the status at `PROCESSING_TO_IDLE`, so no
 write schedules a drain until that waiter runs. The check is not atomic with the enqueue, so copies
-that start together can each pass it; on 4 CPUs at most one waited. Every waiter except `clear()`
-runs maintenance, so a lock taker validates its arguments before it queues (`setMaximum` rejected a
-negative maximum under the lock, and a copy that deferred to it left the status at
+that start together can each pass it; on 4 CPUs at most one waited. A copy that finds the lock held
+but not yet awaited still parks, so a holder stalled on a bin occupies two workers, the whole common
+pool on 3 CPUs. Every waiter except `clear()` runs maintenance, so a lock taker validates its
+arguments before it queues (`setMaximum` rejected a negative maximum under the lock, and a copy that
+deferred to it left the status at
 `PROCESSING_TO_IDLE`), and none abandons the lock (`lock()` is uninterruptible and the assist's
 timed wait retries), which is what makes `hasQueuedThreads()`, a monitoring method, safe to act on
 here. `clear()` requests a follow-up when it finds a submission outstanding. A thread that only
@@ -2358,21 +2363,48 @@ second map read or a remap hint honoured by both caches, for a window between tw
 
 **A write or read in the finalization window is accounted as meeting an in-flight load.** The
 view's caller has the loaded value once the future completes, but `handleCompletion`'s quiet
-finalization runs in a dependent that can follow it, and until then the node carries the async
-sentinel. A `put` there is dated by `expireAfterCreate` rather than `expireAfterUpdate`, a read's
-`expireAfterRead` is dropped, and the loaded value's own creation is then skipped or applied over
-the read. Only which `Expiry` leg dates the entry differs; the mapping, listener and weight are
-correct. Telling a delivered value from an in-flight one needs a readiness probe on every write
-and read.
+finalization runs in a dependent registered at insertion, and `CompletableFuture` runs dependents
+newest first, so it follows every stage that callers attached while the load was in flight. Until
+then the node carries the async sentinel. A `put` there is dated by `expireAfterCreate` rather
+than `expireAfterUpdate`, a read's `expireAfterRead` is dropped, and the loaded value's own
+creation is then skipped or applied over the read. The mapping, listener and weight are correct;
+which `Expiry` leg dates the entry differs, and its lifetime starts late (below). Telling a
+delivered value from an in-flight one needs a readiness probe on every write and read.
 
 In the same window the age and remaining-time accessors (`ageOf`, `getExpiresAfter(key)`) return
 empty and every weight surface reports 0, while the value reads, `getEntryIfPresentQuietly` and
 the snapshots report the entry present with its current deadline, which under variable expiry is
-the insertion time plus `ASYNC_EXPIRY`. Both are deliberate: the entry cannot expire before the
-handler runs, and its creation expiry has not been computed; hiding the entry would make
-`getEntryIfPresentQuietly` disagree with `getIfPresentQuietly`, and a clamp would still report
-about 146 years. Pinned by the `ageOf_async_pendingCompletion` tests and
+the insertion time plus `ASYNC_EXPIRY`. Both are deliberate: the write and variable lifetimes
+cannot end before the handler runs, and the creation expiry has not been computed; hiding the
+entry would make `getEntryIfPresentQuietly` disagree with `getIfPresentQuietly`, and a clamp
+would still report about 146 years. Pinned by the `ageOf_async_pendingCompletion` tests and
 `ExpireAfterVarTest.getExpiresAfter_async_pendingCompletion`.
+
+**The window delays the lifetime, which then runs in full.** A ready value is served without
+expiring until the handler dates it, so callers' synchronous stages on the completing thread extend
+its visibility by their run time. With a 1 s `expireAfterWrite` and a 200 ms load, 20 joined
+callers each running a 100 ms `thenApply` kept the value readable 3.0 s after the load (the same
+under `expireAfter`, and when the stages hang off `copy()`, whose dependents still run ahead of
+the handler; 2.9 s for a bulk load), and `thenApplyAsync` stages gave 1.0 s. A fixed
+`expireAfterAccess` is dated by any read in the window, and the finalization counts as one more
+access. The remedy is to run expensive dependent work as an async stage on an executor.
+
+Neither repair was worth its price. Starting the write and variable lifetimes at the first read
+that finds the value ready bounds the overstay only when such a read lands in the window, not the
+value's age, and it lets a lock-free reader clear the sentinel that the finalization and the timer
+wheel rely on: a variable-only cache, where no read reschedules, left expired entries in the
+wheel's overflow bucket until its sweep; a rejected `VarExpiration.putIfAbsent` dated the present
+entry with its own duration; a caller-completed bulk proxy lent its date to the value
+`fillProxies` obtrudes; a writer that skips its timestamp within the tolerance let a reader date
+an in-flight successor; and the user's `expireAfterCreate` ran once per racing reader. Finalizing
+at completion instead, from a task the cache completes itself after registering the handler as the
+newest dependent, reaches only the futures the cache creates (`get(key, Function)`, the default
+`CacheLoader` paths, bulk proxies), not `AsyncCacheLoader`, `get(key, BiFunction)` or `put`, and a
+rule that holds for some loads and not others is more surprising than the window. Returning a
+dependent or a copy in place of the stored future is declined for identity and cancellation.
+`ExpireAfterVarTest.putIfAbsent_duration_joinedStage_keepsCreation` and
+`ExpireAfterWriteTest.getAll_earlyProxyCompletion_datesBulkValue` pin two of the behaviours the
+read-side start broke.
 
 
 

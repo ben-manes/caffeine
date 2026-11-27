@@ -134,6 +134,40 @@ for.
 - **Lossy and approximate by design.** Read-buffer drops, sketch counter saturation,
   eventual consistency of weight and size. Sub-1% hit-rate deltas on a probabilistic sketch
   are noise, not signal.
+- **An adapter behavior that core shares is not the adapter's defect, and core does not pay for
+  an adapter.** Compare the adapter's path with core's own before reporting it. A JCache
+  read-through lookup returning an entry that expired while it waited for a lock, a write over an
+  expired, vendor-held entry dated as an update, and an access that shortens the lifetime lost to
+  a replace that keeps it all match core. JCache is a second-class surface: a fix that slows
+  core or adds per-entry state for its sake is declined even when the adapter's symptom is real,
+  as for an access-expiry hit that waits on `evictionLock` behind a full write buffer.
+- **A read may return a value that was live when the call began.** An expiry that falls while
+  the call waits on a lock, a load or a reload does not make its answer stale: a read-through
+  `getAll` judging its batch at a clock read taken before a wait, and a read whose inline reload
+  outlasts the entry returning the value it fetched, are linearizable at the call's start. A read
+  is stale only if the entry had expired, or its removal had returned, before the call began.
+- **Refresh is an optimistic best effort.** Its invariant is that a superseded value is never
+  installed. It does not promise the newest value, an order between its completion and other
+  writes, or an immediate retry, and it stays off the entry's lock: computed under its hash bin,
+  it blocked other writes and deadlocked (#56, #69).
+- **Eviction quality corrects itself; it is not guaranteed under hostile traffic.** Random
+  admission and window resizing dislodge an inflated victim, the sketch ages, and the climber
+  restarts on a large change. A hit-rate loss that a hostile or unusual stream causes while it
+  lasts is degradation, not a defect, and re-tuning a threshold, period or seed against it is an
+  opinion rather than a fix: colliding or precomputed keys, the small-cache sketch floor, a
+  climber frozen at a bound. A defect is a cache that stops working, one that never hits again or
+  whose cost grows without bound; serving below its best, down to the static configuration it
+  starts from, is the accepted price.
+- **A JDK design that a current JDK has changed is the JDK's.** When every caller of a JDK API
+  pays a cost and a current release removes it, the remedy is to upgrade, not a library
+  workaround, even a one-line one: `CompletableFuture` starting a thread per task on a one-worker
+  common pool through JDK 24 costs the application everywhere it uses async stages. A JDK bug
+  that corrupts Caffeine's own state still gets a fix, as the reused `ForkJoinTask` did (#2021).
+- **A fix that covers only some paths of a behavior is worse than none.** Behavior that differs
+  by how the same call was made surprises users more than a consistent limitation: finalizing an
+  async value from a cache-owned completion would cover the cache's own loads but not a future the
+  caller supplies, so the late expiry it addressed is documented instead (design-decisions,
+  *Async Synchronous View*).
 
 ---
 
@@ -198,6 +232,12 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
   sequential check is already there (`moveToBack` skips the tail). Moving the links off the node
   adds a mapping and a structure to size. In applications, the work between reads absorbs the
   invalidations. Accepted as the cost of LRU ordering.
+- **Allocating the timer wheel's buckets lazily.** Every cache built with `expireAfter(Expiry)`,
+  including a JCache cache with a non-eternal policy, allocates the wheel's 166 sentinels at
+  construction: 4,800 B in 173 objects, about 72% of an empty variable-expiry cache (JOL, JDK 25,
+  compressed oops). A cache that schedules one entry needs the whole wheel, so only caches that
+  stay empty would save it, while lazy rows add mutable state to `schedule`, `advance`,
+  `getExpirationDelay` and the traverser. Reopen on a report of many idle variable-expiry caches.
 - **Skipping the timer-wheel move for a drained read under `Expiry.creating` or `writing`.** Such a
   read never moves the deadline, so `onAccess`'s `reschedule` only relinks the node within its
   bucket, writing the links of the node and its neighbors. Skipping it measured -2.2 ns/op
@@ -306,6 +346,25 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
   prevent its admission: an admitted candidate becomes an inflated probation victim like any other,
   and keys that are not reused never reach protected. No seed separates equal hash codes, and
   naming the candidate side in `BoundedLocalCache`'s class comment was declined.
+- The jitter drawing only for candidates of frequency 6 or more, so an inflated probation victim
+  holds out a working set read less often. With no warmer work the set gets no hits (150 one-shot
+  keys sharing a hash code ahead of a 500-key set read four times, in a 150-entry cache), and
+  colliding keys at 1% of traffic cost web07, web12, multi3@500 and scarab-recs 5.6 to 8.9 points.
+  Accepted: the protection is that the cache corrects itself, not that it keeps its hit rate, and
+  it does once a warmer candidate draws or a window increase moves the probation head into the
+  window. Drawing for a hot victim too only moves the bound, since k colliding keys per sample
+  period hold their counter between k and 2k, under any victim threshold above 2k: a threshold of
+  15 still lost 15.7 points to 6.7 keys per period on a drifting-set construct, and thresholds of
+  10, 8 and 6 cost loop@512 0.75, 2.9 and 4.3 points without an attack. A per-cache hash seed
+  (dropped with the adaptive window in 2.7.0) would stop distinct ids chosen offline to share one
+  sketch block and read as frequent before any request, but it cannot separate equal hash codes,
+  so beyond the jitter it adds only obscurity and run-to-run nondeterminism.
+- The sketch aging no faster than every 2,560 additions below 256 entries (`MIN_SKETCH_SIZE`), so
+  in a tiny cache with churn a client's repeated keys tie popular ones at frequency 15 and outlast
+  them: 14.6 points of the popular keys' hit rate at 20 entries, 8.7 at 50 and 1.6 at 100. The
+  floor's longer memory is what small caches gain from. Aging by ten times the real maximum loses
+  more without an attack than it saves (loop@64 -4.8, backf@50 -3.7, scan@128 -3.5, cs@100 -3.3,
+  against gains up to +3.2 on address and orm traces at 20 to 50 entries).
 - A weight change replayed after the fact evicting the mapping that replaced it. A weighted
   entry rewritten oversize and then rewritten small again can be removed as SIZE once the
   buffered deltas drain, because `UpdateTask` decides from the accumulated `policyWeight`
@@ -419,11 +478,22 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
   consumers use the verdict's sign; `steeringError()` contains no epsilon. Floating-point
   rounding can tie sufficiently close densities, but no harmful reachable tie was established.
 - The reactive tier's window standing still once its step decays below one entry, so a gradual
-  shift with no 5pp sample-to-sample change is never followed. Accepted: bounded, above LRU on the
-  construct, rare on real traces, and the measured repairs cost more than they recover
-  (`hill-climber.md` §5, *Repairing the reactive law*).
+  shift with no 5pp sample-to-sample change is never followed. The freeze can land at either
+  bound: a source that never lets the sampled rate fall sends a 513-4,096 cache to its one-entry
+  floor, where commands it cannot apply still decay the step, and the cache then reads as its
+  static 1% start (15 points under LRU on a session construct). Accepted: bounded below by that
+  start, it needs one source holding a monotone rate for about 240 samples, it is rare on real
+  traces, and the measured repairs cost more than they recover (`hill-climber.md` §5, *Re-exploring
+  a decayed step* and *Repairing the reactive law*).
 - Weight=0 entries are a user-facing pinning feature.
 - In-flight async entries are uncounted by any bound (weight 0 plus `ASYNC_EXPIRY`).
+- In-flight async loads counting toward a weighted cache's sketch size. `AddTask` sizes a weighted
+  cache's sketch from `data.mappingCount()`, which includes pending loads at weight 0, so 2,000 of
+  them beside 50 resident entries stretch the aging period from 2,560 to 20,500 additions (a
+  drifting-popularity repro fell from 0.52 to 0.385). It needs `maximumWeight` on an async cache
+  with pending loads near twice the resident entries, held for thousands of requests, and the
+  first `AddTask` after they complete restores the period. Counting only weighed entries needs a
+  new generated counter and a change to `makeDead`'s weight accounting.
 - The eviction-listener same-key mutation "corrupting or silently losing the write".
 - A loader that joins a default-executor `CompletableFuture` deadlocking with maintenance on JDK 25
   and later at a common-pool parallelism of 1, the default on one or two CPUs. Through JDK 24,
@@ -432,11 +502,13 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
   was closed Won't Fix). Maintenance, notifications, async loads and the application's default
   futures then share that worker, so a loader that joins its own `supplyAsync` inside `compute`
   waits for a task queued behind maintenance, which holds `evictionLock` and waits for the loader's
-  bin. A larger pool keeps a free worker, since a copy of the maintenance task that finds a thread
-  already waiting for the lock returns rather than park. Blocking async loads also run one at a
-  time. Not ours to control: a loader that blocks a pooled thread is the application's problem, and
-  one that must wait belongs on a virtual thread or a dedicated executor. The default executor stays
-  the common pool until virtual threads are preemptive (#1898).
+  bin. A copy of the maintenance task that finds a thread already waiting for the lock returns
+  rather than park, but one that finds the lock held and not yet awaited parks, so a blocked cache
+  can occupy two workers: the whole pool at parallelism 2 (3 CPUs), where a loader that joins a
+  pool stage can stall it the same way. Blocking async loads also run one at a time. Not ours to
+  control: a loader that blocks a pooled thread is the application's problem, and one that must
+  wait belongs on a virtual thread or a dedicated executor. The default executor stays the common
+  pool until virtual threads are preemptive (#1898).
 
 **Buffers and queues**
 
@@ -749,7 +821,11 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
 - `doComputeIfAbsent`'s first-load path not calling `discardRefresh` when the mapping
   function throws.
 - Quiet refresh or async completion skipping the timer-wheel reschedule under variable
-  expiry plus `refreshAfterWrite`.
+  expiry plus `refreshAfterWrite`. The quiet exit issues an `UpdateTask` whenever
+  `exceedsWriteTimeTolerance` finds the variable deadline moved by more than the tolerance, so a
+  refresh that shortens a 100 s deadline to 8 s or 56 s, or extends it to 206 s, is removed at the
+  new deadline. Only a move within the tolerance skips the task, and the old bucket's sweep then
+  reschedules or removes the entry.
 - Refresh only triggering on access, and returning the stale value rather than the fresh one.
 - A read whose reload completes inline but outlasts the entry returning the old value and
   dropping the reload, where native Guava returns the reload, and `getAllPresent` returning a
@@ -906,6 +982,11 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
   divergence; `size()` counting stale or in-flight entries.
 - Async sync-view quiet-read divergences generally, and `remove(k,v)` short-circuiting on
   in-flight while `replace` and compute block.
+- An async value staying readable past `expireAfterWrite` or its `Expiry`'s creation by the run
+  time of the synchronous stages that callers attached to its future, and then living a full
+  lifetime. The finalizer is the future's oldest dependent and runs last. Starting the lifetime
+  at the first read and finalizing from a cache-owned completion were both declined (Ben,
+  2026-11-26); see [async synchronous view](design-decisions.md#async-synchronous-view).
 - `AsyncAsMapView.computeIfAbsent` stats diverging from `AsyncCache.get`.
 - `AsyncBulkCompleter.fillProxies` using 3-arg `replace` while `handleCompletion` uses the
   4-arg form with `shouldDiscardRefresh=false`.
@@ -1020,6 +1101,13 @@ Read `jsr107-conformance.md`'s topic sections with this section.
 - Operations racing `close()`. The spec explicitly permits a closed cache to retain
   contents, governs only *future* use, and punts concurrent behaviour to implementation
   dependent. Local in-memory means no OS resource leaks.
+- `EventDispatcher` starting a thread per event on JDK 11 to 24 when the common pool has one
+  worker (one or two CPUs; 19,001 thread starts for 19,000 evictions on JDK 17). There every
+  `CompletableFuture` async stage replaces that pool with a thread per task, so the whole
+  application pays it, and JDK 25 removed it. Wrapping the pool as `executor::execute` would
+  dispatch on the one worker as core does; declined, since the behaviour is the JDK's and users
+  can upgrade (Ben, 2026-11-26). See the Core entry on a loader that joins a default-executor
+  future.
 - Manager close and `destroyCache` holding the manager's monitor while a child clears and closes, so
   a callback that creates a cache then, including a `getCache` that lazily instantiates an
   externally defined one, waits on the monitor and deadlocks if its computation holds a bin the
@@ -1048,8 +1136,17 @@ Read `jsr107-conformance.md`'s topic sections with this section.
   and `getCacheNames()`'s iterator throwing UOE rather than ISE on `remove()` (relaxed).
 - `LoadingCacheProxy.getAll` skipping access-expiry on loaded entries, unlike `get`.
 - Read-through `get`/`getAll` finding a concurrent insertion or replacement on the loading
-  lookup and skipping one JCache access-policy call. Native expiry still applies; includes
+  lookup and skipping one JCache access-policy call, and, with a vendor expiration, returning a
+  wrapper that expired while the lookup waited for the key's bin (live during the call); includes
   `getOrLoad`'s expired-wrapper recovery. See [access expiry](jsr107-conformance.md#access-expiry).
+- `getAll` judging its batch at a clock read taken before a wait for another caller's lock, so it
+  returns an entry that a concurrent `get` saw expire. Each entry was live and unchanged when the
+  call began, as across core's bulk load (Ben, 2026-11-26); see
+  [access expiry](jsr107-conformance.md#access-expiry).
+- A write over a policy-expired entry that a vendor `Expiry` still holds reaching that `Expiry` as
+  an update, so `Expiry.creating` gives the new value the prior's remaining lifetime, as core does
+  for a write over a live entry. Marking the creation costs every `Expirable` 8 bytes or a
+  thread-local; see [native extensions](jsr107-conformance.md#native-extensions).
 - `CacheProxy.EntryIterator.hasNext` skipping expired entries without firing EXPIRED
   (requirement removed in 1.1.1).
 - `JCacheLoaderAdapter.expireTimeMillis` and `CacheProxy.getWriteExpireTimeMillis` falling back

@@ -1,6 +1,6 @@
 [versions]
 caffeine = "3.3.1"
-graal = "1.1.19"
+graal = "1.1.20"
 junit-jupiter = "6.2.0-M1"
 truth = "1.4.5"
 

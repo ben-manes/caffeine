@@ -57,7 +57,7 @@ jobs:
           arguments: >
             caffeine:lincheckTest
             --rerun-tasks
-            -Dlincheck.modelChecking.iterations=100
+            -Dlincheck.modelChecking.randomScenarios=100
             -Dlincheck.modelChecking.invocationsPerIteration=1000
-            -Dlincheck.stress.iterations=100
+            -Dlincheck.stress.randomScenarios=100
             -Dlincheck.stress.invocationsPerIteration=10000

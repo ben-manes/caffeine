@@ -240,12 +240,16 @@ user for the adapter; skipping the adapter's native update would let the timer e
 its old deadline.
 
 A replacement between a read and its by-key timer update can receive the old read's native deadline.
-The old wrapper alone receives the timestamp, so this does not permit a stale value through its
-lazy-expiry check, and a replacement that keeps the old deadline loses that read's extension, under
-the standard `AccessedExpiryPolicy` too. `getExpiryForAccess()` is parameterless; standard
-Accessed/Touched policies use the same access and creation duration. A custom access duration
-shorter than creation can cause early native eviction and EXPIRED for the replacement. This race is
-accepted; do not add a bin lock or identity guard to every access-expiry read.
+The old wrapper alone receives the timestamp, so a replacement that keeps the old deadline loses
+that read's effect. Under the standard policies that is only an extension, `AccessedExpiryPolicy`
+included: `getExpiryForAccess()` is parameterless, and Accessed/Touched use the same access and
+creation duration. A custom access duration shorter than creation can cause early native eviction
+and EXPIRED for the replacement, and with an update that keeps the lifetime, the replacement keeps
+the deadline from before the read and is served past the shortened one (582 to 7,351 of 50,000
+tickets in a racing repro). Core's variable expiration does the same, since `tryExpireAfterRead`
+skips a value that was replaced. Carrying the read's deadline to the replacement lock-free would
+double the wrapper, from 24 to 48 bytes. This race is accepted; do not add a bin lock or identity
+guard to every access-expiry read.
 
 `get` and `getAll` are happen-before, so a read whose captured wrapper has expired removes it only
 by identity and continues with a live replacement that the removal kept: a key replaced before the
@@ -254,11 +258,24 @@ the read's clock, so a wrapper that another read extended meanwhile is kept as w
 removal included. `LoadingCacheProxy.getOrLoad` reaches the same answer by looking the key up again.
 That lookup can find a concurrent insertion or replacement and return it without another
 `ExpiryPolicy.getExpiryForAccess()` call, as can `getAll`'s lookup of initially missing keys.
-Native expiry still applies; `ExpirableToExpiry` mirrors the wrapper's stored creation/update
-deadline. Skipping this one access adjustment is an accepted read-through race. Do not add a
-special expired-wrapper recovery fix for the same miss-then-insertion pattern. Pinned by
+Without a vendor expiration, `ExpirableToExpiry` mirrors the wrapper's stored creation/update
+deadline, and core's computation re-reads its clock under the entry's lock, so the lookup never
+returns a replacement that expired while it waited. With a vendor expiration nothing mirrors the
+JCache deadline, and the lookup can return a wrapper that another read stored and that expired
+during the wait for the key's bin: with colliding keys and a 1 s policy, reads returned values
+3.5-3.9 s old after waiting about 7 s. Each was live during the call, as is the value of a read
+preempted after its check, and core's `getAll` likewise returns present entries after its bulk
+load. Skipping this one access adjustment, and that expiry, are accepted read-through races. Do
+not add a special expired-wrapper recovery fix for the same miss-then-insertion pattern. Pinned by
 `CacheProxyTest.getLoading_replacedBeforeExpiry_skipsAccessExpiry`, with
 `get_replacedBeforeExpiry_appliesAccessExpiry` as the plain-read control.
+
+`getAll` judges its batch at one clock read, kept across the waits for an entry's lock that
+`setExpiresAfter` and an expired wrapper's removal can take. When another caller holds a key's
+lock (a write-through `put`, an `invoke`), a later key in the batch can be returned after it
+expired during the wait and after a concurrent `get` saw it expire. Each such entry was live and
+unchanged when the call began, the same window core's `getAll` has across its bulk load, so it is
+accepted; re-reading the clock after each wait would still leave the keys visited before it.
 `containsKey` and `EntryIterator.hasNext` are last-value and may still skip it. A read whose thread
 stalls across its own deadline between the two writes still loses its extension, because
 `setExpiresAfter` refuses an expired node; closing that needs the per-read key lock declined above.
@@ -311,10 +328,22 @@ With a vendor `Expiry` beside a JCache `ExpiryPolicy`, the native timer is the v
 than a mirror of the policy, so an access leaves its deadline to the vendor: a read to
 `expireAfterRead`, a compute-based access (`invoke` READ, a failed conditional, `putIfAbsent` on a
 present key) to `expireAfterUpdate`, and `containsKey` unchanged. Every read also checks the
-wrapper's deadline, so the shorter lifetime wins, and a JCache-expired entry stays resident until
-the vendor deadline or size eviction, as under an eager vendor `after-write`. A read that set the
-native deadline to the JCache access duration served a value past a shorter vendor lifetime. Pin:
+wrapper's deadline, except a read-through lookup after a wait (see
+[access expiry](#access-expiry)), so the shorter lifetime wins, and a JCache-expired entry stays
+resident until the vendor deadline or size eviction, as under an eager vendor `after-write`. A read
+that set the native deadline to the JCache access duration served a value past a shorter vendor
+lifetime. Pin:
 `JCacheExpiryTest.configured_accessedPolicy_readKeepsVendorLifetime`.
+
+A write over an entry that the policy expired and the vendor still holds is a creation to the
+adapter, which publishes `EXPIRED` and `CREATED`, and an update to core, whose node is live. The
+vendor `Expiry` therefore dates the new value with `expireAfterUpdate` and the prior's remaining
+duration, which `Expiry.creating` keeps, as it does for a core write over a live entry: a value
+whose own creation would last a minute can live out the hour the prior had left. Only the adapter
+knows the write is a creation, and telling the `Expiry` adapter costs either a flag on
+`Expirable`, which grows every JCache entry in every configuration from 24 to 32 bytes, or a
+thread-local set on the expired-prior branch that every exit must clear, including the one where
+core itself finds the prior natively expired. Neither is worth it for a two-expiry edge.
 
 Do not expose `RemapHints` as a public no-op escape. Treating an unchanged value as no write
 would change `asMap().compute` for all users and leave write-deque reorder paired with a stale
