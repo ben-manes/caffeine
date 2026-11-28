@@ -10,12 +10,6 @@ plugins {
   id("roseau.caffeine")
 }
 
-sourceSets {
-  register("testResources") {
-    resources.srcDir("src/test/resources-extra")
-  }
-}
-
 val jcacheJavadoc = configurations.register("jcacheJavadoc")
 val jcacheTckTests = configurations.register("jcacheTckTests")
 val jcacheTckSources = configurations.register("jcacheTckSources")
@@ -24,7 +18,7 @@ val caffeineOsgiBundle = configurations.register("caffeineOsgiBundle") {
 }
 
 val testResourcesJar = tasks.register<Jar>("testResourcesJar") {
-  from(sourceSets.named("testResources").map { it.output })
+  from("src/test/resources-extra")
   archiveClassifier = "test-resources"
   outputs.cacheIf { true }
 }
@@ -53,8 +47,6 @@ dependencies {
 
 testing.suites {
   named<JvmTestSuite>("test") {
-    useJUnitJupiter(libs.versions.junit.jupiter)
-
     dependencies {
       implementation(libs.guice)
       implementation(libs.truth)
@@ -91,8 +83,6 @@ testing.suites {
     }
   }
   register<JvmTestSuite>("osgiTest") {
-    useJUnitJupiter(libs.versions.junit.jupiter)
-
     dependencies {
       implementation(project())
       implementation.bundle(libs.bundles.osgi.test.compile)
@@ -124,8 +114,6 @@ testing.suites {
     }
   }
   register<JvmTestSuite>("tckTest") {
-    useJUnitJupiter(libs.versions.junit.jupiter)
-
     dependencies {
       implementation(project())
 

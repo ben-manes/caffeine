@@ -23,6 +23,9 @@ import static com.github.benmanes.caffeine.cache.StripedBuffer.NCPU;
 import static com.google.common.truth.Truth.assertThat;
 import static java.util.Objects.requireNonNull;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.Arrays;
@@ -33,6 +36,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import com.github.benmanes.caffeine.testing.ConcurrentTestHarness;
@@ -66,6 +70,70 @@ final class StripedBufferTest {
   }
 
   @Test
+  @SuppressWarnings({"rawtypes", "unchecked"})
+  void attach_lockHeld() {
+    var buffer = new FakeBuffer<Integer>(FAILED);
+    buffer.table = new Buffer[1];
+    buffer.tableBusy = 1;
+
+    assertThat(buffer.expandOrRetry(ELEMENT, 0, 1, /* wasUncontended= */ true)).isEqualTo(FAILED);
+    assertThat(requireNonNull(buffer.table)[0]).isNull();
+    assertThat(buffer.tableBusy).isEqualTo(1);
+  }
+
+  @Test
+  @SuppressWarnings({"rawtypes", "unchecked"})
+  void attach_lockLost() {
+    var buffer = Mockito.spy(new FakeBuffer<Integer>(FAILED));
+    buffer.table = new Buffer[1];
+    doAnswer(invocation -> {
+      // another producer takes the lock after this one saw it free
+      buffer.tableBusy = 1;
+      return invocation.callRealMethod();
+    }).doCallRealMethod().when(buffer).casTableBusy();
+
+    assertThat(buffer.expandOrRetry(ELEMENT, 0, 1, /* wasUncontended= */ true)).isEqualTo(FAILED);
+    assertThat(requireNonNull(buffer.table)[0]).isNull();
+    assertThat(buffer.tableBusy).isEqualTo(1);
+    verify(buffer).casTableBusy();
+  }
+
+  @Test
+  @SuppressWarnings({"rawtypes", "unchecked"})
+  void attach_slotFilled() {
+    var buffer = Mockito.spy(new FakeBuffer<Integer>(FULL));
+    Buffer[] table = new Buffer[1];
+    buffer.table = table;
+    doAnswer(invocation -> {
+      // another producer attaches a buffer to the slot after this one saw it empty
+      table[0] = buffer.create(ELEMENT);
+      return invocation.callRealMethod();
+    }).doCallRealMethod().when(buffer).casTableBusy();
+
+    assertThat(buffer.expandOrRetry(ELEMENT, 0, 1, /* wasUncontended= */ true)).isEqualTo(FULL);
+    assertThat(buffer.table).isSameInstanceAs(table);
+    assertThat(buffer.tableBusy).isEqualTo(0);
+    verify(buffer).casTableBusy();
+  }
+
+  @ParameterizedTest @ValueSource(booleans = {false, true})
+  @SuppressWarnings({"rawtypes", "unchecked"})
+  void attach_tableCleared(boolean empty) {
+    var buffer = Mockito.spy(new FakeBuffer<Integer>(FAILED));
+    buffer.table = new Buffer[1];
+    doAnswer(invocation -> {
+      // the buffer never shrinks its table, so only a test can null or empty it
+      buffer.table = empty ? new Buffer[0] : null;
+      return invocation.callRealMethod();
+    }).doCallRealMethod().when(buffer).casTableBusy();
+
+    assertThat(buffer.expandOrRetry(ELEMENT, 0, 1, /* wasUncontended= */ true)).isEqualTo(SUCCESS);
+    assertThat(buffer.table).hasLength(1);
+    assertThat(buffer.tableBusy).isEqualTo(0);
+    verify(buffer, times(2)).casTableBusy();
+  }
+
+  @Test
   void expand() {
     var buffer = new FakeBuffer<Integer>(FAILED);
     assertThat(buffer.offer(ELEMENT)).isEqualTo(SUCCESS);
@@ -92,6 +160,76 @@ final class StripedBufferTest {
     striped.table = table;
 
     assertThat(striped.expandOrRetry(ELEMENT, 0, 1, /* wasUncontended= */ true)).isEqualTo(FAILED);
+  }
+
+  @Test
+  @SuppressWarnings({"rawtypes", "unchecked"})
+  void expand_lockHeld() {
+    var buffer = new FakeBuffer<Integer>(FAILED);
+    Buffer[] table = { buffer.create(ELEMENT) };
+    buffer.table = table;
+    buffer.tableBusy = 1;
+
+    assertThat(buffer.expandOrRetry(ELEMENT, 0, 1, /* wasUncontended= */ true)).isEqualTo(FAILED);
+    assertThat(buffer.table).isSameInstanceAs(table);
+    assertThat(buffer.tableBusy).isEqualTo(1);
+  }
+
+  @Test
+  @SuppressWarnings({"rawtypes", "unchecked"})
+  void expand_lockLost() {
+    var buffer = Mockito.spy(new FakeBuffer<Integer>(FAILED));
+    Buffer[] table = { buffer.create(ELEMENT) };
+    buffer.table = table;
+    doAnswer(invocation -> {
+      // another producer takes the lock after this one saw it free
+      buffer.tableBusy = 1;
+      return invocation.callRealMethod();
+    }).doCallRealMethod().when(buffer).casTableBusy();
+
+    assertThat(buffer.expandOrRetry(ELEMENT, 0, 1, /* wasUncontended= */ true)).isEqualTo(FAILED);
+    assertThat(buffer.table).isSameInstanceAs(table);
+    assertThat(buffer.tableBusy).isEqualTo(1);
+    verify(buffer).casTableBusy();
+  }
+
+  @Test
+  @SuppressWarnings({"rawtypes", "unchecked"})
+  void expand_staleTable() {
+    var buffer = new FakeBuffer<Integer>(FAILED);
+    var stripe = Mockito.mock(Buffer.class);
+    Buffer[] table = { stripe };
+    Buffer[] expanded = Arrays.copyOf(table, 2);
+    buffer.table = table;
+    when(stripe.offer(any())).thenReturn(FAILED).thenAnswer(invocation -> {
+      // another producer expands the table after this one collided
+      buffer.table = expanded;
+      return FAILED;
+    }).thenReturn(FAILED);
+
+    assertThat(buffer.expandOrRetry(ELEMENT, 0, 1, /* wasUncontended= */ true)).isEqualTo(FAILED);
+    assertThat(buffer.table).isSameInstanceAs(expanded);
+    assertThat(expanded[1]).isNull();
+  }
+
+  @Test
+  @SuppressWarnings({"rawtypes", "unchecked"})
+  void expand_staleUnderLock() {
+    var buffer = Mockito.spy(new FakeBuffer<Integer>(FAILED));
+    Buffer[] table = { buffer.create(ELEMENT) };
+    Buffer[] expanded = Arrays.copyOf(table, 2);
+    buffer.table = table;
+    doAnswer(invocation -> {
+      // another producer expands the table and unlocks after this one checked it
+      buffer.table = expanded;
+      return invocation.callRealMethod();
+    }).doCallRealMethod().when(buffer).casTableBusy();
+
+    assertThat(buffer.expandOrRetry(ELEMENT, 0, 1, /* wasUncontended= */ true)).isEqualTo(SUCCESS);
+    assertThat(buffer.table).isSameInstanceAs(expanded);
+    assertThat(expanded[1]).isNotNull();
+    assertThat(buffer.tableBusy).isEqualTo(0);
+    verify(buffer, times(2)).casTableBusy();
   }
 
   @Test
@@ -214,8 +352,7 @@ final class StripedBufferTest {
       };
     }
 
-    @Override
-    public String toString() {
+    @Override public String toString() {
       return MoreObjects.toStringHelper(this).addValue(result).toString();
     }
   }

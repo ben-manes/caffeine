@@ -662,6 +662,28 @@ final class AsyncAsMapTest {
     assertThat(cache).containsEntry(context.absentKey(), context.absentValue());
   }
 
+  @ParameterizedTest
+  @CacheSpec(population = Population.EMPTY)
+  void putIfAbsent_incomplete_present(AsyncCache<Int, Int> cache, CacheContext context) {
+    var started = new AtomicBoolean();
+    var future = new CompletableFuture<Int>();
+    var writer = new AtomicReference<@Nullable Thread>();
+
+    cache.put(context.absentKey(), future);
+    var putIfAbsent = CompletableFuture.supplyAsync(() -> {
+      writer.set(Thread.currentThread());
+      started.set(true);
+      return cache.synchronous().asMap().putIfAbsent(context.absentKey(), context.absentValue());
+    }, executor);
+    await().untilTrue(started);
+    var thread = requireNonNull(writer.get());
+    await().untilAsserted(() -> assertThat(thread.getState()).isAnyOf(BLOCKED, WAITING));
+
+    future.complete(context.absentKey());
+    assertThat(putIfAbsent).succeedsWith(context.absentKey());
+    assertThat(cache).containsEntry(context.absentKey(), context.absentKey());
+  }
+
   @Nested @Isolated
   final class IsolatedPutIfAbsentTest {
 

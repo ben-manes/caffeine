@@ -966,8 +966,9 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     for (var node = head; (node != null) && (remaining > 0);) {
       var next = (node == last) ? null : node.getNextInWriteOrder();
       if ((now - node.getWriteTime()) < duration) {
-        boolean stalePosition = ((last.getWriteTime() - node.getWriteTime()) < 0)
-            && (next != null) && ((now - next.getWriteTime()) >= duration);
+        boolean stalePosition = (next != null)
+            && ((last.getWriteTime() - node.getWriteTime()) < 0)
+            && ((now - next.getWriteTime()) >= duration);
         if (stalePosition || isComputingAsync(node.getValue())) {
           writeOrderDeque().moveToBack(node);
           node = next;

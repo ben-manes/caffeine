@@ -219,8 +219,6 @@ pitest {
 
 testing.suites {
   named<JvmTestSuite>("test") {
-    useJUnitJupiter(libs.versions.junit.jupiter)
-
     dependencies {
       implementation(libs.ycsb) {
         isTransitive = false
@@ -272,8 +270,6 @@ testing.suites {
     }
   }
   register<JvmTestSuite>("apacheTest") {
-    useJUnitJupiter(libs.versions.junit.jupiter)
-
     dependencies {
       implementation(project())
       implementation(testFixtures(project()))
@@ -289,8 +285,6 @@ testing.suites {
     }
   }
   register<JvmTestSuite>("eclipseTest") {
-    useJUnitJupiter(libs.versions.junit.jupiter)
-
     dependencies {
       implementation(project())
       implementation(testFixtures(project()))
@@ -303,8 +297,6 @@ testing.suites {
     }
   }
   register<JvmTestSuite>("frayTest") {
-    useJUnitJupiter(libs.versions.junit.jupiter)
-
     dependencies {
       implementation(project())
       implementation(libs.fray.junit)
@@ -320,8 +312,6 @@ testing.suites {
     }
   }
   register<JvmTestSuite>("fuzzTest") {
-    useJUnitJupiter(libs.versions.junit.jupiter)
-
     dependencies {
       implementation(project())
       implementation(libs.truth)
@@ -346,8 +336,6 @@ testing.suites {
     }
   }
   register<JvmTestSuite>("googleTest") {
-    useJUnitJupiter(libs.versions.junit.jupiter)
-
     dependencies {
       implementation(project())
       implementation(libs.truth)
@@ -362,8 +350,6 @@ testing.suites {
     }
   }
   register<JvmTestSuite>("moduleTest") {
-    useJUnitJupiter(libs.versions.junit.jupiter)
-
     dependencies {
       implementation(project())
       implementation(libs.guava)
@@ -376,8 +362,6 @@ testing.suites {
     }
   }
   register<JvmTestSuite>("jctoolsTest") {
-    useJUnitJupiter(libs.versions.junit.jupiter)
-
     dependencies {
       implementation(project())
       implementation(libs.truth)
@@ -394,8 +378,6 @@ testing.suites {
     }
   }
   register<JvmTestSuite>("jsr166Test") {
-    useJUnitJupiter(libs.versions.junit.jupiter)
-
     dependencies {
       implementation(project())
       implementation(libs.junit)
@@ -412,8 +394,6 @@ testing.suites {
     }
   }
   register<JvmTestSuite>("lincheckTest") {
-    useJUnitJupiter(libs.versions.junit.jupiter)
-
     dependencies {
       implementation(project())
       implementation(libs.lincheck)
@@ -439,8 +419,6 @@ testing.suites {
     }
   }
   register("openjdkTest", JvmTestSuite::class) {
-    useJUnitJupiter(libs.versions.junit.jupiter)
-
     dependencies {
       implementation(project())
       implementation(libs.truth)
@@ -458,8 +436,6 @@ testing.suites {
     }
   }
   register<JvmTestSuite>("osgiTest") {
-    useJUnitJupiter(libs.versions.junit.jupiter)
-
     dependencies {
       implementation(project())
       implementation.bundle(libs.bundles.osgi.test.compile)

@@ -32,8 +32,6 @@ tasks.named<JavaCompile>("compileJava").configure {
 
 testing.suites {
   named<JvmTestSuite>("test") {
-    useJUnitJupiter(libs.versions.junit.jupiter)
-
     dependencies {
       implementation(libs.truth)
       implementation(libs.guava.testlib)
@@ -45,8 +43,6 @@ testing.suites {
     }
   }
   register("compatibilityTest", JvmTestSuite::class) {
-    useJUnitJupiter(libs.versions.junit.jupiter)
-
     dependencies {
       implementation(project())
       implementation(libs.truth)
@@ -57,15 +53,11 @@ testing.suites {
     }
   }
   register("moduleTest", JvmTestSuite::class) {
-    useJUnitJupiter(libs.versions.junit.jupiter)
-
     dependencies {
       implementation(project())
     }
   }
   register<JvmTestSuite>("osgiTest") {
-    useJUnitJupiter(libs.versions.junit.jupiter)
-
     dependencies {
       implementation(project())
       implementation.bundle(libs.bundles.osgi.test.compile)

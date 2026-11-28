@@ -170,6 +170,41 @@ final class CacheManagerTest {
   }
 
   @Test
+  void unsetDefinition_isNotCache() {
+    // An override's null unsets an inherited definition, so the name is not configured externally
+    var defaultConfigSource = TypesafeConfigurator.configSource();
+    var merged = ConfigFactory.parseString("caffeine.jcache.test-cache = null")
+        .withFallback(ConfigFactory.load());
+    TypesafeConfigurator.setConfigSource(() -> merged);
+    try (var fixture = JCacheFixture.builder().build();
+         var cacheManager = fixture.cacheManager()) {
+      assertThat(cacheManager.getCache("test-cache")).isNull();
+      assertThat(cacheManager.createCache("test-cache", new MutableConfiguration<>())).isNotNull();
+    } finally {
+      TypesafeConfigurator.setConfigSource(defaultConfigSource);
+    }
+  }
+
+  @Test
+  void getCache_definitionRemovedAfterLookup() {
+    // The configuration is read on demand, so a reload can remove a definition after the lookup
+    // found it and before the cache is created from it
+    var defaultConfigSource = TypesafeConfigurator.configSource();
+    var defined = ConfigFactory.load();
+    var unset = ConfigFactory.parseString("caffeine.jcache.test-cache = null")
+        .withFallback(defined);
+    try (var fixture = JCacheFixture.builder().build();
+         var cacheManager = fixture.cacheManager()) {
+      var reloaded = new AtomicBoolean();
+      TypesafeConfigurator.setConfigSource(() -> reloaded.getAndSet(true) ? unset : defined);
+      assertThat(cacheManager.getCache("test-cache")).isNull();
+      assertThat(cacheManager.getCacheNames()).doesNotContain("test-cache");
+    } finally {
+      TypesafeConfigurator.setConfigSource(defaultConfigSource);
+    }
+  }
+
+  @Test
   void maximumWeight_noWeigher() {
     try (var fixture = JCacheFixture.builder().build()) {
       var config = new CaffeineConfiguration<>().setMaximumWeight(OptionalLong.of(1_000));

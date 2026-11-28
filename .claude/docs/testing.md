@@ -147,10 +147,10 @@ GcFinalization.awaitClear(ref);  // Forces GC + reference processing
 Use `Awaits.awaitFullGc()` for full GC with cleaner registration.
 Inherently flaky — use `GcFinalization` utilities, not `System.gc()`.
 
-## Race Testing Patterns (BoundedLocalCacheTest)
+## Race Testing Patterns
 
 These patterns force specific interleavings without Fray. Used for white-box
-testing of internal paths.
+testing of internal paths, mostly in `BoundedLocalCacheTest`.
 
 ### Forcing the slow path (synchronized(node) block)
 
@@ -189,6 +189,24 @@ try {
     cache.evictionLock.unlock();
 }
 ```
+
+### Losing a CAS race
+
+A branch taken only when another thread wins between a read and a CAS needs no second thread.
+Spy the object and give its CAS helper a one-shot answer that makes the winner's change, then
+calls the real method; Mockito's inline mock maker intercepts the helper even when it is `final`:
+
+```java
+var buffer = Mockito.spy(new FakeBuffer<Integer>(FAILED));
+doAnswer(invocation -> {
+    buffer.tableBusy = 1;  // another producer takes the lock first
+    return invocation.callRealMethod();
+}).doCallRealMethod().when(buffer).casTableBusy();
+```
+
+The answer can instead fill the slot or swap the table that the code rechecks under the lock, as
+the `StripedBufferTest` lock tests do. Where the CAS's own effect does not matter, stubbing its
+result is enough (`BoundedLocalCacheTest.refreshIfNeeded_skip_casWriteTime`).
 
 ### Thread state polling for race coordination
 
@@ -321,8 +339,12 @@ final class EvictionFrayTest {
 
 The aggregate `jacocoFullReport` merges every `**/*<module>*/**/jacoco/*.exec` across
 `:caffeine`, `:guava`, `:jcache` (main source sets only — not simulator/examples). Target is
-100% line and branch, with one sanctioned exception: `StripedBuffer.expandOrRetry`'s spin-lock
-retry, which no test can deterministically drive.
+100% line and branch. A branch that only a race reaches gets a sequential test that loses the
+race on purpose (*Losing a CAS race*), since one CI run must cover it every time.
+`StripedBuffer.expandOrRetry`'s spin-lock retry was the last accepted gap: under stress, the
+branches it missed changed from run to run. Lincheck model checks of two threads reached them all
+in about a minute at 1,200 invocations but missed one at 400, and the two rechecks that
+production cannot fail needed a thread that nulled or emptied the table.
 
 To re-measure a specific class without the full CI matrix, run the covering test class(es) then
 that module's report, e.g. `:jcache:test --tests 'CacheLoaderTest' :jcache:jacocoTestReport`,

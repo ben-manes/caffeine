@@ -1283,6 +1283,36 @@ final class BoundedLocalCacheTest {
   }
 
   @Test
+  void evictFromWindow_sizeAheadOfDeque() {
+    // A node that dies before its pending weight decrease runs leaves the difference charged to
+    // the window, so the transfer exhausts the deque while the window is over its maximum and
+    // leaves the excess for the late task. The API reaches this only through that race.
+    var cache = asBoundedLocalCache(Caffeine.newBuilder()
+        .executor(Runnable::run)
+        .maximumSize(100)
+        .build());
+    var prior = cache.put(Int.valueOf(1), Int.valueOf(1));
+    assertThat(prior).isNull();
+
+    cache.evictionLock.lock();
+    try {
+      var node = cache.accessOrderWindowDeque().getFirst();
+      long excess = cache.windowMaximum() + 1;
+      cache.setWindowWeightedSize(cache.windowWeightedSize() + excess);
+
+      assertThat(cache.evictFromWindow()).isSameInstanceAs(node);
+      assertThat(node.inMainProbation()).isTrue();
+      assertThat(cache.accessOrderWindowDeque()).isEmpty();
+      assertThat(cache.windowWeightedSize()).isEqualTo(excess);
+
+      // settle the excess as the late UpdateTask would
+      cache.setWindowWeightedSize(cache.windowWeightedSize() - excess);
+    } finally {
+      cache.evictionLock.unlock();
+    }
+  }
+
+  @Test
   void drainKeyReferences_capped() {
     var cache = asBoundedLocalCache(Caffeine.newBuilder()
         .executor(Runnable::run)
@@ -3256,7 +3286,7 @@ final class BoundedLocalCacheTest {
   @CacheSpec(compute = Compute.SYNC, population = Population.FULL,
       maximumSize = Maximum.FULL, weigher = CacheWeigher.MOCKITO)
   void evictEntry_replaced(BoundedLocalCache<Int, Int> cache, CacheContext context) {
-    var keyRef = cache.nodeFactory.newReferenceKey(context.absentKey(), cache.keyReferenceQueue());
+    var keyRef = cache.nodeFactory.newReferenceKey(context.firstKey(), cache.keyReferenceQueue());
     var replaced = cache.nodeFactory.newNode(keyRef, context.absentValue(),
         cache.valueReferenceQueue(), 0, context.ticker().read());
 
@@ -3277,7 +3307,7 @@ final class BoundedLocalCacheTest {
   @CacheSpec(compute = Compute.SYNC, population = Population.FULL,
       maximumSize = Maximum.FULL, weigher = CacheWeigher.MOCKITO)
   void evictEntry_dead(BoundedLocalCache<Int, Int> cache, CacheContext context) {
-    var keyRef = cache.nodeFactory.newReferenceKey(context.absentKey(), cache.keyReferenceQueue());
+    var keyRef = cache.nodeFactory.newReferenceKey(context.firstKey(), cache.keyReferenceQueue());
     var dead = cache.nodeFactory.newNode(keyRef, context.absentValue(),
         cache.valueReferenceQueue(), 0, context.ticker().read());
     dead.die();

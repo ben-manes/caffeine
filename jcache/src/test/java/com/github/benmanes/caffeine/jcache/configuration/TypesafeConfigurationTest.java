@@ -251,6 +251,15 @@ final class TypesafeConfigurationTest {
   }
 
   @Test
+  void cacheNames_unsetDefinition() {
+    // a null overrides an inherited definition to unset it, so the name is no longer a cache
+    var config = ConfigFactory.parseString("caffeine.jcache.test-cache = null")
+        .withFallback(ConfigFactory.load());
+    assertThat(TypesafeConfigurator.cacheNames(config)).doesNotContain("test-cache");
+    assertThat(TypesafeConfigurator.from(config, "test-cache")).isEmpty();
+  }
+
+  @Test
   void from_dottedCacheName() {
     // a cache name is an opaque identifier, so a dotted name is a single quoted key rather than a
     // nested path; otherwise cacheNames() enumerates a cache that from() cannot resolve
@@ -342,6 +351,13 @@ final class TypesafeConfigurationTest {
   @Test
   void illegalPath() {
     assertThat(TypesafeConfigurator.from(ConfigFactory.load(), "#")).isEmpty();
+  }
+
+  @Test
+  void from_reservedName() {
+    // the default template and the listener catalog are configured sections, not caches
+    assertThat(TypesafeConfigurator.from(ConfigFactory.load(), "default")).isEmpty();
+    assertThat(TypesafeConfigurator.from(ConfigFactory.load(), "listeners")).isEmpty();
   }
 
   @Test

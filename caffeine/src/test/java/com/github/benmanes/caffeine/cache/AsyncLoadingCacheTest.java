@@ -1181,6 +1181,48 @@ final class AsyncLoadingCacheTest {
   }
 
   @Test
+  void refresh_registeredDuringCheck_coalesces() {
+    // A refresh that saw no registration but lost the race to register coalesces with the winner,
+    // which the stored future's readiness check runs between that lookup and the registration
+    var reload = new CompletableFuture<Integer>();
+    var reloads = new AtomicInteger();
+    AsyncLoadingCache<Integer, Integer> cache = Caffeine.newBuilder()
+        .executor(Runnable::run)
+        .buildAsync(new CacheLoader<>() {
+          @Override public Integer load(Integer key) {
+            throw new UnsupportedOperationException();
+          }
+          @Override public CompletableFuture<Integer> asyncReload(
+              Integer key, Integer oldValue, Executor executor) {
+            reloads.incrementAndGet();
+            return reload;
+          }
+        });
+    var checking = new AtomicReference<@Nullable Thread>();
+    var registered = new AtomicReference<@Nullable CompletableFuture<Integer>>();
+    var value = new CompletableFuture<Integer>() {
+      @Override public boolean isDone() {
+        if (checking.compareAndSet(Thread.currentThread(), null)) {
+          CompletableFuture.runAsync(
+              () -> registered.set(cache.synchronous().refresh(1)), executor).join();
+        }
+        return super.isDone();
+      }
+    };
+    value.complete(0);
+    cache.put(1, value);
+
+    checking.set(Thread.currentThread());
+    assertThat(cache.synchronous().refresh(1)).isSameInstanceAs(registered.get());
+    assertThat(reloads.get()).isEqualTo(1);
+
+    reload.complete(100);
+    assertThat(cache.synchronous().getIfPresent(1)).isEqualTo(100);
+    assertThat(cache.synchronous().policy().refreshes()).isEmpty();
+    assertThat(cache).isValid();
+  }
+
+  @Test
   @SuppressWarnings("CheckReturnValue")
   void refresh_inlineReload_readsCollidingKey() {
     // Each reload runs on its caller and reads a stale key that shares the other's refresh bin

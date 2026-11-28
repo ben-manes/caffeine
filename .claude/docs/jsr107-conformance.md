@@ -1010,7 +1010,10 @@ This vendor-only difference is intentional; `StoreByValueTest` covers the standa
 A HOCON-defined cache is created by its first `getCache`, so until then `getCacheNames()` omits it
 (the API allows omitting implementation-defined caches) and `createCache` for its name throws
 `CacheException` as configured externally; `destroyCache` lasts only until the next `getCache`
-recreates it from the configuration.
+recreates it from the configuration. A name that an override unsets with a null is not a
+definition: `cacheNames` lists only the names that `from` resolves, so `createCache` accepts it and
+`getCache` returns null. Pins: `TypesafeConfigurationTest.cacheNames_unsetDefinition` and
+`CacheManagerTest.unsetDefinition_isNotCache`.
 
 Validate resolved readThrough/writeThrough dependencies once in `CacheFactory.createCache`,
 before building any ticker, executor, scheduler, copier, policy, listener, loader, or writer.
@@ -1164,16 +1167,17 @@ registered name, or one with no external definition, without the monitor: a load
 processor or CompletionListener that looks a cache up by name would otherwise deadlock with that
 clear whenever its computation holds a bin the clear needs, and every later operation on the manager
 would wait on the monitor for good. Only lazy creation from the external settings takes the monitor,
-to serialize with close. A lookup that overlaps a destroy or close of its name can return the
-closing cache, the accepted outcome of operations racing close. A callback that creates a cache
-during a destroy or close, including a lookup that lazily instantiates an externally defined one,
-still waits on the monitor and can deadlock; that is lifecycle reentry from a callback, while
-ordinary lookup is not. Releasing the monitor inside `destroyCache` around the clear was rejected:
-it leaves `close()` deadlocking and needs its own handling of overlapping destroys. Neither shutdown
-latency nor a general callback-disposal barrier is promised, and the cache-level
-configuration-monitor repair does not establish one. Pins:
-`CacheManagerTest.destroyCache_computationLooksUpCache_doesNotDeadlock` and
-`close_computationLooksUpCache_doesNotDeadlock`.
+to serialize with close. It reads the settings again, so a reload that removes the definition after
+the lookup found it creates nothing and returns null. A lookup that overlaps a destroy or close of
+its name can return the closing cache, the accepted outcome of operations racing close. A callback
+that creates a cache during a destroy or close, including a lookup that lazily instantiates an
+externally defined one, still waits on the monitor and can deadlock; that is lifecycle reentry from
+a callback, while ordinary lookup is not. Releasing the monitor inside `destroyCache` around the
+clear was rejected: it leaves `close()` deadlocking and needs its own handling of overlapping
+destroys. Neither shutdown latency nor a general callback-disposal barrier is promised, and the
+cache-level configuration-monitor repair does not establish one. Pins:
+`CacheManagerTest.destroyCache_computationLooksUpCache_doesNotDeadlock`,
+`close_computationLooksUpCache_doesNotDeadlock`, and `getCache_definitionRemovedAfterLookup`.
 
 Native background refresh is best-effort and is not added to inFlight or awaited through
 `policy().refreshes()`. Blocking close on arbitrary user-executor refresh work was rejected.

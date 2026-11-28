@@ -2177,6 +2177,55 @@ final class ExpireAfterVarTest {
     assertThat(cache).containsEntry(context.absentKey(), context.absentKey());
   }
 
+  @ParameterizedTest
+  @CacheSpec(population = Population.EMPTY, expiry = CacheExpiry.MOCKITO)
+  void putIfAbsent_incomplete_replaced(AsyncCache<Int, Int> cache,
+      CacheContext context, VarExpiration<Int, Int> expireAfterVar) {
+    // A writer that finds the load failed returns the value that another writer stored between
+    // its lookup and its compute, which the failed future's readiness check runs
+    var waiting = new AtomicBoolean();
+    var replacing = new AtomicBoolean();
+    var writer = new AtomicReference<@Nullable Thread>();
+    var released = new CompletableFuture<@Nullable Void>();
+    var replaced = new CompletableFuture<@Nullable Void>().orTimeout(10, TimeUnit.SECONDS);
+    var future = new CompletableFuture<@Nullable Int>() {
+      @Override public boolean isDone() {
+        if (super.isDone() && (Thread.currentThread() == writer.get())
+            && replacing.compareAndSet(false, true)) {
+          cache.put(context.absentKey(), CompletableFuture.completedFuture(context.absentKey()));
+          replaced.complete(null);
+        }
+        return super.isDone();
+      }
+      @Override public @Nullable Int join() {
+        if ((Thread.currentThread() == writer.get()) && !super.isDone()) {
+          // a thread woken by this future's completion would run the cache's handler itself
+          waiting.set(true);
+          released.join();
+        }
+        return super.join();
+      }
+    };
+    cache.put(context.absentKey(), future);
+
+    // runs before the cache's handler, so the failed load stays mapped until the writer finds it
+    var handOff = future.thenRun(() -> {
+      released.complete(null);
+      replaced.join();
+    });
+    var result = CompletableFuture.supplyAsync(() -> {
+      writer.set(Thread.currentThread());
+      return expireAfterVar.putIfAbsent(context.absentKey(),
+          context.absentValue(), Duration.ofDays(1));
+    }, executor);
+    await().untilTrue(waiting);
+
+    future.complete(null);
+    assertThat(handOff).succeedsWithNull();
+    assertThat(result).succeedsWith(context.absentKey());
+    assertThat(cache).containsEntry(context.absentKey(), context.absentKey());
+  }
+
   @Nested @Isolated
   final class IsolatedTest {
 

@@ -86,7 +86,7 @@ public final class TypesafeConfigurator {
         return Collections.emptySet();
       }
       var names = new LinkedHashSet<>(config.getObject("caffeine.jcache").keySet());
-      names.removeAll(RESERVED_NAMES);
+      names.removeIf(name -> !isDefined(config, name));
       return Collections.unmodifiableSet(names);
     } catch (ConfigException e) {
       throw new CacheException("Failed to load the configured cache names", e);
@@ -121,7 +121,7 @@ public final class TypesafeConfigurator {
   public static <K, V> Optional<CaffeineConfiguration<K, V>> from(Config config, String cacheName) {
     try {
       requireNonNull(cacheName);
-      return (!RESERVED_NAMES.contains(cacheName) && config.hasPath(cachePath(cacheName)))
+      return isDefined(config, cacheName)
           ? Optional.of(new Configurator<K, V>(config, cacheName).configure())
           : Optional.empty();
     } catch (ConfigException e) {
@@ -176,6 +176,11 @@ public final class TypesafeConfigurator {
   /** Returns the strategy for loading the configuration. */
   public static ConfigSource configSource() {
     return requireNonNull(configSource.get());
+  }
+
+  /** Returns if the name has settings for a cache, rather than a reserved section or a null. */
+  private static boolean isDefined(Config config, String cacheName) {
+    return !RESERVED_NAMES.contains(cacheName) && config.hasPath(cachePath(cacheName));
   }
 
   /** Returns the path where the cache name is an opaque identifier rather than a path segment. */

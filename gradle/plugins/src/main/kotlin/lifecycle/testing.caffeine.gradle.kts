@@ -20,6 +20,8 @@ dependencies {
 }
 
 testing.suites.withType<JvmTestSuite>().configureEach {
+  useJUnitJupiter(libs.versions.junit.jupiter)
+
   dependencies {
     implementation(platform(libs.asm.bom))
     implementation(platform(libs.slf4j.bom))
