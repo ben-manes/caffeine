@@ -27,7 +27,7 @@ import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.infra.Blackhole;
 
 /**
- * This benchmark can be run by optionally specifying the target jvm in the command.
+ * This benchmark can be run by optionally specifying the target JVM in the command.
  * <p>
  * {@snippet lang="shell" :
  * ./gradlew jmh -PincludePattern=FactoryBenchmark --rerun

@@ -206,7 +206,7 @@ final class TimerWheelFuzzer {
     return (clock >= 0) ? Math.min(MAX_SPAN, Long.MAX_VALUE - clock) : MAX_SPAN;
   }
 
-  /** Validates the doubly-linked list integrity in every bucket of the timer wheel. */
+  /** Validates the doubly linked list integrity in every bucket of the timer wheel. */
   private static void checkLinkedListIntegrity(TimerWheel<?, ?> timerWheel) {
     for (int i = 0; i < timerWheel.wheel.length; i++) {
       for (int j = 0; j < timerWheel.wheel[i].length; j++) {

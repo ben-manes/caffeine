@@ -30,7 +30,7 @@ import com.google.errorprone.annotations.Var;
 
 /**
  * A comparison of different lookup approaches for indexes for a slot in a fixed-sized shared array.
- * This approach is used for elimination (threads backoff and rendezvous) and striping (reduced
+ * This approach is used for elimination (threads back off and rendezvous) and striping (reduced
  * contention when recording an update).
  * <p>
  * The obvious approach is to store a slot in a ThreadLocal, which is a hashmap stored within a

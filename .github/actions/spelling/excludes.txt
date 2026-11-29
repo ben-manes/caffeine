@@ -80,6 +80,7 @@
 \.xz$
 \.zip$
 ^\wiki/
+^\.vale/
 ^\.claude/
 ^\.github/scripts/
 ^\.github/actions/spelling/
@@ -90,6 +91,7 @@
 ^\Q.github/workflows/semgrep.yml\E$
 ^\Q.inferconfig\E$
 ^\Q.typos.toml\E$
+^\Q.vale.ini\E$
 ^\Qgradle/config/eclipse/org.eclipse.jdt.core.prefs\E$
 ^\Qgradle/libs.versions.toml\E$
 (?:^|/)src/[^/]*[Tt]est/

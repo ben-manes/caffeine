@@ -39,7 +39,7 @@ import com.typesafe.config.ConfigFactory;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 
 /**
- * A MinSim version for W-TinyLFU.
+ * A MiniSim version for W-TinyLFU.
  * <p>
  * The algorithm is explained by the authors in
  * <a href="https://www.usenix.org/system/files/conference/atc17/atc17-waldspurger.pdf">Cache

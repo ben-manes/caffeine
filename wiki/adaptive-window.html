@@ -873,7 +873,7 @@
   count-min sketch, halved every 10·C accesses so reputations age). The filter is what
   stops scans: a once-seen key loses the popularity contest, flows through the window,
   and never touches main. The aging is what stops drift. Two details matter later: the
-  filter admits a slightly-losing candidate with small probability (jitter that breaks
+  filter admits a slightly losing candidate with small probability (jitter that breaks
   pathological deadlocks), and the sketch is an estimate by design.</p>
 <figure>
 <svg viewBox="0 0 740 142" role="img" font-family="system-ui,sans-serif" font-size="12">
@@ -2802,13 +2802,13 @@ window = max(window + step, 0.02·C)</pre>
 <h3 id="s7-1"><a class="hl" href="#s7-1">7.1 The failure the starvation guard cannot see</a></h3>
 <div class="worked"><b>Anatomy of a sighted false equilibrium.</b> Take a mostly
   frequency-friendly workload plus a reuse band that needs a ~20% window, and add a
-  thin stream of nearly-immediate re-reads: about 0.17% of requests. The trickle is
+  thin stream of nearly immediate re-reads: about 0.17% of requests. The trickle is
   served by even a floor-sized window, so the window earns
   ≈0.0017 × requests per sample, just above the starvation bar of ≈0.001 × requests.
   No starvation, no blind corner, no probe. The reuse band's entries die unseen in a
   2% window (§5.6), share-matching is satisfied, and the cache runs 9 points below
   LRU forever while every local test passes. Nothing about the shape is exotic: a
-  heartbeat, token checks, any tiny immediately-re-read fraction produces the
+  heartbeat, token checks, any tiny immediately re-read fraction produces the
   sighting stream. The same arithmetic also arises naturally at scale, because
   absolute earnings grow with C while the bar tracks the sample, so the trap family
   that probes rescue at 8k re-pins quietly at 32k and above.</div>
@@ -3016,7 +3016,7 @@ window = max(window + step, 0.02·C)</pre>
     across four independent constructions). The repair is a necessary condition
     rather than a re-pricing: the walk must match or beat its own starting sample at
     least once (inclusive and margin-free: a saturating arming sample makes a
-    strictly-greater bar unsatisfiable, which silently disabled later confirms on a
+    strictly greater bar unsatisfiable, which silently disabled later confirms on a
     cadence sentinel). Re-pricing was tried first and trades: lifting the streak's
     bar to the arming sample, or to the smoothed rate, costs 2.5pp on a noisy
     escape, because a <i>streak</i> against a noise-inflated bar is fragile while a
@@ -4452,7 +4452,7 @@ window = max(window + step, 0.02·C)</pre>
     </tr>
     <tr>
       <td>whisper</td>
-      <td>the same shape plus a ~0.2% immediately-re-read trickle (heartbeats, token
+      <td>the same shape plus a ~0.2% immediately re-read trickle (heartbeats, token
         checks) that keeps the window "sighted"</td>
       <td>F-4: no starvation is ever declared</td>
       <td>audit repairs it past LRU: 66.8 vs 64.6 on every seed (was 55.5); the

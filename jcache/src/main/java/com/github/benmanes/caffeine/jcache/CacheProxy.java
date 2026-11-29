@@ -978,7 +978,7 @@ public class CacheProxy<K, V> implements Cache<K, V> {
     var failure = new Throwable[1];
     BiFunction<K, @Nullable Expirable<V>, @Nullable Expirable<V>> remappingFunction =
         (k, expirable) -> {
-      // Publish a lazily-expired prior's expiration before the processor observes it as absent,
+      // Publish a lazily expired prior's expiration before the processor observes it as absent,
       // so listeners see a linearizable sequence and the expiration is committed exactly once
       boolean expired;
       Expirable<V> prior;

@@ -122,7 +122,7 @@ public final class DClockPolicy implements KeyOnlyPolicy {
 
   private void onInactiveHit(Node node) {
     // When a page is accessed for the second time, it is promoted to the active list, shrinking the
-    // inactive list by one slot.  This also slides all inactive pages that were faulted into the
+    // inactive list by one slot. This also slides all inactive pages that were faulted into the
     // cache more recently than the activated page towards the tail of the inactive list.
     policyStats.recordHit();
     activate(node);

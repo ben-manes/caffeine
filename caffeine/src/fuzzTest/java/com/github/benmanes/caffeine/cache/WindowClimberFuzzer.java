@@ -177,7 +177,7 @@ final class WindowClimberFuzzer {
     }
   }
 
-  /** Feeds a sample's counts, through the recording api when small enough to loop cheaply. */
+  /** Feeds a sample's counts, through the recording API when small enough to loop cheaply. */
   private static void record(WindowClimber climber,
       int hits, int windowHits, int probationHits, int misses) {
     if ((hits + misses) <= 4096) {

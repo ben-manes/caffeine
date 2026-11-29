@@ -1138,7 +1138,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     return true;
   }
 
-  /** Adapts the eviction policy to towards the optimal recency / frequency configuration. */
+  /** Adapts the eviction policy toward the optimal recency / frequency configuration. */
   @GuardedBy("evictionLock")
   @SuppressWarnings("UnnecessaryReturnStatement")
   void climb() {

@@ -559,7 +559,7 @@ final class EventDispatcherTest {
 
   @Test
   void awaitSynchronous_failure() {
-    // an exceptionally-completed future (e.g. a rejecting executor)
+    // an exceptionally completed future (e.g. a rejecting executor)
     var dispatcher = new EventDispatcher<Integer, Integer>(Runnable::run);
     var future = new CompletableFuture<@Nullable CacheEntryListenerException>();
     future.completeExceptionally(new RuntimeException());

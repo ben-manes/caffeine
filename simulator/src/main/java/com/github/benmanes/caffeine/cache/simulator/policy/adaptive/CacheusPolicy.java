@@ -38,7 +38,7 @@ import com.typesafe.config.Config;
  * paper's recommended ones: SR-LRU (a scan-resistant LRU variant) and CR-LFU (a churn-resistant LFU
  * variant where ties on frequency are broken by evicting the most-recently-used entry). The cache
  * is partitioned into a probationary list ({@code q}, the paper's SR) and a protected list
- * ({@code s}, the paper's R). Newly-inserted items enter q; they are promoted to s on a hit. Items
+ * ({@code s}, the paper's R). Newly inserted items enter q; they are promoted to s on a hit. Items
  * demoted from s when it overflows are flagged so that a subsequent hit on a demoted item shrinks
  * q's target size, and a history hit on a never-reused item grows it. Each expert maintains an
  * LRU-ordered history of evicted entries; the weight of an expert is decreased on a history hit

@@ -4093,7 +4093,7 @@ final class BoundedLocalCacheTest {
   @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL)
   void adapt_largeCache_probesOutOfStarvedFloor(BoundedLocalCache<Int, Int> cache) {
     // A floor-sized window earning ~nothing next to an earning main region is the density
-    // signal's blind corner: rather than hold a possibly-pinned position, the climber probes
+    // signal's blind corner: rather than hold a possibly pinned position, the climber probes
     // upward with the goal-driven walk.
     cache.setMaximumSize(2 * DENSITY_THRESHOLD);
     cache.frequencySketch().ensureCapacity(cache.maximum());

@@ -369,7 +369,7 @@ public final class Caffeine<K, V> {
    * performing periodic maintenance. By default, {@link ForkJoinPool#commonPool()} is used.
    * <p>
    * The primary intent of this method is to facilitate testing of caches which have been configured
-   * with {@link #removalListener} or utilize asynchronous computations. A test may instead prefer
+   * with {@link #removalListener} or use asynchronous computations. A test may instead prefer
    * to configure the cache to execute tasks directly on the same thread.
    * <p>
    * Beware that configuring a cache with an executor that discards tasks or never runs them may
@@ -622,7 +622,7 @@ public final class Caffeine<K, V> {
 
   /**
    * Specifies that each value (not key) stored in the cache should be wrapped in a
-   * {@link SoftReference} (by default, strong references are used). Softly-referenced objects will
+   * {@link SoftReference} (by default, strong references are used). Softly referenced objects will
    * be garbage-collected in a <i>globally</i> least-recently-used manner, in response to memory
    * demand.
    * <p>

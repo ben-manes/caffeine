@@ -38,7 +38,7 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 
 /**
- * The TinyLfu + Lru algorithm where arrival is given more emphasis based on success of previous
+ * The TinyLfu + LRU algorithm where arrival is given more emphasis based on success of previous
  * predictions. If a candidate is rejected multiple times within a sample period then a new arrival
  * is given a higher frequency gain. The gain is decreased on an eviction if no adjustments have
  * been made recently. This allows the policy to dynamically decide whether it should favor recency

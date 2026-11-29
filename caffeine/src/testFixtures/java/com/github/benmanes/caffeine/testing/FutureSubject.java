@@ -97,7 +97,7 @@ public final class FutureSubject extends Subject {
     check("future").that(actual.join()).isNull();
   }
 
-  /** Fails if the future is did not fail with the given join() exception. */
+  /** Fails if the future does not fail with the given join() exception. */
   @CanIgnoreReturnValue
   public ThrowableSubject failsWith(Class<? extends RuntimeException> clazz) {
     requireNonNull(actual);

@@ -44,7 +44,7 @@ final class CountMin64 {
     checkState(width > 0);
     checkState(depth > 0);
 
-    // We're using a linear hash functions of the form ((a*x+b) mod p) where a,b are chosen
+    // We're using linear hash functions of the form ((a*x+b) mod p) where a,b are chosen
     // independently for each hash function. However, we can set b = 0 as all it does is shift the
     // results without compromising their uniformity or independence with the other hashes.
     var random = new Random(seed);

@@ -37,7 +37,7 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
  * at the cost of a global lock on a miss and has the worst case time of O(2n) on eviction due to
  * queues being scanned.
  * <p>
- * This implementation is based on the pseudo code provided by the authors in their paper <a href=
+ * This implementation is based on the pseudocode provided by the authors in their paper <a href=
  * "https://www.usenix.org/legacy/publications/library/proceedings/fast04/tech/full_papers/bansal/bansal.pdf">
  * CAR: Clock with Adaptive Replacement</a> and is further described in their paper,
  * <p>

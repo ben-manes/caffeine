@@ -41,7 +41,7 @@ final class TimerWheel<K, V> implements Iterable<Node<K, V>> {
 
   /*
    * A timer wheel [1] stores timer events in buckets on a circular buffer. A bucket represents a
-   * coarse time span, e.g. one minute, and holds a doubly-linked list of events. The wheels are
+   * coarse time span, e.g. one minute, and holds a doubly linked list of events. The wheels are
    * structured in a hierarchy (seconds, minutes, hours, days) so that events scheduled in the
    * distant future are cascaded to lower buckets when the wheels rotate. This allows for events
    * to be added, removed, and expired in O(1) time, where expiration occurs for the entire bucket,
@@ -493,7 +493,7 @@ final class TimerWheel<K, V> implements Iterable<Node<K, V>> {
     }
   }
 
-  /** A sentinel for the doubly-linked list in the bucket. */
+  /** A sentinel for the doubly linked list in the bucket. */
   static final class Sentinel<K, V> extends Node<K, V> {
     Node<K, V> prev;
     Node<K, V> next;

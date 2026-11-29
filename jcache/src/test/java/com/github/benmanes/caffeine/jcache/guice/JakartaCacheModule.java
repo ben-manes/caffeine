@@ -42,7 +42,7 @@ import jakarta.inject.Singleton;
 
 /**
  * A version of {@link org.jsr107.ri.annotations.guice.module.CacheAnnotationsModule} to adapt the
- * the usages of javax.inject to their jakarta.inject counterparts.
+ * usages of javax.inject to their jakarta.inject counterparts.
  *
  * @author ben.manes@gmail.com (Ben Manes)
  */

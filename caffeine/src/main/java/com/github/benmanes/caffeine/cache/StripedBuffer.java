@@ -43,7 +43,7 @@ import com.google.errorprone.annotations.Var;
  */
 abstract class StripedBuffer<E> implements Buffer<E> {
   /*
-   * This class maintains a lazily-initialized table of atomically updated buffers. The table size
+   * This class maintains a lazily initialized table of atomically updated buffers. The table size
    * is a power of two. Indexing uses masked per-thread hash codes. Nearly all declarations in this
    * class are package-private, accessed directly by subclasses.
    *
@@ -57,7 +57,7 @@ abstract class StripedBuffer<E> implements Buffer<E> {
    * When there is no contention, all updates are made to a single buffer. Upon contention (a failed
    * CAS inserting into the buffer), the table is expanded to size 2. The table size is doubled upon
    * further contention until reaching the nearest power of two greater than or equal to the number
-   * of CPUS. Table slots remain empty (null) until they are needed.
+   * of CPUs. Table slots remain empty (null) until they are needed.
    *
    * A single spinlock ("tableBusy") is used for initializing and resizing the table, as well as
    * populating slots with new Buffers. There is no need for a blocking lock; when the lock is not
@@ -90,7 +90,7 @@ abstract class StripedBuffer<E> implements Buffer<E> {
   static final VarHandle TABLE_BUSY = fieldVarHandle(MethodHandles.lookup(),
       "tableBusy", VarHandle.class, StripedBuffer.class, int.class);
 
-  /** Number of CPUS. */
+  /** Number of CPUs. */
   static final int NCPU = Runtime.getRuntime().availableProcessors();
 
   /** The bound on the table size. */

@@ -1,0 +1,37 @@
+extends: proselint.PhrasalAdjectivesLy
+level: suggestion
+# Words ending in -ly that are not adverbs (early-return, family-ized, poly-null), and the
+# exactly-once compound
+exceptions:
+  - early
+  - exactly
+  - family
+  - poly
+tests:
+  - name: flags an adverb hyphen
+    input: A lazily-initialized cache stores values.
+    contains: Caffeine.AdverbHyphens
+  - name: accepts the corrected phrase
+    input: A lazily initialized cache stores values.
+    absent: Caffeine.AdverbHyphens
+  - name: preserves the technical prefix
+    input: JSpecify lacks poly-null support.
+    absent: Caffeine.AdverbHyphens
+  - name: preserves an adjective ending in -ly
+    input: The scan early-returns on an empty bucket.
+    absent: Caffeine.AdverbHyphens
+  - name: preserves a noun ending in -ly
+    input: The round family-ized the trap.
+    absent: Caffeine.AdverbHyphens
+  - name: preserves the exactly-once compound
+    input: Listeners see exactly-once delivery.
+    absent: Caffeine.AdverbHyphens
+  - name: flags only the adverb in a longer compound
+    input: An immediately-re-read entry stays cached.
+    contains: Caffeine.AdverbHyphens
+  - name: preserves the remaining compound
+    input: An immediately re-read entry stays cached.
+    absent: Caffeine.AdverbHyphens
+  - name: ignores code
+    input: Use `lazily-initialized` in this example.
+    absent: Caffeine.AdverbHyphens

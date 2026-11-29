@@ -49,6 +49,25 @@ The same voice applies to `.claude/` prose and `wiki/adaptive-window.html`. Matc
 document's voice. State what the mechanism does; avoid personification, aphorisms, and extended
 metaphors.
 
+## Prose linting
+
+[Vale](https://vale.sh/) 3.29.0 or later checks Markdown, HTML, and the comments in Java and Kotlin
+for repetition, adverb hyphenation, and a few [proselint](https://github.com/vale-cli/proselint)
+wording rules.
+Spelling is left to the check-spelling and typos jobs, and `.vale.ini` excludes imported test
+suites, generated output, and agent guidance such as `.claude/`.
+
+```sh
+vale --no-global sync                                   # once, and after changing Packages
+vale --no-global --output=line <paths>                  # or `.` for the full scope
+vale --no-global test --coverage .vale/styles/Caffeine  # after editing a project rule
+```
+
+Every rule is a warning or suggestion, so the local run exits 0 whatever it reports. The Vale
+job in the spelling workflow uses `fail_level: any`, which fails on any finding on a line the pull
+request adds. Answer a false positive in the configuration, as `Caffeine.AdverbHyphens` does with
+its `poly` exception, rather than by rewording correct prose.
+
 ## Maintaining agent guidance
 
 Read the affected section before and after editing. State the current rule, scope, and rationale;

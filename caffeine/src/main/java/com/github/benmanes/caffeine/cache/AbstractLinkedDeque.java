@@ -35,9 +35,9 @@ import com.google.errorprone.annotations.Var;
  */
 abstract class AbstractLinkedDeque<E> extends AbstractCollection<E> implements LinkedDeque<E> {
 
-  // This class provides a doubly-linked list that is optimized for the virtual machine. The first
+  // This class provides a doubly linked list that is optimized for the virtual machine. The first
   // and last elements are manipulated instead of a slightly more convenient sentinel element to
-  // avoid the insertion of null checks with NullPointerException throws in the byte code. The links
+  // avoid the insertion of null checks with NullPointerException throws in the bytecode. The links
   // to a removed element are cleared to help a generational garbage collector if the discarded
   // elements inhabit more than one generation.
 

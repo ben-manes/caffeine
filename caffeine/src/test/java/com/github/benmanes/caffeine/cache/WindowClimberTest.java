@@ -1064,7 +1064,7 @@ final class WindowClimberTest {
   @Test
   void audit_walkThatMatchesASaturatedStart_stillConfirms() {
     // the gate is inclusive and takes no margin: an arming sample that saturated makes any
-    // strictly-greater bar unsatisfiable, which would silently disable every later confirm
+    // strictly greater bar unsatisfiable, which would silently disable every later confirm
     var climber = makeClimber();
     var density = (DensityClimber) climber.tier;
     for (int i = 0; i < AUDIT_WAIT_INITIAL + 2; i++) {
@@ -1434,7 +1434,7 @@ final class WindowClimberTest {
   void auditClock_periodicSuperBandMotion_decaysInsteadOfResetting() {
     // the position jam: a workload that moves the window past the band once per wait held a
     // hard-reset clock at zero forever, so the equilibrium was never re-tested. A moving
-    // sample must decay the run instead, letting mostly-still stretches accumulate while the
+    // sample must decay the run instead, letting mostly still stretches accumulate while the
     // every-sample wander above still starves the clock
     var climber = makeClimber();
     var density = (DensityClimber) climber.tier;
@@ -2389,7 +2389,7 @@ final class WindowClimberTest {
   @Test
   void guardRail_blindCorner_outranksTheVeto() {
     // a starved sample cannot honestly adjudicate a shortfall: blindness routes to the probe
-    // machinery before the veto may fire, while an identically-placed sighted sample vetoes
+    // machinery before the veto may fire, while an identically placed sighted sample vetoes
     // (and, with the anchor one stride away, completes its return and parks within the call)
     var vetoed = seededShortfall();
     var vetoedDensity = (DensityClimber) vetoed.tier;

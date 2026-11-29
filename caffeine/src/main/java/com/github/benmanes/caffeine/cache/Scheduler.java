@@ -71,7 +71,7 @@ public interface Scheduler {
   /**
    * Returns a scheduler that delegates to a {@link ScheduledExecutorService}.
    * <p>
-   * Note that this implementation will ignore scheduling the task if the executor was shutdown or
+   * Note that this implementation will ignore scheduling the task if the executor was shut down or
    * the submission was rejected. Consider implementing your own adapter if different behavior is
    * required.
    *

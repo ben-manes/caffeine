@@ -125,7 +125,7 @@ final class WindowClimberGateTest {
   }
 
   /**
-   * A seeded stream mixing a uniformly-hot core, a reuse band whose pairs re-arrive at a fixed
+   * A seeded stream mixing a uniformly hot core, a reuse band whose pairs re-arrive at a fixed
    * distance, an optional whisper of short-distance pairs, and one-shot noise; scheduled
    * re-touches take priority at their position, colliding entries probing forward.
    */

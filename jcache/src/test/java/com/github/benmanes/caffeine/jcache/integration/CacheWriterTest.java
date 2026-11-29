@@ -270,7 +270,7 @@ final class CacheWriterTest {
           config.setExpiryPolicyFactory(
               CreatedExpiryPolicy.factoryOf(new Duration(TimeUnit.MINUTES, 1)));
           // a long native expiry keeps the jcache-expired entry physically present, so putIfAbsent
-          // exercises its own lazy-expiry path rather than seeing a natively-reaped absent entry
+          // exercises its own lazy-expiry path rather than seeing a natively reaped absent entry
           config.setExpireAfterWrite(OptionalLong.of(TimeUnit.HOURS.toNanos(1)));
           config.setExecutorFactory(MoreExecutors::directExecutor);
           config.addCacheEntryListenerConfiguration(new MutableCacheEntryListenerConfiguration<>(
@@ -326,7 +326,7 @@ final class CacheWriterTest {
           config.setExpiryPolicyFactory(
               CreatedExpiryPolicy.factoryOf(new Duration(TimeUnit.MINUTES, 1)));
           // a long native expiry keeps the jcache-expired entry physically present, so invoke
-          // exercises its lazy expired-prior path rather than seeing a natively-reaped absent entry
+          // exercises its lazy expired-prior path rather than seeing a natively reaped absent entry
           config.setExpireAfterWrite(OptionalLong.of(TimeUnit.HOURS.toNanos(1)));
           config.setExecutorFactory(MoreExecutors::directExecutor);
           config.addCacheEntryListenerConfiguration(new MutableCacheEntryListenerConfiguration<>(
