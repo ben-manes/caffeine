@@ -20,6 +20,7 @@ import static java.util.Objects.requireNonNull;
 import java.lang.System.Logger;
 import java.lang.System.Logger.Level;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
@@ -304,13 +305,18 @@ public final class EventDispatcher<K, V> {
   @SuppressWarnings("UnnamedVariable")
   public CompletableFuture<@Nullable CacheEntryListenerException> chainSynchronous() {
     var synchronous = pending.get();
-    var futures = List.copyOf(synchronous);
+    if (synchronous.isEmpty()) {
+      return CompletableFuture.completedFuture(null);
+    }
+    @SuppressWarnings("unchecked")
+    CompletableFuture<@Nullable CacheEntryListenerException>[] futures =
+        synchronous.toArray(CompletableFuture[]::new);
     CompletableFuture<@Nullable CacheEntryListenerException> future =
-        CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new))
+        CompletableFuture.allOf(futures)
             .thenApply(new Function<@Nullable Void, @Nullable CacheEntryListenerException>() {
               @Override @SuppressWarnings("UnnamedVariable")
               public @Nullable CacheEntryListenerException apply(@Nullable Void unused) {
-                return futures.stream()
+                return Arrays.stream(futures)
                     .map(CompletableFuture::join)
                     .filter(Objects::nonNull)
                     .reduce((e1, e2) -> {

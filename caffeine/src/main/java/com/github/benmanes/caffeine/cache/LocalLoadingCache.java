@@ -109,8 +109,9 @@ interface LocalLoadingCache<K, V> extends LocalManualCache<K, V>, LoadingCache<K
   default CompletableFuture<Map<K, V>> refreshAll(Iterable<? extends K> keys) {
     var result = new LinkedHashMap<K, CompletableFuture<V>>(
         calculateHashMapCapacity(keys));
+    Function<K, CompletableFuture<V>> refreshFunction = this::refresh;
     for (K key : keys) {
-      result.computeIfAbsent(key, this::refresh);
+      result.computeIfAbsent(key, refreshFunction);
     }
     @SuppressWarnings("NullAway")
     Map<K, CompletableFuture<@Nullable V>> futures = result;

@@ -66,8 +66,11 @@ public final class BailianTraceReader extends TextTraceReader implements KeyOnly
           parser.nextToken();
           @Var long key = 0;
           var keys = new LongArrayList();
+          var pair = new long[2];
           while (parser.nextToken() != JsonToken.END_ARRAY) {
-            key = HASH.hashLongs(new long[] {key, parser.getLongValue()});
+            pair[0] = key;
+            pair[1] = parser.getLongValue();
+            key = HASH.hashLongs(pair);
             keys.add(key);
           }
           return keys.longStream();

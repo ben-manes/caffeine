@@ -226,26 +226,27 @@ public class CacheProxy<K, V> implements Cache<K, V> {
    * time.
    */
   protected Map<K, Expirable<V>> getAndFilterExpiredEntries(Set<? extends K> keys) {
-    long[] millis = { 0L };
+    @Var long millis = 0L;
     int requested = keys.size();
     var result = new HashMap<K, @NonNull Expirable<V>>(cache.getAllPresent(keys));
-    result.entrySet().removeIf(entry -> {
-      if (!entry.getValue().isEternal() && (millis[0] == 0L)) {
-        millis[0] = currentTimeMillis();
+    for (var iterator = result.entrySet().iterator(); iterator.hasNext();) {
+      var entry = iterator.next();
+      if (!entry.getValue().isEternal() && (millis == 0L)) {
+        millis = currentTimeMillis();
       }
-      if (!entry.getValue().isEternal() && entry.getValue().hasExpired(millis[0])) {
-        var current = removeExpired(entry.getKey(), entry.getValue(), millis[0]);
-        if ((current == null) || current.hasExpired(millis[0])) {
-          return true;
+      if (!entry.getValue().isEternal() && entry.getValue().hasExpired(millis)) {
+        var current = removeExpired(entry.getKey(), entry.getValue(), millis);
+        if ((current == null) || current.hasExpired(millis)) {
+          iterator.remove();
+          continue;
         }
         entry.setValue(current);
       }
       var duration = getAccessExpireTime();
-      if (adjustAccessExpireTime(entry.getValue(), duration, millis[0])) {
+      if (adjustAccessExpireTime(entry.getValue(), duration, millis)) {
         setVariableExpiration(entry.getKey(), requireNonNull(duration));
       }
-      return false;
-    });
+    }
 
     statistics.recordHits(result.size());
     statistics.recordMisses(requested - result.size());

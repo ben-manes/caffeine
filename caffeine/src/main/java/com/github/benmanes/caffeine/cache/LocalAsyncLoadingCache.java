@@ -31,6 +31,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 
 import org.jspecify.annotations.Nullable;
 
@@ -190,8 +191,9 @@ abstract class LocalAsyncLoadingCache<K, V>
     public CompletableFuture<Map<K, V>> refreshAll(Iterable<? extends K> keys) {
       var result = new LinkedHashMap<K, CompletableFuture<V>>(
           calculateHashMapCapacity(keys));
+      Function<K, CompletableFuture<V>> refreshFunction = this::refresh;
       for (K key : keys) {
-        result.computeIfAbsent(key, this::refresh);
+        result.computeIfAbsent(key, refreshFunction);
       }
       @SuppressWarnings("NullAway")
       Map<K, CompletableFuture<@Nullable V>> futures = result;

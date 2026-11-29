@@ -71,6 +71,7 @@ jobs:
         uses: $/.github/actions/run-gradle
         with:
           lint: 'true'
+          local-cache-read-only: false
           java: ${{ env.JAVA_VERSION }}
           cache-encryption-key: ${{ secrets.GRADLE_ENCRYPTION_KEY }}
           arguments: resolveExternalDependencies assemble -x javadoc -x javadocJar

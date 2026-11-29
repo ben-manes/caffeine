@@ -535,8 +535,10 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
     @Override public void replaceAll(BiFunction<? super K, ? super CompletableFuture<V>,
         ? extends CompletableFuture<V>> function) {
       requireNonNull(function);
+      BiFunction<K, CompletableFuture<V>, CompletableFuture<V>> remappingFunction =
+          (key, oldValue) -> requireNonNull(function.apply(key, oldValue));
       for (K key : keySet()) {
-        computeIfPresent(key, (k, oldValue) -> requireNonNull(function.apply(k, oldValue)));
+        computeIfPresent(key, remappingFunction);
       }
     }
     @Override public @Nullable CompletableFuture<V> remove(@Nullable Object key) {
@@ -925,7 +927,8 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
       requireNonNull(value);
 
       // Keep in sync with BoundedVarExpiration.putIfAbsentAsync(key, value, duration, unit)
-      var probe = delegate.putIfAbsent(key, CompletableFuture.completedFuture(value));
+      var asyncValue = CompletableFuture.completedFuture(value);
+      var probe = delegate.putIfAbsent(key, asyncValue);
       V present = Async.getIfReady(probe);
       if ((probe == null) || (present != null)) {
         return present;
@@ -952,7 +955,7 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
               added[0] = (valueFuture == null)
                   || (valueFuture.isDone() && (Async.getIfReady(valueFuture) == null));
               if (added[0]) {
-                return CompletableFuture.completedFuture(value);
+                return asyncValue;
               }
               hints.preserveEntry();
               return valueFuture;
@@ -1036,9 +1039,10 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
     @SuppressWarnings("ResultOfMethodCallIgnored")
     public void replaceAll(BiFunction<? super K, ? super V, ? extends V> function) {
       requireNonNull(function);
+      BiFunction<K, V, V> remappingFunction = (key, oldValue) ->
+          requireNonNull(function.apply(key, oldValue));
       for (K key : keySet()) {
-        computeIfPresent(key, (k, oldValue) ->
-            requireNonNull(function.apply(k, oldValue)), /* recordLoad= */ false);
+        computeIfPresent(key, remappingFunction, /* recordLoad= */ false);
       }
     }
 
@@ -1433,6 +1437,12 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
       }
 
       @Override
+      public void forEachRemaining(Consumer<? super K> action) {
+        requireNonNull(action);
+        spliterator.forEachRemaining(entry -> action.accept(entry.getKey()));
+      }
+
+      @Override
       public boolean tryAdvance(Consumer<? super K> action) {
         requireNonNull(action);
         return spliterator.tryAdvance(entry -> {
@@ -1593,6 +1603,12 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
 
       ValueSpliterator(Spliterator<Entry<K, V>> iterator) {
         this.spliterator = requireNonNull(iterator);
+      }
+
+      @Override
+      public void forEachRemaining(Consumer<? super V> action) {
+        requireNonNull(action);
+        spliterator.forEachRemaining(entry -> action.accept(entry.getValue()));
       }
 
       @Override

@@ -19,7 +19,6 @@ import static com.google.common.base.Preconditions.checkArgument;
 import static java.util.Locale.US;
 import static org.apache.commons.lang3.StringUtils.substringBefore;
 
-import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -72,7 +71,7 @@ public final class Rewriter implements Runnable {
   public void run() {
     checkOutputIsNotAnInput();
     var stopwatch = Stopwatch.createStarted();
-    try (var output = new BufferedOutputStream(Files.newOutputStream(outputFile));
+    try (var output = Files.newOutputStream(outputFile);
          var reader = inputFormat.readFiles(inputFiles);
          var writer = outputFormat.writer(output);
          var events = reader.events()) {

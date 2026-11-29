@@ -24,7 +24,6 @@ import com.typesafe.config.Config;
 
 import it.unimi.dsi.fastutil.longs.Long2IntMap;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
-import it.unimi.dsi.fastutil.longs.LongArrayList;
 
 /**
  * A probabilistic multiset for estimating the popularity of an element within a time window. The
@@ -83,8 +82,9 @@ public final class RandomRemovalFrequencyTable implements Frequency {
     // converge to their true frequency, but I do not think it is worth fixing right now as this is
     // just a model).
     if (currSum == maxSum) {
-      var array = new LongArrayList(table.keySet());
-      long itemToRemove = array.getLong(random.nextInt(array.size()));
+      var keys = table.keySet().iterator();
+      keys.skip(random.nextInt(table.size()));
+      long itemToRemove = keys.nextLong();
       value = table.remove(itemToRemove);
 
       if (value > 1) {

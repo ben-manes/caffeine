@@ -25,7 +25,8 @@ import java.util.SequencedMap;
 import java.util.TreeSet;
 
 import com.github.benmanes.caffeine.cache.simulator.BasicSettings;
-import com.github.benmanes.caffeine.cache.simulator.policy.Policy.KeyOnlyPolicy;
+import com.github.benmanes.caffeine.cache.simulator.policy.AccessEvent;
+import com.github.benmanes.caffeine.cache.simulator.policy.Policy;
 import com.github.benmanes.caffeine.cache.simulator.policy.Policy.PolicySpec;
 import com.github.benmanes.caffeine.cache.simulator.policy.PolicyStats;
 import com.google.common.base.MoreObjects;
@@ -57,7 +58,7 @@ import com.typesafe.config.Config;
  * @author ben.manes@gmail.com (Ben Manes)
  */
 @PolicySpec(name = "adaptive.Cacheus")
-public final class CacheusPolicy implements KeyOnlyPolicy {
+public final class CacheusPolicy implements Policy {
   private static final double W_CLAMP_HIGH = 0.99;
   private static final double W_CLAMP_LOW = 0.01;
   private static final double HIRS_RATIO = 0.01;
@@ -142,28 +143,28 @@ public final class CacheusPolicy implements KeyOnlyPolicy {
   }
 
   @Override
-  public void record(long key) {
-    policyStats.recordOperation();
+  public void record(AccessEvent event) {
     time++;
     updateLearningRate();
+    policyStats.recordOperation();
 
     @Var Node node;
-    if ((node = s.get(key)) != null) {
+    if ((node = s.get(event.longKey())) != null) {
       hitInS(node);
       policyStats.recordHit();
       windowHits++;
-    } else if ((node = q.get(key)) != null) {
+    } else if ((node = q.get(event.longKey())) != null) {
       hitInQ(node);
       policyStats.recordHit();
       windowHits++;
-    } else if ((node = lruHist.get(key)) != null) {
+    } else if ((node = lruHist.get(event.longKey())) != null) {
       hitInLruHist(node);
       policyStats.recordMiss();
-    } else if ((node = lfuHist.get(key)) != null) {
+    } else if ((node = lfuHist.get(event.longKey())) != null) {
       hitInLfuHist(node);
       policyStats.recordMiss();
     } else {
-      miss(key);
+      miss(event.key());
       policyStats.recordMiss();
     }
   }
@@ -192,7 +193,8 @@ public final class CacheusPolicy implements KeyOnlyPolicy {
       node.isDemoted = false;
       demCount--;
     }
-    q.remove(node.key);
+    Long key = node.key;
+    q.remove(key);
 
     // Promote q hit to s, demoting s's LRU if s is at its target.
     if (s.size() >= sLimit) {
@@ -201,7 +203,7 @@ public final class CacheusPolicy implements KeyOnlyPolicy {
       demCount++;
       q.put(demoted.key, demoted);
     }
-    s.put(node.key, node);
+    s.put(key, node);
   }
 
   private void hitInLruHist(Node entry) {
@@ -435,7 +437,6 @@ public final class CacheusPolicy implements KeyOnlyPolicy {
   }
 
   private static void moveToMru(SequencedMap<Long, Node> deque, Node node) {
-    deque.remove(node.key);
     deque.putLast(node.key, node);
   }
 

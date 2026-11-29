@@ -112,16 +112,17 @@ public final class MiniSimClimber implements HillClimber {
       return Adaptation.hold();
     }
 
-    long[] periodMisses = new long[minis.length];
-    for (int i = 0; i < minis.length; i++) {
-      periodMisses[i] = minis[i].stats().missCount() - prevMisses[i];
-      prevMisses[i] = minis[i].stats().missCount();
-    }
-    @Var int minIndex = 0;
+    long firstMisses = minis[0].stats().missCount() - prevMisses[0];
+    @Var long minMisses = firstMisses;
     @Var boolean uniform = true;
-    for (int i = 1; i < periodMisses.length; i++) {
-      uniform &= (periodMisses[i] == periodMisses[0]);
-      if (periodMisses[i] < periodMisses[minIndex]) {
+    @Var int minIndex = 0;
+    for (int i = 0; i < minis.length; i++) {
+      long misses = minis[i].stats().missCount();
+      long periodMisses = misses - prevMisses[i];
+      prevMisses[i] = misses;
+      uniform &= (periodMisses == firstMisses);
+      if (periodMisses < minMisses) {
+        minMisses = periodMisses;
         minIndex = i;
       }
     }

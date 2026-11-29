@@ -19,7 +19,7 @@ inputs:
     required: false
     description: A Gradle cache encryption key
   local-cache-read-only:
-    default: 'false'
+    default: 'true'
     required: false
     description: Existing entries will be read from the local cache but none will be written
   attempt-limit:

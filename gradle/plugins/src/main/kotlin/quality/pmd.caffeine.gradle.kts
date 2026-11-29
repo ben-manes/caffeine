@@ -1,10 +1,13 @@
 @file:Suppress("PackageDirectoryMismatch")
 plugins {
+  `java-library`
   pmd
 }
 
 dependencies {
   pmd(libs.bundles.pmd)
+  pmdAux(javaToolchains.launcherFor(java.toolchain)
+    .map { it.metadata.installationPath.files("lib/jrt-fs.jar") })
 }
 
 pmd {

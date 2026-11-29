@@ -23,7 +23,6 @@ import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
 import org.jspecify.annotations.Nullable;
@@ -35,10 +34,7 @@ import com.github.benmanes.caffeine.cache.CacheSpec.Expire;
 import com.github.benmanes.caffeine.cache.CacheSpec.Maximum;
 import com.github.benmanes.caffeine.cache.CacheSpec.Population;
 import com.github.benmanes.caffeine.cache.CacheSpec.ReferenceType;
-import com.github.benmanes.caffeine.testing.ConcurrentTestHarness;
 import com.google.common.testing.GcFinalization;
-
-import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 
 /**
  * The test cases for the implementation details of {@link UnboundedLocalCache}.
@@ -58,33 +54,6 @@ final class UnboundedLocalCacheTest {
     assertThat(cache.policy().expireAfterWrite()).isEmpty();
     assertThat(cache.policy().expireAfterAccess()).isEmpty();
     assertThat(cache.policy().refreshAfterWrite()).isEmpty();
-  }
-
-  @Test
-  void refreshes_memoize() {
-    // The refresh map is never unset once initialized and a CAS race can cause a thread's attempt
-    // at initialization to fail so it re-reads for the current value. This asserts a non-null value
-    // for NullAway's static analysis. We can test the failed CAS scenario by resetting the field
-    // and catching the NullPointerException, thereby proving that the failed initialization falls
-    // back to a re-read. This error will not happen in practice since the field is not modified
-    // again.
-    var signal = new CompletableFuture<@Nullable Void>().orTimeout(10, TimeUnit.SECONDS);
-    var cache = new UnboundedLocalCache<>(Caffeine.newBuilder(), /* isAsync= */ false);
-    ConcurrentTestHarness.timeTasks(10, new Runnable() {
-      @SuppressFBWarnings("DCN_NULLPOINTER_EXCEPTION")
-      @Override public void run() {
-        while (!signal.isDone()) {
-          try {
-            cache.refreshes = null;
-            assertThat(cache.refreshes()).isNotNull();
-          } catch (NullPointerException e) {
-            signal.complete(null);
-            return;
-          }
-        }
-      }
-    });
-    assertThat(signal.join()).isNull();
   }
 
   @Test

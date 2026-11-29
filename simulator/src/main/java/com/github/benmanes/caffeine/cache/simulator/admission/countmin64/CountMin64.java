@@ -31,6 +31,7 @@ final class CountMin64 {
 
   final long[][] table;
   final long[] hashA;
+  final int[] buckets;
   final int depth;
   final int width;
 
@@ -40,6 +41,7 @@ final class CountMin64 {
     this.width = (int) Math.ceil(2 / eps);
     this.depth = (int) Math.ceil(-Math.log(1 - confidence) / Math.log(2));
     this.table = new long[depth][width];
+    this.buckets = new int[depth];
     this.hashA = new long[depth];
     checkState(width > 0);
     checkState(depth > 0);
@@ -82,7 +84,6 @@ final class CountMin64 {
   }
 
   private void conservativeAdd(long item, long count) {
-    int[] buckets = new int[depth];
     for (int i = 0; i < depth; ++i) {
       buckets[i] = hash(item, i);
     }

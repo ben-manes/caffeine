@@ -359,10 +359,8 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
   public ConcurrentMap<Object, CompletableFuture<?>> refreshes() {
     @Var var pending = refreshes;
     if (pending == null) {
-      pending = new ConcurrentHashMap<>();
-      if (!REFRESHES.compareAndSet(this, null, pending)) {
-        pending = requireNonNull(refreshes);
-      }
+      REFRESHES.compareAndSet(this, null, new ConcurrentHashMap<>());
+      pending = requireNonNull(refreshes);
     }
     return pending;
   }
@@ -4825,6 +4823,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
         // Keep in sync with LocalAsyncCache.AsMapView#compute(key, remappingFunction)
         @SuppressWarnings("unchecked")
         var delegate = (LocalCache<K, CompletableFuture<V>>) cache;
+        var asyncExpiry = new AsyncExpiry<K, V>(expiry);
 
         @SuppressWarnings({"unchecked", "Varifier"})
         @Nullable V[] newValue = (@Nullable V[]) new Object[1];
@@ -4845,7 +4844,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
                 newValue[0] = function.apply(key, oldValue);
                 return (newValue[0] == null) ? null
                     : CompletableFuture.completedFuture(newValue[0]);
-              }, new AsyncExpiry<>(expiry), /* recordLoad= */ false, hints);
+              }, asyncExpiry, /* recordLoad= */ false, hints);
 
           if (newValue[0] != null) {
             return newValue[0];

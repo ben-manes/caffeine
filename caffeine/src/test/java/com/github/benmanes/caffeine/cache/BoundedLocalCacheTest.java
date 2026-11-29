@@ -7427,35 +7427,6 @@ final class BoundedLocalCacheTest {
   /* --------------- Refresh --------------- */
 
   @Test
-  @SuppressWarnings({"CheckReturnValue", "ResultOfMethodCallIgnored"})
-  void refreshes_memoize() {
-    // The refresh map is never unset once initialized and a CAS race can cause a thread's attempt
-    // at initialization to fail so it re-reads for the current value. This asserts a non-null value
-    // for NullAway's static analysis. We can test the failed CAS scenario by resetting the field
-    // and catching the NullPointerException, thereby proving that the failed initialization falls
-    // back to a re-read. This error will not happen in practice since the field is not modified
-    // again.
-    var signal = new CompletableFuture<@Nullable Void>().orTimeout(10, TimeUnit.SECONDS);
-    var cache = new BoundedLocalCache<>(
-        Caffeine.newBuilder(), /* cacheLoader= */ null, /* isAsync= */ false) {};
-    ConcurrentTestHarness.timeTasks(10, new Runnable() {
-      @SuppressFBWarnings("DCN_NULLPOINTER_EXCEPTION")
-      @Override public void run() {
-        while (!signal.isDone()) {
-          try {
-            cache.refreshes = null;
-            cache.refreshes();
-          } catch (NullPointerException e) {
-            signal.complete(null);
-            return;
-          }
-        }
-      }
-    });
-    assertThat(signal.join()).isNull();
-  }
-
-  @Test
   @SuppressFBWarnings("SIC_INNER_SHOULD_BE_STATIC_ANON")
   void refreshIfNeeded_straggler_abortsWithoutReload() {
     var ticker = new FakeTicker();

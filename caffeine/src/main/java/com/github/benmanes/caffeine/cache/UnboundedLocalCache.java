@@ -215,10 +215,8 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
   public ConcurrentMap<Object, CompletableFuture<?>> refreshes() {
     @Var var pending = refreshes;
     if (pending == null) {
-      pending = new ConcurrentHashMap<>();
-      if (!REFRESHES.compareAndSet(this, null, pending)) {
-        pending = requireNonNull(refreshes);
-      }
+      REFRESHES.compareAndSet(this, null, new ConcurrentHashMap<>());
+      pending = requireNonNull(refreshes);
     }
     return pending;
   }

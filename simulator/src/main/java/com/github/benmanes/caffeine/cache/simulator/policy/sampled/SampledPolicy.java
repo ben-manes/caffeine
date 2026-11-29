@@ -118,11 +118,14 @@ public final class SampledPolicy implements KeyOnlyPolicy {
   /** Evicts if the map exceeds the maximum capacity. */
   private void evict(Node candidate) {
     if (data.size() > maximumSize) {
-      @SuppressWarnings({"NullableProblems", "NullAway"})
-      List<Node> sample = (policy == EvictionPolicy.RANDOM)
-          ? Arrays.asList(table).subList(0, maximumSize) // all but the candidate in the last slot
-          : sampleStrategy.sample(table, candidate, sampleSize, random, policyStats);
-      Node victim = policy.select(sample, random, tick);
+      Node victim;
+      if (policy == EvictionPolicy.RANDOM) {
+        // Exclude the candidate in the last slot
+        victim = requireNonNull(table[random.nextInt(maximumSize)]);
+      } else {
+        var sample = sampleStrategy.sample(table, candidate, sampleSize, random, policyStats);
+        victim = policy.select(sample, random, tick);
+      }
       policyStats.recordEviction();
 
       if (admitter.admit(candidate.key, victim.key)) {
@@ -206,21 +209,21 @@ public final class SampledPolicy implements KeyOnlyPolicy {
     /** Evicts entries based on insertion order. */
     FIFO {
       @Override Node select(List<Node> sample, Random random, long tick) {
-        return Collections.min(sample, Comparator.comparingLong(node -> node.insertionTime));
+        return Collections.min(sample, BY_INSERTION_TIME);
       }
     },
 
     /** Evicts entries based on how recently they are used, with the least recent evicted first. */
     LRU {
       @Override Node select(List<Node> sample, Random random, long tick) {
-        return Collections.min(sample, Comparator.comparingLong(node -> node.accessTime));
+        return Collections.min(sample, BY_ACCESS_TIME);
       }
     },
 
     /** Evicts entries based on how recently they are used, with the least recent evicted first. */
     MRU {
       @Override Node select(List<Node> sample, Random random, long tick) {
-        return Collections.max(sample, Comparator.comparingLong(node -> node.accessTime));
+        return Collections.max(sample, BY_ACCESS_TIME);
       }
     },
 
@@ -229,7 +232,7 @@ public final class SampledPolicy implements KeyOnlyPolicy {
      */
     LFU {
       @Override Node select(List<Node> sample, Random random, long tick) {
-        return Collections.min(sample, Comparator.comparingLong(node -> node.frequency));
+        return Collections.min(sample, BY_FREQUENCY);
       }
     },
 
@@ -238,7 +241,7 @@ public final class SampledPolicy implements KeyOnlyPolicy {
      */
     MFU {
       @Override Node select(List<Node> sample, Random random, long tick) {
-        return Collections.max(sample, Comparator.comparingLong(node -> node.frequency));
+        return Collections.max(sample, BY_FREQUENCY);
       }
     },
 
@@ -259,6 +262,13 @@ public final class SampledPolicy implements KeyOnlyPolicy {
         return node.frequency / (double) (tick - node.insertionTime);
       }
     };
+
+    private static final Comparator<Node> BY_INSERTION_TIME =
+        Comparator.comparingLong(node -> node.insertionTime);
+    private static final Comparator<Node> BY_ACCESS_TIME =
+        Comparator.comparingLong(node -> node.accessTime);
+    private static final Comparator<Node> BY_FREQUENCY =
+        Comparator.comparingLong(node -> node.frequency);
 
     public String label() {
       return "sampled." + StringUtils.capitalize(name().toLowerCase(US));
