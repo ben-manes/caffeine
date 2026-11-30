@@ -498,7 +498,7 @@ abstract class BaseMpscLinkedArrayQueue<E> extends BaseMpscLinkedArrayQueueColdP
     return (E) e;
   }
 
-  @SuppressWarnings("unchecked")
+  @SuppressWarnings({"CastCanBeRemovedNarrowingVariableType", "unchecked"})
   public @Nullable E relaxedPeek() {
     @Nullable E[] buffer = consumerBuffer;
     long index = consumerIndex;

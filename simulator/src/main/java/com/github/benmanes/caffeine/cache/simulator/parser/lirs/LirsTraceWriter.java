@@ -38,6 +38,7 @@ public final class LirsTraceWriter implements TraceWriter {
   }
 
   @Override
+  @SuppressWarnings({"StringIsNotEmptyPredicate", "UnnecessaryCallToStringValueOf"})
   public void writeEvent(AccessEvent event) throws IOException {
     writer.write(Long.toString(event.key()));
     writer.newLine();

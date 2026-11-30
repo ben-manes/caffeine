@@ -922,7 +922,7 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
     }
 
     @Override
-    @SuppressWarnings("ResultOfMethodCallIgnored")
+    @SuppressWarnings({"ConditionCoveredByFurtherCondition", "ResultOfMethodCallIgnored"})
     public @Nullable V putIfAbsent(K key, V value) {
       requireNonNull(value);
 

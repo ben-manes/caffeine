@@ -28,7 +28,7 @@ tasks.register<Roseau>("roseau") {
 }
 
 @CacheableTask
-abstract class Roseau @Inject constructor(@Internal val projectLayout: ProjectLayout) : JavaExec() {
+abstract class Roseau @Inject constructor(projectLayout: ProjectLayout) : JavaExec() {
   @get:Input
   abstract val previous: Property<String>
   @get:InputFile @get:PathSensitive(RELATIVE)

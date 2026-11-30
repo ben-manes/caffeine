@@ -58,9 +58,9 @@ Spelling is left to the check-spelling and typos jobs, and `.vale.ini` excludes 
 suites, generated output, and agent guidance such as `.claude/`.
 
 ```sh
-vale --no-global sync                                   # once, and after changing Packages
-vale --no-global --output=line <paths>                  # or `.` for the full scope
-vale --no-global test --coverage .vale/styles/Caffeine  # after editing a project rule
+vale --no-global sync                                     # once, and after changing Packages
+vale --no-global --output=line <paths>                    # or `.` for the full scope
+vale --no-global test --coverage .github/styles/Caffeine  # after editing a project rule
 ```
 
 Every rule is a warning or suggestion, so the local run exits 0 whatever it reports. The Vale

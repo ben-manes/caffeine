@@ -261,7 +261,8 @@ final class References {
     private static final VarHandle KEY_REFERENCE = fieldVarHandle(MethodHandles.lookup(),
         "keyReference", VarHandle.class, WeakValueReference.class, Object.class);
 
-    @SuppressWarnings({"FieldCanBeFinal", "PMD.ImmutableField", "unused", "UnusedVariable"})
+    @SuppressWarnings({"FieldCanBeFinal", "FieldCanBeLocal", "FieldMayBeFinal",
+        "PMD.ImmutableField", "unused", "UnusedVariable"})
     private Object keyReference;
 
     public WeakValueReference(Object keyReference,
@@ -306,7 +307,8 @@ final class References {
     private static final VarHandle KEY_REFERENCE = fieldVarHandle(MethodHandles.lookup(),
         "keyReference", VarHandle.class, SoftValueReference.class, Object.class);
 
-    @SuppressWarnings({"FieldCanBeFinal", "PMD.ImmutableField", "unused", "UnusedVariable"})
+    @SuppressWarnings({"FieldCanBeFinal", "FieldCanBeLocal", "FieldMayBeFinal",
+        "PMD.ImmutableField", "unused", "UnusedVariable"})
     private Object keyReference;
 
     public SoftValueReference(Object keyReference,

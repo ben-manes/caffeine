@@ -80,8 +80,8 @@
 \.xz$
 \.zip$
 ^\wiki/
-^\.vale/
 ^\.claude/
+^\.github/styles
 ^\.github/scripts/
 ^\.github/actions/spelling/
 ^\Q.github/CODEOWNERS\E$

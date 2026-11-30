@@ -31,8 +31,7 @@ tasks.register("ecj") {
 }
 
 @CacheableTask
-abstract class EclipseJavaCompile @Inject constructor(
-                                  @Internal val projectLayout: ProjectLayout) : JavaExec() {
+abstract class EclipseJavaCompile @Inject constructor(projectLayout: ProjectLayout) : JavaExec() {
   @get:InputFiles @get:CompileClasspath
   abstract val compileClasspath: Property<FileCollection>
   @get:InputFiles @get:PathSensitive(RELATIVE)

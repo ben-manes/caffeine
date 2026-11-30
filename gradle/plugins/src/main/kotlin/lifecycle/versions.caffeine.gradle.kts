@@ -19,13 +19,14 @@ tasks.named<DependencyUpdatesTask>("dependencyUpdates").configure {
         val stable = setOf("com.google.protobuf", "com.hazelcast", "javax.json.bind",
           "org.jetbrains.kotlin", "org.apache.httpcomponents.client5",
           "org.apache.logging.log4j", "org.osgi", "org.slf4j")
-        if ((candidate.group in stable) && isNonStable(candidate.version)) {
-          reject("Release candidate")
-        } else if ((candidate.group in ignoredGroups) && (candidate.version != currentVersion)) {
-          reject("Internal dependency")
-        } else if ((candidate.group in kotlinGroups) && (candidate.module != "kotlin-bom")
-            && (candidate.version != currentVersion)) {
-          reject("Use kotlin bill of materials")
+        when (candidate.group) {
+          in stable if isNonStable(candidate.version) ->
+            reject("Release candidate")
+          in ignoredGroups if (candidate.version != currentVersion) ->
+            reject("Internal dependency")
+          in kotlinGroups if (candidate.module != "kotlin-bom")
+              && (candidate.version != currentVersion) ->
+            reject("Use kotlin bill of materials")
         }
       })
     }

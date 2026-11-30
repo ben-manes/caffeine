@@ -132,8 +132,7 @@ runTasks.forEach { task ->
   }
 }
 
-abstract class Simulate @Inject constructor(
-                        @Internal val projectLayout: ProjectLayout) : JavaExec() {
+abstract class Simulate @Inject constructor(projectLayout: ProjectLayout) : JavaExec() {
   @get:Input @get:Option(option = "maximumSize", description = "The maximum sizes")
   abstract val maximumSize: ListProperty<String>
   @get:Input @get:Option(option = "metric", description = "The metric to compare")

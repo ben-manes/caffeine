@@ -40,6 +40,7 @@ public final class AdaptSizeTraceWriter implements TraceWriter {
   }
 
   @Override
+  @SuppressWarnings("UnnecessaryCallToStringValueOf")
   public void writeEvent(AccessEvent event) throws IOException {
     writer.write(Long.toString(++tick));
     writer.write(" ");
