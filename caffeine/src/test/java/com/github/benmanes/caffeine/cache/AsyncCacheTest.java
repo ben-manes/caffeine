@@ -33,6 +33,7 @@ import static com.github.benmanes.caffeine.testing.Nullness.nullKey;
 import static com.github.benmanes.caffeine.testing.Nullness.nullMap;
 import static com.github.benmanes.caffeine.testing.Nullness.nullRef;
 import static com.github.benmanes.caffeine.testing.Nullness.nullValue;
+import static com.github.benmanes.caffeine.testing.Threads.executor;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.ImmutableMap.toImmutableMap;
 import static com.google.common.truth.Truth.assertThat;
@@ -99,7 +100,6 @@ import com.github.benmanes.caffeine.cache.CacheSpec.Population;
 import com.github.benmanes.caffeine.cache.CacheSpec.ReferenceType;
 import com.github.benmanes.caffeine.cache.CacheSpec.Stats;
 import com.github.benmanes.caffeine.cache.LocalAsyncCache.AsyncBulkCompleter.NullMapCompletionException;
-import com.github.benmanes.caffeine.testing.ConcurrentTestHarness;
 import com.github.benmanes.caffeine.testing.ExpectedError;
 import com.github.benmanes.caffeine.testing.Int;
 import com.google.common.collect.ImmutableSet;
@@ -1357,8 +1357,8 @@ final class AsyncCacheTest {
     when(context.expiry().expireAfterRead(any(), any(), anyLong(), anyLong()))
         .thenAnswer(invocation -> {
           pending.set(requireNonNull(cache.asMap().get(context.absentKey())));
-          var writer = CompletableFuture.runAsync(() -> cache.put(context.absentKey(), replacement),
-              ConcurrentTestHarness.executor);
+          var writer = CompletableFuture.runAsync(
+              () -> cache.put(context.absentKey(), replacement), executor);
           await().until(writer::isDone);
           writer.join();
           throw error;
@@ -1398,7 +1398,7 @@ final class AsyncCacheTest {
     var loader = new CompletableFuture<Map<Int, Int>>();
     var result = cache.getAll(Set.of(key), (keys, executor) -> loader);
     var completion = CompletableFuture.runAsync(
-        () -> loader.complete(Map.of(key, context.absentValue())), ConcurrentTestHarness.executor);
+        () -> loader.complete(Map.of(key, context.absentValue())), executor);
     try {
       assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
       cache.put(key, replacement);
@@ -1642,7 +1642,7 @@ final class AsyncCacheTest {
       await().untilTrue(computing);
       writer.set(Thread.currentThread());
       cache.put(context.absentKey(), future);
-    }, ConcurrentTestHarness.executor);
+    }, executor);
 
     var result = cache.get(context.absentKey(), (key, executor) -> {
       computing.set(true);
@@ -1679,7 +1679,7 @@ final class AsyncCacheTest {
           await().until(() -> isBlockedOnBin(writer));
           future.complete(context.absentValue());
           return future;
-        })), ConcurrentTestHarness.executor);
+        })), executor);
 
     await().untilTrue(computing);
     cache.put(context.absentKey(), future);
@@ -1853,18 +1853,19 @@ final class AsyncCacheTest {
     var done = new AtomicBoolean();
     var started = new AtomicBoolean();
     var writer = new AtomicReference<@Nullable Thread>();
+    var writeTask = new AtomicReference<@Nullable CompletableFuture<?>>();
     var future = new CompletableFuture<Int>() {
       @Override public boolean isDone() {
         return done.get() && super.isDone();
       }
     };
     cache.asMap().compute(context.firstKey(), (k, v) -> {
-      ConcurrentTestHarness.execute(() -> {
+      writeTask.set(CompletableFuture.runAsync(() -> {
         writer.set(Thread.currentThread());
         started.set(true);
         write.accept(cache.synchronous().asMap());
         done.set(true);
-      });
+      }, executor));
       await().untilTrue(started);
       var threadState = EnumSet.of(BLOCKED, WAITING);
       await().until(() -> {
@@ -1874,7 +1875,9 @@ final class AsyncCacheTest {
       return future;
     });
     future.completeExceptionally(new Exception());
-    await().untilTrue(done);
+    var task = requireNonNull(writeTask.get());
+    await().until(task::isDone);
+    assertThat(task).succeedsWithNull();
   }
 
   @ParameterizedTest
@@ -1908,7 +1911,7 @@ final class AsyncCacheTest {
     var future = new CompletableFuture<Int>();
     cache.put(key, future);
     var completion = CompletableFuture.runAsync(
-        () -> future.complete(context.absentValue()), ConcurrentTestHarness.executor);
+        () -> future.complete(context.absentValue()), executor);
     try {
       assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
       cache.put(key, replacement);

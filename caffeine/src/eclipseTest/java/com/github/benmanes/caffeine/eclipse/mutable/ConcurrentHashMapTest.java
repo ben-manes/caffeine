@@ -9,7 +9,7 @@
  */
 package com.github.benmanes.caffeine.eclipse.mutable;
 
-import static com.github.benmanes.caffeine.testing.ConcurrentTestHarness.executor;
+import static com.github.benmanes.caffeine.testing.Threads.executor;
 import static org.eclipse.collections.impl.factory.Iterables.iSet;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;

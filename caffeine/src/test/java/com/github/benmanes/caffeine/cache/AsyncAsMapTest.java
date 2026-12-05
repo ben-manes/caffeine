@@ -22,7 +22,6 @@ import static com.github.benmanes.caffeine.cache.RemovalCause.EXPLICIT;
 import static com.github.benmanes.caffeine.cache.RemovalCause.REPLACED;
 import static com.github.benmanes.caffeine.testing.Awaits.await;
 import static com.github.benmanes.caffeine.testing.CollectionSubject.assertThat;
-import static com.github.benmanes.caffeine.testing.ConcurrentTestHarness.executor;
 import static com.github.benmanes.caffeine.testing.FutureSubject.assertThat;
 import static com.github.benmanes.caffeine.testing.IntSubject.assertThat;
 import static com.github.benmanes.caffeine.testing.LoggingEvents.logEvents;
@@ -37,6 +36,7 @@ import static com.github.benmanes.caffeine.testing.Nullness.nullFuture;
 import static com.github.benmanes.caffeine.testing.Nullness.nullKey;
 import static com.github.benmanes.caffeine.testing.Nullness.nullPredicate;
 import static com.github.benmanes.caffeine.testing.Nullness.nullRef;
+import static com.github.benmanes.caffeine.testing.Threads.executor;
 import static com.google.common.base.MoreObjects.firstNonNull;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.ImmutableMap.toImmutableMap;
@@ -105,7 +105,6 @@ import com.github.benmanes.caffeine.cache.CacheSpec.Maximum;
 import com.github.benmanes.caffeine.cache.CacheSpec.Population;
 import com.github.benmanes.caffeine.cache.CacheSpec.ReferenceType;
 import com.github.benmanes.caffeine.cache.CacheSpec.Stats;
-import com.github.benmanes.caffeine.testing.ConcurrentTestHarness;
 import com.github.benmanes.caffeine.testing.ExpectedError;
 import com.github.benmanes.caffeine.testing.Int;
 import com.google.common.base.Splitter;
@@ -695,28 +694,26 @@ final class AsyncAsMapTest {
       var future2 = new CompletableFuture<@Nullable Int>();
       var threadState = EnumSet.of(BLOCKED, WAITING);
       cache.put(context.absentKey(), future1);
-      ConcurrentTestHarness.execute(() -> {
+      var computeTask = CompletableFuture.runAsync(() -> {
         computeThread.set(Thread.currentThread());
         var result = cache.asMap().computeIfPresent(context.absentKey(), (k, f) -> {
           f.join();
           return future2;
         });
         assertThat(result).isNotNull();
-      });
+      }, executor);
       await().until(() -> {
         var thread = computeThread.get();
         return (thread != null) && threadState.contains(thread.getState());
       });
 
       var putIfAbsentThread = new AtomicReference<@Nullable Thread>();
-      var endPutIfAbsent = new AtomicBoolean();
-      ConcurrentTestHarness.execute(() -> {
+      var putIfAbsentTask = CompletableFuture.runAsync(() -> {
         putIfAbsentThread.set(Thread.currentThread());
         var result = cache.synchronous().asMap()
             .putIfAbsent(context.absentKey(), context.absentValue());
         assertThat(result).isNull();
-        endPutIfAbsent.set(true);
-      });
+      }, executor);
       await().until(() -> {
         var thread = putIfAbsentThread.get();
         return (thread != null) && threadState.contains(thread.getState());
@@ -729,7 +726,9 @@ final class AsyncAsMapTest {
       await().until(() -> future2.getNumberOfDependents() >= minDependents);
 
       future2.complete(null);
-      await().untilTrue(endPutIfAbsent);
+      await().until(() -> computeTask.isDone() && putIfAbsentTask.isDone());
+      assertThat(computeTask).succeedsWithNull();
+      assertThat(putIfAbsentTask).succeedsWithNull();
       assertThat(cache).containsEntry(context.absentKey(), context.absentValue());
     }
   }
@@ -1445,28 +1444,26 @@ final class AsyncAsMapTest {
       var future2 = new CompletableFuture<@Nullable Int>();
       var threadState = EnumSet.of(BLOCKED, WAITING);
       cache.put(context.absentKey(), future1);
-      ConcurrentTestHarness.execute(() -> {
+      var computeTask = CompletableFuture.runAsync(() -> {
         computeThread.set(Thread.currentThread());
         var result = cache.asMap().computeIfPresent(context.absentKey(), (k, f) -> {
           f.join();
           return future2;
         });
         assertThat(result).isNotNull();
-      });
+      }, executor);
       await().until(() -> {
         var thread = computeThread.get();
         return (thread != null) && threadState.contains(thread.getState());
       });
 
       var computeIfAbsentThread = new AtomicReference<@Nullable Thread>();
-      var endComputeIfAbsent = new AtomicBoolean();
-      ConcurrentTestHarness.execute(() -> {
+      var computeIfAbsentTask = CompletableFuture.runAsync(() -> {
         computeIfAbsentThread.set(Thread.currentThread());
         var result = cache.synchronous().asMap()
             .computeIfAbsent(context.absentKey(), k -> context.absentValue());
         assertThat(result).isNotNull();
-        endComputeIfAbsent.set(true);
-      });
+      }, executor);
       await().until(() -> {
         var thread = computeIfAbsentThread.get();
         return (thread != null) && threadState.contains(thread.getState());
@@ -1479,7 +1476,9 @@ final class AsyncAsMapTest {
       await().until(() -> future2.getNumberOfDependents() >= minDependents);
 
       future2.complete(null);
-      await().untilTrue(endComputeIfAbsent);
+      await().until(() -> computeTask.isDone() && computeIfAbsentTask.isDone());
+      assertThat(computeTask).succeedsWithNull();
+      assertThat(computeIfAbsentTask).succeedsWithNull();
       assertThat(cache).containsEntry(context.absentKey(), context.absentValue());
     }
   }

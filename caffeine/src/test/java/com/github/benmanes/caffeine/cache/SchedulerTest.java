@@ -16,10 +16,10 @@
 package com.github.benmanes.caffeine.cache;
 
 import static com.github.benmanes.caffeine.testing.Awaits.await;
-import static com.github.benmanes.caffeine.testing.ConcurrentTestHarness.executor;
-import static com.github.benmanes.caffeine.testing.ConcurrentTestHarness.scheduledExecutor;
 import static com.github.benmanes.caffeine.testing.LoggingEvents.logEvents;
 import static com.github.benmanes.caffeine.testing.Nullness.nullRef;
+import static com.github.benmanes.caffeine.testing.Threads.executor;
+import static com.github.benmanes.caffeine.testing.Threads.scheduledExecutor;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.testing.TestingExecutors.sameThreadScheduledExecutor;
 import static org.junit.jupiter.api.Assertions.assertThrows;

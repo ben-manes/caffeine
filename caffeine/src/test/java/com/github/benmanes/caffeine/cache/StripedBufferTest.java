@@ -39,7 +39,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
-import com.github.benmanes.caffeine.testing.ConcurrentTestHarness;
+import com.github.benmanes.caffeine.testing.Threads;
 import com.google.common.base.MoreObjects;
 import com.google.errorprone.annotations.Var;
 
@@ -237,7 +237,7 @@ final class StripedBufferTest {
   void expand_concurrent() {
     var invalid = new AtomicReference<Integer>();
     var buffer = new FakeBuffer<Boolean>(FAILED);
-    ConcurrentTestHarness.timeTasks(10 * NCPU, () -> {
+    Threads.runConcurrently(10 * NCPU, () -> {
       for (int i = 0; i < 1000; i++) {
         int added = buffer.offer(true);
         if ((added != SUCCESS) && (added != FULL) && (added != FAILED)) {
@@ -254,7 +254,7 @@ final class StripedBufferTest {
   @ParameterizedTest @MethodSource("buffers")
   void produce(FakeBuffer<Integer> buffer) {
     var invalid = new AtomicReference<Integer>();
-    ConcurrentTestHarness.timeTasks(NCPU, () -> {
+    Threads.runConcurrently(NCPU, () -> {
       for (int i = 0; i < 10; i++) {
         int added = buffer.offer(ELEMENT);
         if ((added != SUCCESS) && (added != FULL) && (added != FAILED)) {

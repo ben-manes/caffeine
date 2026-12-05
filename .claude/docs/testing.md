@@ -131,7 +131,7 @@ no `junit.jupiter.execution.timeout.thread.mode.default`, so the deadline is onl
 method returns and a spinning test hangs the build instead of failing it. The suite's futures are
 also joined without a bound, so `FutureSubject.succeedsWith` blocks forever on its own.
 
-Drive the completion that triggers the spin from `ConcurrentTestHarness.executor` and gate the
+Drive the completion that triggers the spin from `Threads.executor` and gate the
 assertions behind a bounded `await()`, which fails with `ConditionTimeoutException` at Awaitility's
 default. `AsyncLoadingCacheTest.refresh_bulkAbsentKey` is the worked example: the `await()` before
 its `succeedsWith` calls is what makes a regression fail rather than hang, so do not remove it as
@@ -325,8 +325,11 @@ final class EvictionFrayTest {
 
 - **`TrackingExecutor`** — wraps executor with `pause()`/`resume()` gate
   and `submitted()`/`completed()`/`failed()` counters
-- **`ConcurrentTestHarness.timeTasks(nThreads, task)`** — synchronized start
-  via CountDownLatch
+- **`Threads`** — `executor` and `scheduledExecutor` are the shared daemon pools.
+  `runConcurrently(nThreads, task)` starts the task on every thread at once and rethrows the
+  first failure after all of them finish. Run a background task as
+  `CompletableFuture.runAsync(task, executor)` and assert its future: an assertion in a task
+  that nothing joins cannot fail the test
 - **`FakeTicker`** (Guava) — `advance(Duration)` for time control
 - **Validation annotations**: `@CheckNoEvictions`, `@CheckMaxLogLevel(WARN)`,
   `@CheckNoStats`

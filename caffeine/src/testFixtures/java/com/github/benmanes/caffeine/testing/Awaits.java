@@ -15,6 +15,8 @@
  */
 package com.github.benmanes.caffeine.testing;
 
+import static com.github.benmanes.caffeine.testing.Threads.executor;
+
 import java.lang.ref.Cleaner;
 import java.lang.ref.SoftReference;
 import java.time.Duration;
@@ -42,7 +44,7 @@ public final class Awaits {
     return Awaitility.with()
         .pollDelay(ONE_MILLISECOND)
         .pollInterval(ONE_MILLISECOND)
-        .pollExecutorService(ConcurrentTestHarness.executor);
+        .pollExecutorService(executor);
   }
 
   /**

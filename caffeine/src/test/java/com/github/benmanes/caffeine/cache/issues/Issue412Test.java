@@ -15,8 +15,8 @@
  */
 package com.github.benmanes.caffeine.cache.issues;
 
-import static com.github.benmanes.caffeine.testing.ConcurrentTestHarness.DAEMON_FACTORY;
-import static com.github.benmanes.caffeine.testing.ConcurrentTestHarness.timeTasks;
+import static com.github.benmanes.caffeine.testing.Threads.DAEMON_FACTORY;
+import static com.github.benmanes.caffeine.testing.Threads.runConcurrently;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.MoreExecutors.shutdownAndAwaitTermination;
 
@@ -69,7 +69,7 @@ final class Issue412Test {
           .executor(executor)
           .build();
 
-      timeTasks(NUM_THREADS, () -> addRemoveAndExpire(cache));
+      runConcurrently(NUM_THREADS, () -> addRemoveAndExpire(cache));
       shutdownAndAwaitTermination(executor, 1, TimeUnit.MINUTES);
       assertThat(collected.get()).isFalse();
     } finally {

@@ -31,7 +31,7 @@ import org.jspecify.annotations.Nullable;
 
 import com.code_intelligence.jazzer.api.FuzzedDataProvider;
 import com.code_intelligence.jazzer.junit.FuzzTest;
-import com.github.benmanes.caffeine.testing.ConcurrentTestHarness;
+import com.github.benmanes.caffeine.testing.Threads;
 import com.google.common.base.Throwables;
 import com.google.common.collect.ContiguousSet;
 import com.google.errorprone.annotations.Var;
@@ -61,7 +61,7 @@ final class ReentrancyFuzzer {
   @FuzzTest(maxDuration = "5m")
   void cache(FuzzedDataProvider data) throws InterruptedException {
     var worker = new AtomicReference<Thread>();
-    var future = ConcurrentTestHarness.submit(() -> {
+    var future = Threads.executor.submit(() -> {
       worker.set(Thread.currentThread());
       fuzz(data);
     });
