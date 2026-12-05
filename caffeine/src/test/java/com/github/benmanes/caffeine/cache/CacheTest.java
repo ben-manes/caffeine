@@ -407,7 +407,7 @@ final class CacheTest {
   @CacheSpec(population = Population.EMPTY)
   void getAllPresent_jdk8186171(Cache<Object, Int> cache, CacheContext context) {
     @SuppressFBWarnings("HE_HASHCODE_USE_OBJECT_EQUALS")
-    @SuppressWarnings("PMD.OverrideBothEqualsAndHashcode")
+    @SuppressWarnings({"EqualsHashCode", "PMD.OverrideBothEqualsAndHashcode"})
     final class Key {
       @Override public int hashCode() {
         return 0; // to put keys in one bucket
@@ -721,7 +721,7 @@ final class CacheTest {
   @CacheSpec(population = Population.EMPTY)
   void getAll_jdk8186171(CacheContext context) {
     @SuppressFBWarnings("HE_HASHCODE_USE_OBJECT_EQUALS")
-    @SuppressWarnings("PMD.OverrideBothEqualsAndHashcode")
+    @SuppressWarnings({"EqualsHashCode", "PMD.OverrideBothEqualsAndHashcode"})
     final class Key {
       @Override public int hashCode() {
         return 0; // to put keys in one bucket

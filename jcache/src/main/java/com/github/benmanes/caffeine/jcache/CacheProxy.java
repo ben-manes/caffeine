@@ -466,7 +466,7 @@ public class CacheProxy<K, V> implements Cache<K, V> {
   }
 
   @Override
-  @SuppressWarnings("CatchingUnchecked")
+  @SuppressWarnings({"CatchingUnchecked", "CollectorMutability"})
   public void putAll(Map<? extends K, ? extends V> map) {
     requireOperable();
 
@@ -1599,11 +1599,13 @@ public class CacheProxy<K, V> implements Cache<K, V> {
     }
   }
 
+  /** The return value of a put operation. */
   protected static final class PutResult<V> {
     @Nullable V oldValue;
     boolean written;
   }
 
+  /** A no-op listener. */
   protected enum NullCompletionListener implements CompletionListener {
     INSTANCE;
 

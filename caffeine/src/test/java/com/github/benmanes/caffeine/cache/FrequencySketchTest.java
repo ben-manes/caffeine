@@ -272,6 +272,7 @@ final class FrequencySketchTest {
   }
 
   @Test
+  @SuppressWarnings("IfChainToSwitch")
   void heavyHitters() {
     FrequencySketch sketch = makeSketch(512);
     for (int i = 100; i < 100_000; i++) {

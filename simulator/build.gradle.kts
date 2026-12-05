@@ -73,6 +73,7 @@ tasks.named<JavaCompile>("compileJava").configure {
     compilerArgs.addAll(listOf("-Xlint:-classfile", "-Xlint:-processing"))
     errorprone {
       disable("SystemOut")
+      disable("MissingJavadoc")
 
       nullaway {
         externalInitAnnotations.add("picocli.CommandLine.Command")

@@ -25,6 +25,7 @@ import static com.github.benmanes.caffeine.cache.WindowClimber.ReactiveClimber.S
 import static com.github.benmanes.caffeine.cache.WindowClimber.Step.STEP_PERCENT;
 import static com.github.benmanes.caffeine.testing.Awaits.await;
 import static com.github.benmanes.caffeine.testing.MapSubject.map;
+import static com.google.common.truth.Fact.simpleFact;
 import static com.google.common.truth.Truth.assertThat;
 import static java.util.Objects.requireNonNull;
 
@@ -41,16 +42,12 @@ import java.util.concurrent.TimeUnit;
 import org.jspecify.annotations.Nullable;
 
 import com.github.benmanes.caffeine.cache.Async.AsyncWeigher;
-import com.github.benmanes.caffeine.cache.BoundedLocalCache.BoundedLocalAsyncCache;
-import com.github.benmanes.caffeine.cache.BoundedLocalCache.BoundedLocalAsyncLoadingCache;
-import com.github.benmanes.caffeine.cache.BoundedLocalCache.BoundedLocalManualCache;
-import com.github.benmanes.caffeine.cache.LocalAsyncLoadingCache.LoadingCacheView;
+import com.github.benmanes.caffeine.cache.GuavaCacheFromContext.GuavaCache;
+import com.github.benmanes.caffeine.cache.LocalAsyncCache.AbstractCacheView;
+import com.github.benmanes.caffeine.cache.LocalAsyncCache.AsMapView;
 import com.github.benmanes.caffeine.cache.References.WeakKeyEqualsReference;
 import com.github.benmanes.caffeine.cache.References.WeakKeyReference;
 import com.github.benmanes.caffeine.cache.TimerWheel.Sentinel;
-import com.github.benmanes.caffeine.cache.UnboundedLocalCache.UnboundedLocalAsyncCache;
-import com.github.benmanes.caffeine.cache.UnboundedLocalCache.UnboundedLocalAsyncLoadingCache;
-import com.github.benmanes.caffeine.cache.UnboundedLocalCache.UnboundedLocalManualCache;
 import com.github.benmanes.caffeine.cache.Weighers.SkippedWeigher;
 import com.github.benmanes.caffeine.cache.stats.StatsCounter;
 import com.google.common.truth.FailureMetadata;
@@ -86,45 +83,31 @@ public final class LocalCacheSubject extends Subject {
     return LocalCacheSubject::new;
   }
 
-  @SuppressWarnings({"rawtypes", "unchecked"})
   public void isValid() {
-    if (actual instanceof BoundedLocalCache<?, ?>) {
-      var bounded = (BoundedLocalCache<Object, Object>) actual;
-      checkBounded(bounded);
-    } else if (actual instanceof BoundedLocalManualCache<?, ?>) {
-      var bounded = (BoundedLocalManualCache<Object, Object>) actual;
-      checkBounded(bounded.cache);
-    } else if (actual instanceof BoundedLocalAsyncCache<?, ?>) {
-      var bounded = (BoundedLocalAsyncCache<?, ?>) actual;
-      checkBounded(bounded.cache);
-    } else if (actual instanceof UnboundedLocalCache<?, ?>) {
-      var unbounded = (UnboundedLocalCache<?, ?>) actual;
-      checkUnbounded(unbounded);
-    } else if (actual instanceof UnboundedLocalAsyncCache<?, ?>) {
-      var unbounded = (UnboundedLocalAsyncCache<?, ?>) actual;
-      checkUnbounded(unbounded.cache);
-    } else if (actual instanceof UnboundedLocalManualCache<?, ?>) {
-      var unbounded = (UnboundedLocalManualCache<?, ?>) actual;
-      checkUnbounded(unbounded.cache);
-    } else if (actual instanceof LoadingCacheView) {
-      var async = ((LoadingCacheView<?, ?>) actual).asyncCache();
-      if (async instanceof BoundedLocalAsyncLoadingCache<?, ?>) {
-        var bounded = (BoundedLocalAsyncLoadingCache<?, ?>) async;
-        checkBounded(bounded.cache);
-      } else if (async instanceof UnboundedLocalAsyncLoadingCache<?, ?>) {
-        var unbounded = (UnboundedLocalAsyncLoadingCache<?, ?>) async;
-        checkUnbounded(unbounded.cache);
-      }
-    } else if (actual instanceof LocalAsyncCache.AsMapView<?, ?>) {
-      var asMap = (LocalAsyncCache.AsMapView<?, ?>) actual;
-      if (asMap.delegate instanceof BoundedLocalCache<?, ?>) {
-        var bounded = (BoundedLocalCache<?, ?>) asMap.delegate;
-        checkBounded(bounded);
-      } else if (asMap.delegate instanceof UnboundedLocalCache<?, ?>) {
-        var unbounded = (UnboundedLocalCache<?, ?>) asMap.delegate;
-        checkUnbounded(unbounded);
-      }
+    var cache = localCache();
+    if (cache instanceof BoundedLocalCache<?, ?>) {
+      checkBounded((BoundedLocalCache<?, ?>) cache);
+    } else if (cache instanceof UnboundedLocalCache<?, ?>) {
+      checkUnbounded((UnboundedLocalCache<?, ?>) cache);
+    } else if (!(actual instanceof GuavaCache<?, ?>)) {
+      failWithActual(simpleFact("expected a Caffeine or Guava cache"));
     }
+  }
+
+  @SuppressWarnings({"IfChainToSwitch", "PMD.ReturnEmptyCollectionRatherThanNull"})
+  private @Nullable LocalCache<?, ?> localCache() {
+    if (actual instanceof LocalCache<?, ?>) {
+      return (LocalCache<?, ?>) actual;
+    } else if (actual instanceof LocalManualCache<?, ?>) {
+      return ((LocalManualCache<?, ?>) actual).cache();
+    } else if (actual instanceof LocalAsyncCache<?, ?>) {
+      return ((LocalAsyncCache<?, ?>) actual).cache();
+    } else if (actual instanceof AbstractCacheView<?, ?>) {
+      return ((AbstractCacheView<?, ?>) actual).asyncCache().cache();
+    } else if (actual instanceof AsMapView<?, ?>) {
+      return ((AsMapView<?, ?>) actual).delegate;
+    }
+    return null;
   }
 
   private static void checkStats(LocalCache<?, ?> cache) {

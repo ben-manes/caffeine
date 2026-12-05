@@ -157,8 +157,11 @@ tasks.named<JavaCompile>("jmhCompileGeneratedClasses").configure {
 }
 
 tasks.named<JavaCompile>("compileJmhJava").configure {
-  options.errorprone.nullaway {
-    externalInitAnnotations.add("org.openjdk.jmh.annotations.State")
+  options.errorprone {
+    disable("MissingJavadoc")
+    nullaway {
+      externalInitAnnotations.add("org.openjdk.jmh.annotations.State")
+    }
   }
 }
 

@@ -5472,7 +5472,7 @@ final class BoundedLocalCacheTest {
     // the locked path must keep the load rather than evict it and run the mapping function.
     var key = new Object() {
       @SuppressFBWarnings("HE_HASHCODE_USE_OBJECT_EQUALS")
-      @SuppressWarnings("PMD.OverrideBothEqualsAndHashcode")
+      @SuppressWarnings({"EqualsHashCode", "PMD.OverrideBothEqualsAndHashcode"})
       @Override public int hashCode() {
         if (lookups.incrementAndGet() == 2) {
           requireNonNull(onLookup.getAndSet(null)).run();

@@ -27,7 +27,10 @@ dependencies {
 val compileJcstressJava = tasks.named<JavaCompile>("compileJcstressJava") {
   options.apply {
     compilerArgs.add("-Xlint:-processing")
-    errorprone.excludedPaths = ".*_jcstress.*"
+    errorprone {
+      disable("MissingJavadoc")
+      excludedPaths = ".*_jcstress.*"
+    }
   }
 }
 
