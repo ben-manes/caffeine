@@ -291,13 +291,13 @@ final class FrequencySketchTest {
     }
     for (int i = 0; i < popularity.length; i++) {
       if ((i == 0) || (i == 1) || (i == 3) || (i == 5) || (i == 7) || (i == 9)) {
-        assertThat(popularity[i]).isAtMost(popularity[2]);
+        assertThat(popularity[i]).isLessThan(popularity[2]);
       } else if (i == 2) {
-        assertThat(popularity[2]).isAtMost(popularity[4]);
+        assertThat(popularity[2]).isLessThan(popularity[4]);
       } else if (i == 4) {
-        assertThat(popularity[4]).isAtMost(popularity[6]);
+        assertThat(popularity[4]).isLessThan(popularity[6]);
       } else if (i == 6) {
-        assertThat(popularity[6]).isAtMost(popularity[8]);
+        assertThat(popularity[6]).isLessThan(popularity[8]);
       }
     }
   }

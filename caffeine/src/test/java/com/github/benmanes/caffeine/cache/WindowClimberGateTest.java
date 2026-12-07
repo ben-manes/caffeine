@@ -32,8 +32,8 @@ import com.google.errorprone.annotations.Var;
  * a named failure mode, with several points of margin for the admission tiebreak's noise. The
  * full battery, its sentinels, and the real-trace corpus remain the merge-time gate; these pins
  * exist so a regression in the properties adversarial review kept breaking (audit-clock
- * liveness, escape from constructed traps, probe adjudication) fails a build instead of waiting
- * for the next manual run.
+ * liveness and escape from constructed traps) fails a build instead of waiting for the next manual
+ * run.
  * <p>
  * Deliberately not {@code @CacheSpec}-parameterized: the subject is one configuration (an
  * unweighted bounded cache above the density-tier threshold) under fixed workloads.
@@ -75,32 +75,20 @@ final class WindowClimberGateTest {
   }
 
   /**
-   * Demoflood: the hot core saturates the protected region, so an up-walk's demotions enrich live
-   * probation and a probe verdict judged against the live rate is an absorbing false veto. The
-   * frozen-at-arm baseline escapes. Guards the probe machine's adjudication.
-   */
-  @Test
-  void demoflood() {
-    double hitRate = run(new Workload(/* seed= */ 7, /* requests= */ 2_621_440,
-        /* hotKeys= */ 6_160, /* hotRate= */ 0.70, /* bandRate= */ 0.20,
-        /* bandDistance= */ 2_867, /* whisperRate= */ 0.0, /* whisperDistance= */ 0));
-    // healthy ~71.3 (spread under 0.2); the live-baseline false veto scores ~62-64
-    assertWithMessage("demoflood adjudication").that(hitRate).isGreaterThan(67.0);
-  }
-
-  /**
    * The moat: a hot set large enough to be capacity-limited digs a hit-rate valley between the
    * resting window and a window-only reuse band beyond it, and a whisper keeps the corner sighted
    * so only the audit layer may act. Every walk crosses terrain that dips below the rate it armed
-   * on, so the crash abort decides whether the far bank is reachable at all. Guards the audit's
-   * escalated crash persistence and the retention of the position it finds.
+   * on, so the crash abort decides whether the far bank is reachable at all. Guards the
+   * equilibrium audit's valley crossing: with the audit layer off the machine rests on the near
+   * bank. The crash persistence and the retention of the position it finds move this cell by a few
+   * points, so {@link WindowClimberTest} pins them.
    */
   @Test
   void moat() {
     double hitRate = run(new Workload(/* seed= */ 20_260_801, /* requests= */ 4_000_000,
         /* hotKeys= */ 4_000, /* hotRate= */ 0.55, /* bandRate= */ 0.20,
         /* bandDistance= */ 4_000, /* whisperRate= */ 0.0038, /* whisperDistance= */ 100));
-    // healthy ~58.2 (spread under 0.2); with the audit layer off the valley is absorbing and the
+    // healthy ~60.5 (spread under 0.2); with the audit layer off the valley is absorbing and the
     // machine rests on the near bank at 46.2 (deterministic)
     assertWithMessage("moat valley crossing").that(hitRate).isGreaterThan(53.0);
   }

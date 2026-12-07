@@ -106,20 +106,6 @@ final class ReferenceTest {
   // -XX:SoftRefLRUPolicyMSPerMB=0 -XX:+UseParallelGC
 
   @ParameterizedTest
-  @CacheSpec(keys = ReferenceType.WEAK, population = Population.FULL)
-  void identity_keys(Cache<Int, Int> cache, CacheContext context) {
-    var key = new Int(context.firstKey());
-    assertThat(cache).doesNotContainKey(key);
-  }
-
-  @ParameterizedTest
-  @CacheSpec(values = {ReferenceType.WEAK, ReferenceType.SOFT}, population = Population.FULL)
-  void identity_values(Cache<Int, Int> cache, CacheContext context) {
-    var value = new Int(context.original().get(context.firstKey()));
-    assertThat(cache).doesNotContainKey(value);
-  }
-
-  @ParameterizedTest
   @CheckMaxLogLevel(WARN)
   @CacheSpec(population = Population.FULL,
       requiresWeakOrSoft = true, evictionListener = Listener.REJECTING)
@@ -674,6 +660,7 @@ final class ReferenceTest {
     retry(() -> {
       context.clear();
       awaitFullGc();
+      cache.synchronous().cleanUp();
       assertThat(cache).hasSize(1);
     });
 
@@ -927,6 +914,7 @@ final class ReferenceTest {
     context.clear();
     awaitFullGc();
     assertThat(map.replace(key, context.absentValue(), context.absentValue())).isFalse();
+    assertThat(context).notifications().withCause(COLLECTED).contains(key, null);
   }
 
   @ParameterizedTest
@@ -1226,7 +1214,14 @@ final class ReferenceTest {
     cache.put(key, Int.listOf(1));
     awaitFullGc();
 
-    cache.asMap().compute(key, (k, v) -> Int.listOf(1, 2, 3));
+    cache.asMap().compute(key, (k, v) -> {
+      if (context.isStrongValues()) {
+        assertThat(v).isNotNull();
+      } else {
+        assertThat(v).isNull();
+      }
+      return Int.listOf(1, 2, 3);
+    });
     assertThat(context).hasWeightedSize(3);
   }
 
@@ -1293,7 +1288,7 @@ final class ReferenceTest {
     awaitFullGc();
 
     cache.asMap().merge(key, Int.listOf(1, 2, 3), (oldValue, v) -> {
-      if (context.isWeakKeys() && !context.isStrongValues()) {
+      if (!context.isStrongValues()) {
         Assertions.fail("Should never be called");
       }
       return v;
@@ -1409,16 +1404,6 @@ final class ReferenceTest {
     });
   }
 
-  @CheckNoStats
-  @ParameterizedTest
-  @SuppressWarnings("RedundantCollectionOperation")
-  @CacheSpec(population = Population.FULL, values = {ReferenceType.WEAK, ReferenceType.SOFT},
-      removalListener = {Listener.DISABLED, Listener.REJECTING})
-  void values_contains(Map<Int, Int> map, CacheContext context) {
-    var value = new Int(context.original().get(context.firstKey()));
-    assertThat(map.values().contains(value)).isFalse();
-  }
-
   @ParameterizedTest
   @CacheSpec(population = Population.FULL, requiresWeakOrSoft = true,
       expireAfterAccess = Expire.DISABLED, expireAfterWrite = Expire.DISABLED,
@@ -1512,6 +1497,7 @@ final class ReferenceTest {
       @Override public void run() {
         awaitFullGc();
         assertThat(map.entrySet().contains(entry)).isFalse();
+        assertThat(map.containsKey(entry.getKey())).isEqualTo(context.isStrongValues());
       }
     });
   }

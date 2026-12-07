@@ -25,6 +25,7 @@ import static com.github.benmanes.caffeine.cache.CacheSubject.assertThat;
 import static com.github.benmanes.caffeine.cache.RemovalCause.EXPLICIT;
 import static com.github.benmanes.caffeine.cache.RemovalCause.SIZE;
 import static com.github.benmanes.caffeine.testing.Awaits.await;
+import static com.github.benmanes.caffeine.testing.CollectionSubject.assertThat;
 import static com.github.benmanes.caffeine.testing.FutureSubject.assertThat;
 import static com.github.benmanes.caffeine.testing.LoggingEvents.logEvents;
 import static com.github.benmanes.caffeine.testing.MapSubject.assertThat;
@@ -49,7 +50,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.ConcurrentModificationException;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -78,7 +78,6 @@ import com.google.common.collect.HashBiMap;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Iterables;
 import com.google.common.collect.Maps;
-import com.google.common.collect.Range;
 import com.google.common.math.IntMath;
 import com.google.errorprone.annotations.Var;
 
@@ -190,6 +189,12 @@ final class EvictionTest {
     eviction.setMaximum(3);
     for (int i = 1; i <= 3; i++) {
       cache.put(Int.valueOf(i), intern(Int.listOf(1)));
+    }
+
+    // Reads make the window's candidate outrank both probation entries, so the update's reorder
+    // decides which of them heads probation and is evicted
+    for (int i = 0; i < 2; i++) {
+      assertThat(cache.getIfPresent(Int.valueOf(3))).isNotNull();
     }
     cache.asMap().computeIfPresent(Int.valueOf(1), (k, v) -> intern(Int.listOf(1, 2)));
     assertThat(cache).containsEntry(Int.valueOf(1), intern(Int.listOf(1, 2)));
@@ -304,6 +309,20 @@ final class EvictionTest {
     assertThat(context).notifications().withCause(SIZE)
         .contains(Map.entry(context.absentKey(), Int.listOf(1, 2, 3, 4, 5)))
         .exclusively();
+  }
+
+  @ParameterizedTest
+  @CacheSpec(population = Population.EMPTY,
+      maximumSize = Maximum.ZERO, weigher = CacheWeigher.DISABLED)
+  void evict_zero_unweighted_async(AsyncCache<Int, Int> cache, CacheContext context) {
+    var future = new CompletableFuture<Int>();
+    cache.put(context.absentKey(), future);
+    assertThat(cache).hasSize(1);
+
+    future.complete(context.absentValue());
+    assertThat(cache).isEmpty();
+    assertThat(context).notifications().withCause(SIZE)
+        .contains(context.absentKey(), context.absentValue()).exclusively();
   }
 
   @CheckNoStats
@@ -464,10 +483,10 @@ final class EvictionTest {
   void put_weigherFails_update_async(AsyncCache<Int, Int> cache, CacheContext context) {
     when(context.weigher().weigh(any(), any())).thenThrow(IllegalStateException.class);
     var future = new CompletableFuture<Int>();
-    cache.put(context.absentKey(), future);
+    cache.put(context.firstKey(), future);
     future.complete(context.absentValue());
     assertThat(context).stats().failures(1);
-    assertThat(cache).doesNotContainKey(context.absentKey());
+    assertThat(cache).doesNotContainKey(context.firstKey());
     assertThat(logEvents()
         .withMessage("Exception thrown during asynchronous load")
         .withThrowable(IllegalStateException.class)
@@ -585,7 +604,7 @@ final class EvictionTest {
     cache.asMap().replace(context.firstKey(), future);
     future.complete(context.absentValue());
     assertThat(context).stats().failures(1);
-    assertThat(cache).doesNotContainKey(context.absentKey());
+    assertThat(cache).doesNotContainKey(context.firstKey());
     assertThat(logEvents()
         .withMessage("Exception thrown during asynchronous load")
         .withThrowable(IllegalStateException.class)
@@ -682,7 +701,7 @@ final class EvictionTest {
         requireNonNull(cache.getIfPresent(context.firstKey())), future);
     future.complete(context.absentValue());
     assertThat(context).stats().failures(1);
-    assertThat(cache).doesNotContainKey(context.absentKey());
+    assertThat(cache).doesNotContainKey(context.firstKey());
     assertThat(logEvents()
         .withMessage("Exception thrown during asynchronous load")
         .withThrowable(IllegalStateException.class)
@@ -798,13 +817,13 @@ final class EvictionTest {
   @CheckMaxLogLevel(WARN)
   @CacheSpec(population = Population.FULL,
       maximumSize = Maximum.FULL, weigher = CacheWeigher.MOCKITO)
-  void computeIfPresent_weigherFails(AsyncCache<Int, Int> cache, CacheContext context) {
+  void computeIfPresent_weigherFails_async(AsyncCache<Int, Int> cache, CacheContext context) {
     when(context.weigher().weigh(any(), any())).thenThrow(IllegalStateException.class);
     var future = new CompletableFuture<Int>();
     cache.asMap().computeIfPresent(context.firstKey(), (key, value) -> future);
     future.complete(context.absentValue());
     assertThat(context).stats().failures(1);
-    assertThat(cache).doesNotContainKey(context.absentKey());
+    assertThat(cache).doesNotContainKey(context.firstKey());
     assertThat(logEvents()
         .withMessage("Exception thrown during asynchronous load")
         .withThrowable(IllegalStateException.class)
@@ -877,7 +896,7 @@ final class EvictionTest {
     cache.asMap().compute(context.firstKey(), (key, value) -> future);
     future.complete(context.absentValue());
     assertThat(context).stats().failures(1);
-    assertThat(cache).doesNotContainKey(context.absentKey());
+    assertThat(cache).doesNotContainKey(context.firstKey());
     assertThat(logEvents()
         .withMessage("Exception thrown during asynchronous load")
         .withThrowable(IllegalStateException.class)
@@ -987,7 +1006,7 @@ final class EvictionTest {
     cache.asMap().merge(context.firstKey(), future, (key, value) -> future);
     future.complete(context.absentValue());
     assertThat(context).stats().failures(1);
-    assertThat(cache).doesNotContainKey(context.absentKey());
+    assertThat(cache).doesNotContainKey(context.firstKey());
     assertThat(logEvents()
         .withMessage("Exception thrown during asynchronous load")
         .withThrowable(IllegalStateException.class)
@@ -1170,6 +1189,7 @@ final class EvictionTest {
   @CacheSpec(population = Population.FULL,
       maximumSize = Maximum.FULL, weigher = CacheWeigher.DISABLED)
   void weightedSize_absent(CacheContext context, Eviction<Int, Int> eviction) {
+    assertThat(eviction.weightedSize()).isEmpty();
     assertThat(eviction.weightOf(context.firstKey())).isEmpty();
     assertThat(eviction.weightOf(context.absentKey())).isEmpty();
   }
@@ -1194,16 +1214,16 @@ final class EvictionTest {
     long newSize = context.maximumWeightOrSize() / 2;
     eviction.setMaximum(newSize);
     assertThat(eviction.getMaximum()).isEqualTo(newSize);
-    if (context.initialSize() > newSize) {
-      if (context.isZeroWeighted()) {
-        assertThat(cache).hasSize(context.initialSize());
-        assertThat(context).notifications().isEmpty();
-      } else {
-        assertThat(cache).hasSize(newSize);
-        assertThat(context).notifications().withCause(SIZE)
-            .contains(Maps.difference(context.original(), cache.asMap()).entriesOnlyOnLeft())
-            .exclusively();
-      }
+
+    // The halved maximum holds half the entries whether it counts entries or weight
+    if (context.isZeroWeighted()) {
+      assertThat(cache).hasSize(context.initialSize());
+      assertThat(context).notifications().isEmpty();
+    } else if (context.initialSize() > (context.maximumSize() / 2)) {
+      assertThat(cache).hasSize(context.maximumSize() / 2);
+      assertThat(context).notifications().withCause(SIZE)
+          .contains(Maps.difference(context.original(), cache.asMap()).entriesOnlyOnLeft())
+          .exclusively();
     }
   }
 
@@ -1280,14 +1300,11 @@ final class EvictionTest {
   @CacheSpec(population = Population.FULL, initialCapacity = InitialCapacity.EXCESSIVE,
       maximumSize = Maximum.FULL, weigher = {CacheWeigher.DISABLED, CacheWeigher.TEN},
       removalListener = {Listener.DISABLED, Listener.REJECTING})
-  void coldest_order(CacheContext context, Eviction<Int, Int> eviction) {
-    var keys = new LinkedHashSet<>(context.original().keySet());
-    var coldest = new LinkedHashSet<>(eviction.coldest(Integer.MAX_VALUE).keySet());
-
-    // Ignore the last key; hard to predict with W-TinyLFU
-    keys.remove(context.lastKey());
-    coldest.remove(context.lastKey());
-    assertThat(coldest).containsExactlyElementsIn(keys).inOrder();
+  void coldest_order(Cache<Int, Int> cache,
+      CacheContext context, Eviction<Int, Int> eviction) {
+    makeHot(cache, context.lastKey());
+    var coldest = eviction.coldest(Integer.MAX_VALUE).keySet();
+    assertThat(coldest).containsExactlyElementsIn(context.original().keySet()).inOrder();
   }
 
   @ParameterizedTest
@@ -1364,6 +1381,7 @@ final class EvictionTest {
     var result = eviction.coldest(stream -> stream
         .limit(context.initialSize() / 2)
         .collect(toImmutableMap(Map.Entry::getKey, Map.Entry::getValue)));
+    assertThat(result).hasSize(context.initialSize() / 2);
     assertThat(cache.asMap()).containsAtLeastEntriesIn(result);
     assertThat(cache).containsExactlyEntriesIn(context.original());
   }
@@ -1380,21 +1398,20 @@ final class EvictionTest {
   @CacheSpec(population = Population.FULL, initialCapacity = InitialCapacity.EXCESSIVE,
       maximumSize = Maximum.FULL, weigher = {CacheWeigher.DISABLED, CacheWeigher.TEN},
       removalListener = {Listener.DISABLED, Listener.REJECTING})
-  void coldestFunc_order(CacheContext context, Eviction<Int, Int> eviction) {
-    var keys = new LinkedHashSet<>(context.original().keySet());
-    var coldest = new LinkedHashSet<>(eviction.coldest(stream ->
-        stream.map(Map.Entry::getKey).collect(toImmutableList())));
-
-    // Ignore the last key; hard to predict with W-TinyLFU
-    keys.remove(context.lastKey());
-    coldest.remove(context.lastKey());
-    assertThat(coldest).containsExactlyElementsIn(keys).inOrder();
+  void coldestFunc_order(Cache<Int, Int> cache,
+      CacheContext context, Eviction<Int, Int> eviction) {
+    makeHot(cache, context.lastKey());
+    var coldest = eviction.coldest(stream ->
+        stream.map(Map.Entry::getKey).collect(toImmutableList()));
+    assertThat(coldest).containsExactlyElementsIn(context.original().keySet()).inOrder();
   }
 
   @ParameterizedTest
-  @CacheSpec(initialCapacity = InitialCapacity.EXCESSIVE, maximumSize = Maximum.FULL)
+  @CacheSpec(population = {Population.SINGLETON, Population.PARTIAL, Population.FULL},
+      initialCapacity = InitialCapacity.EXCESSIVE, maximumSize = Maximum.FULL)
   void coldestFunc_metadata(CacheContext context, Eviction<Int, Int> eviction) {
     var entries = eviction.coldest(stream -> stream.collect(toImmutableList()));
+    assertThat(entries).hasSize(context.initialSize());
     for (var entry : entries) {
       assertThat(context).containsEntry(entry);
     }
@@ -1450,26 +1467,20 @@ final class EvictionTest {
     long actualWeighedSize = coldest.entrySet().stream()
         .mapToLong(entry -> context.weigher().weigh(entry.getKey(), entry.getValue()))
         .sum();
-    if (context.isWeighted()) {
-      assertThat(coldest).hasSizeIn(Range.closed(0, context.original().size()));
-    } else {
-      assertThat(coldest).hasSize(context.original().size() / 2);
-    }
-    assertThat(actualWeighedSize).isIn(Range.closed(0L, weightedSize));
+    assertThat(coldest).hasSize(context.isZeroWeighted()
+        ? context.original().size() : context.original().size() / 2);
+    assertThat(actualWeighedSize).isEqualTo(weightedSize);
   }
 
   @ParameterizedTest
   @CacheSpec(population = Population.FULL, initialCapacity = InitialCapacity.EXCESSIVE,
       maximumSize = Maximum.FULL, weigher = {CacheWeigher.DISABLED, CacheWeigher.TEN},
       removalListener = {Listener.DISABLED, Listener.REJECTING})
-  void coldestWeighted_order(CacheContext context, Eviction<Int, Int> eviction) {
-    var keys = new LinkedHashSet<>(context.original().keySet());
-    var coldest = new LinkedHashSet<>(eviction.coldestWeighted(Long.MAX_VALUE).keySet());
-
-    // Ignore the last key; hard to predict with W-TinyLFU
-    keys.remove(context.lastKey());
-    coldest.remove(context.lastKey());
-    assertThat(coldest).containsExactlyElementsIn(keys).inOrder();
+  void coldestWeighted_order(Cache<Int, Int> cache,
+      CacheContext context, Eviction<Int, Int> eviction) {
+    makeHot(cache, context.lastKey());
+    var coldest = eviction.coldestWeighted(Long.MAX_VALUE).keySet();
+    assertThat(coldest).containsExactlyElementsIn(context.original().keySet()).inOrder();
   }
 
   @ParameterizedTest
@@ -1535,15 +1546,12 @@ final class EvictionTest {
   @ParameterizedTest
   @CacheSpec(population = Population.FULL, initialCapacity = InitialCapacity.EXCESSIVE,
       maximumSize = Maximum.FULL, removalListener = {Listener.DISABLED, Listener.REJECTING})
-  void hottest_order(CacheContext context, Eviction<Int, Int> eviction) {
-    var keys = new LinkedHashSet<>(context.original().keySet());
+  void hottest_order(Cache<Int, Int> cache,
+      CacheContext context, Eviction<Int, Int> eviction) {
+    makeHot(cache, context.lastKey());
     var hottest = eviction.hottest(Integer.MAX_VALUE).keySet();
-    var coldest = new LinkedHashSet<>(ImmutableList.copyOf(hottest).reverse());
-
-    // Ignore the last key; hard to predict with W-TinyLFU
-    keys.remove(context.lastKey());
-    coldest.remove(context.lastKey());
-    assertThat(coldest).containsExactlyElementsIn(keys).inOrder();
+    var coldest = ImmutableList.copyOf(hottest).reverse();
+    assertThat(coldest).containsExactlyElementsIn(context.original().keySet()).inOrder();
   }
 
   @ParameterizedTest
@@ -1617,6 +1625,7 @@ final class EvictionTest {
     var result = eviction.hottest(stream -> stream
         .limit(context.initialSize() / 2)
         .collect(toImmutableMap(Map.Entry::getKey, Map.Entry::getValue)));
+    assertThat(result).hasSize(context.initialSize() / 2);
     assertThat(cache.asMap()).containsAtLeastEntriesIn(result);
     assertThat(cache).containsExactlyEntriesIn(context.original());
   }
@@ -1632,22 +1641,21 @@ final class EvictionTest {
   @ParameterizedTest
   @CacheSpec(population = Population.FULL, initialCapacity = InitialCapacity.EXCESSIVE,
       maximumSize = Maximum.FULL, removalListener = {Listener.DISABLED, Listener.REJECTING})
-  void hottestFunc_order(CacheContext context, Eviction<Int, Int> eviction) {
-    var keys = new LinkedHashSet<>(context.original().keySet());
+  void hottestFunc_order(Cache<Int, Int> cache,
+      CacheContext context, Eviction<Int, Int> eviction) {
+    makeHot(cache, context.lastKey());
     var hottest = eviction.hottest(stream ->
         stream.map(Map.Entry::getKey).collect(toImmutableList()));
-    var coldest = new LinkedHashSet<>(hottest.reverse());
-
-    // Ignore the last key; hard to predict with W-TinyLFU
-    keys.remove(context.lastKey());
-    coldest.remove(context.lastKey());
-    assertThat(coldest).containsExactlyElementsIn(keys).inOrder();
+    var coldest = hottest.reverse();
+    assertThat(coldest).containsExactlyElementsIn(context.original().keySet()).inOrder();
   }
 
   @ParameterizedTest
-  @CacheSpec(initialCapacity = InitialCapacity.EXCESSIVE, maximumSize = Maximum.FULL)
+  @CacheSpec(population = {Population.SINGLETON, Population.PARTIAL, Population.FULL},
+      initialCapacity = InitialCapacity.EXCESSIVE, maximumSize = Maximum.FULL)
   void hottestFunc_metadata(CacheContext context, Eviction<Int, Int> eviction) {
     var entries = eviction.hottest(stream -> stream.collect(toImmutableList()));
+    assertThat(entries).hasSize(context.initialSize());
     for (var entry : entries) {
       assertThat(context).containsEntry(entry);
     }
@@ -1697,26 +1705,30 @@ final class EvictionTest {
     long actualWeighedSize = hottest.entrySet().stream()
         .mapToLong(entry -> context.weigher().weigh(entry.getKey(), entry.getValue()))
         .sum();
-    if (context.isWeighted()) {
-      assertThat(hottest).hasSizeIn(Range.closed(0, context.original().size()));
-    } else {
-      assertThat(hottest).hasSize(context.original().size() / 2);
-    }
-    assertThat(actualWeighedSize).isIn(Range.closed(0L, weightedSize));
+    assertThat(hottest).hasSize(context.isZeroWeighted()
+        ? context.original().size() : context.original().size() / 2);
+    assertThat(actualWeighedSize).isEqualTo(weightedSize);
   }
 
   @ParameterizedTest
   @CacheSpec(population = Population.FULL, initialCapacity = InitialCapacity.EXCESSIVE,
       maximumSize = Maximum.FULL, removalListener = {Listener.DISABLED, Listener.REJECTING})
-  void hottestWeighted_order(CacheContext context, Eviction<Int, Int> eviction) {
-    var keys = new LinkedHashSet<>(context.original().keySet());
+  void hottestWeighted_order(Cache<Int, Int> cache,
+      CacheContext context, Eviction<Int, Int> eviction) {
+    makeHot(cache, context.lastKey());
     var hottest = eviction.hottestWeighted(Long.MAX_VALUE).keySet();
-    var coldest = new LinkedHashSet<>(ImmutableList.copyOf(hottest).reverse());
+    var coldest = ImmutableList.copyOf(hottest).reverse();
+    assertThat(coldest).containsExactlyElementsIn(context.original().keySet()).inOrder();
+  }
 
-    // Ignore the last key; hard to predict with W-TinyLFU
-    keys.remove(context.lastKey());
-    coldest.remove(context.lastKey());
-    assertThat(coldest).containsExactlyElementsIn(keys).inOrder();
+  /**
+   * Reads the key until it is hotter than every entry that was written once, by more than a
+   * collision in the frequency sketch can make up.
+   */
+  private static void makeHot(Cache<Int, Int> cache, Int key) {
+    for (int i = 0; i < 4; i++) {
+      assertThat(cache.getIfPresent(key)).isNotNull();
+    }
   }
 
   @ParameterizedTest

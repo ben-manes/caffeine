@@ -224,7 +224,12 @@ final class WindowClimberTest {
     var empty = new WindowClimber();
     empty.resized(0);
     empty.tier.step.size = 0.0;
-    empty.sample.misses += 1000;
+    empty.sample.misses += 999;
+    empty.determineAdjustment(0, /* windowMaximum= */ 0,
+        /* mainProtectedMaximum= */ 0, /* sketchSampleSize= */ 1000);
+    assertThat(empty.sample.misses).isEqualTo(999);
+
+    empty.sample.misses += 1;
     empty.determineAdjustment(0, /* windowMaximum= */ 0,
         /* mainProtectedMaximum= */ 0, /* sketchSampleSize= */ 1000);
     assertThat(empty.sample.misses).isEqualTo(0);
@@ -260,9 +265,11 @@ final class WindowClimberTest {
     assertThat(climber.adjustment()).isEqualTo((long) seed);
     assertThat(climber.tier.step.size).isWithin(1.0e-9).of(STEP_DECAY_RATE * seed);
 
-    reactiveSampleAt(climber, 2048, /* hits= */ 560, /* misses= */ 441);
-    assertThat(climber.adjustment()).isEqualTo((long) (STEP_DECAY_RATE * seed));
-    assertThat(climber.tier.step.size).isEqualTo(seed);
+    // a fall of exactly the threshold, from 0.05 to a blank sample, also reverses the heading
+    climber.sample.previousHitRate = RESTART_THRESHOLD;
+    reactiveSampleAt(climber, 2048, /* hits= */ 0, /* misses= */ 1001);
+    assertThat(climber.adjustment()).isEqualTo((long) (STEP_DECAY_RATE * -seed));
+    assertThat(climber.tier.step.size).isEqualTo(-seed);
   }
 
   /** Completes one full reactive-tier sample at the given maximum (sketch period 1001). */
@@ -593,6 +600,23 @@ final class WindowClimberTest {
         /* windowHits= */ 3, /* mainHits= */ 800, /* misses= */ 197);
     assertThat(walkOf(starvedDensity).down).isFalse();
     assertThat(probed).isEqualTo((long) STRIDE);
+  }
+
+  @Test
+  void starvationBar_mainKnifeEdge_starvesOnlyBelowTheBar() {
+    // the main space has the same strict bar: main earnings at the bar are sighted and arm
+    // nothing, while one hit fewer starves main and arms a down probe
+    var sighted = makeClimber();
+    var sightedDensity = (DensityClimber) sighted.tier;
+    sample(sighted, /* windowMax= */ 5000,
+        /* windowHits= */ 0, /* mainHits= */ 4, /* misses= */ 996);
+    assertThat(sightedDensity.walk).isNull();
+
+    var starved = makeClimber();
+    var starvedDensity = (DensityClimber) starved.tier;
+    sample(starved, /* windowMax= */ 5000,
+        /* windowHits= */ 0, /* mainHits= */ 3, /* misses= */ 997);
+    assertThat(walkOf(starvedDensity).down).isTrue();
   }
 
   /* --------------- Guard rail and audits --------------- */
@@ -1106,10 +1130,10 @@ final class WindowClimberTest {
 
     density.anchor.freshLeft = 0;
     steadySample(climber, walked, /* hitRate= */ 0.74);
-    // released: the park no longer holds (the discarded anchor re-seeds at the freed position
-    // in the same sample, so the release is observable through the hold alone), and the shield
-    // dies with it
+    // released: the park no longer holds (the stand-down discards the anchor at its own
+    // position), and the shield dies with it
     assertThat(density.anchor.held).isFalse();
+    assertThat(density.anchor.isPlanted()).isFalse();
     assertThat(density.anchor.freshLeft).isEqualTo(0);
   }
 
@@ -1385,6 +1409,20 @@ final class WindowClimberTest {
   }
 
   @Test
+  void audit_direction_ceilingRoomOfOneStride_walksUp() {
+    // the ceiling side's room is integral, unlike the floor side's, so its refusal is testable at
+    // the edge: exactly one stride below the ceiling guard is room enough for an up audit
+    long upper = MAXIMUM - (MAXIMUM >>> 2);
+    var climber = makeClimber();
+    var density = (DensityClimber) climber.tier;
+    density.auditClock.down = false;
+    for (int i = 0; (i < (2 * AUDIT_WAIT_INITIAL)) && (density.walk == null); i++) {
+      steadySample(climber, /* windowMax= */ upper - (long) STRIDE, /* hitRate= */ 0.70);
+    }
+    assertThat(walkOf(density).down).isFalse();
+  }
+
+  @Test
   void audit_ceilingDirection_isSticky() {
     // a ceiling-adjacent equilibrium is forced downward on every audit. It never alternates,
     // since the wall above it has nothing to test (the caller pins the position, a rail)
@@ -1398,9 +1436,34 @@ final class WindowClimberTest {
         audits++;
         assertThat(walk.isAudit).isTrue();
         assertThat(walk.down).isTrue();
+
+        // a fresh clock prefers down, and a forced direction leaves that memory as it was
+        assertThat(density.auditClock.down).isTrue();
       }
     }
     assertThat(audits).isEqualTo(2);
+  }
+
+  @Test
+  void audit_cornerDirection_leavesTheAlternation() {
+    // a direction forced at either corner's own edge leaves the alternation memory untouched, so
+    // the next interior audit does not retrace the corner's walk
+    var floorSide = makeClimber();
+    var floorDensity = (DensityClimber) floorSide.tier;
+    floorDensity.auditClock.down = false;
+    for (int i = 0; (i < (2 * AUDIT_WAIT_INITIAL)) && (floorDensity.walk == null); i++) {
+      steadySample(floorSide, /* windowMax= */ (long) (2 * FLOOR), /* hitRate= */ 0.70);
+    }
+    assertThat(walkOf(floorDensity).down).isFalse();
+    assertThat(floorDensity.auditClock.down).isFalse();
+
+    var ceilingSide = makeClimber();
+    var ceilingDensity = (DensityClimber) ceilingSide.tier;
+    for (int i = 0; (i < (2 * AUDIT_WAIT_INITIAL)) && (ceilingDensity.walk == null); i++) {
+      steadySample(ceilingSide, /* windowMax= */ MAXIMUM - (MAXIMUM >>> 2), /* hitRate= */ 0.70);
+    }
+    assertThat(walkOf(ceilingDensity).down).isTrue();
+    assertThat(ceilingDensity.auditClock.down).isTrue();
   }
 
   @Test
@@ -1594,6 +1657,28 @@ final class WindowClimberTest {
     // and a return within one step arrives on that sample
     assertThat(confirmStep).isEqualTo(2200 - 3200);
     assertThat(density.anchor.returning).isFalse();
+  }
+
+  @Test
+  void audit_confirm_tiedCrest_parksAtTheLaterSample() {
+    // ties favor the later position, so a crest held for two samples parks on the second
+    var climber = makeClimber();
+    var density = (DensityClimber) climber.tier;
+    injectWalk(density, /* isAudit= */ true, /* down= */ false,
+        /* baseWindow= */ 2000, /* baseHitRate= */ 0.70, /* baseSmoothedRate= */ 0.40);
+    density.rates.smoothed = 0.70;
+    climber.sample.previousHitRate = 0.70;
+    climber.tier.step.size = STRIDE;
+
+    double[] rates = {0.80, 0.80, 0.77, 0.76, 0.755, 0.75};
+    @Var long confirmStep = 0;
+    for (int i = 0; i < rates.length; i++) {
+      confirmStep = steadySample(climber, /* windowMax= */ 2200 + (200 * i), rates[i]);
+    }
+
+    assertThat(density.walk).isNull();
+    assertThat(density.anchor.window).isEqualTo(2400);
+    assertThat(confirmStep).isEqualTo(2400 - 3200);
   }
 
   @Test
@@ -1808,7 +1893,7 @@ final class WindowClimberTest {
 
     assertThat(density.walk).isSameInstanceAs(walk);
     assertThat(walk.belowBarStreak).isEqualTo(1);
-    assertThat(step).isLessThan(0L);
+    assertThat(step).isEqualTo((long) (STEP_DECAY_RATE * -STRIDE));
   }
 
   @Test
@@ -2559,6 +2644,20 @@ final class WindowClimberTest {
   }
 
   @Test
+  void walkStep_downReversalLandingOnTheBase_keepsWalking() {
+    // the down walk's crossing test is strict, like the up walk's: a reversal that lands exactly
+    // on its base has not crossed it, so the walk continues and steps back to the base
+    var climber = probingDown(/* stepSize= */ -STRIDE, /* baseHitRate= */ 0.5);
+    var density = (DensityClimber) climber.tier;
+    climber.sample.previousHitRate = 0.6;
+    long adjustment = sample(climber, /* windowMax= */ 7000 - (long) STRIDE,
+        /* windowHits= */ 435, /* mainHits= */ 5, /* misses= */ 560);
+
+    assertThat(density.walk).isNotNull();
+    assertThat(adjustment).isEqualTo((long) STRIDE);
+  }
+
+  @Test
   void walkStep_floorClamp_landsOnFloor() {
     var climber = probingDown(/* stepSize= */ -STRIDE, /* baseHitRate= */ 0.5);
     var density = (DensityClimber) climber.tier;
@@ -3075,6 +3174,32 @@ final class WindowClimberTest {
         /* misses= */ 100);
     assertThat(density.starvation.rung).isEqualTo(1);
     assertThat(density.starvation.farthest).isEqualTo(2600);
+  }
+
+  @Test
+  void probeEnding_starvationConfirm_repeatAtTheBandsEdge_escalatesTheLadder() {
+    // the stable band around the farthest confirm is inclusive: a confirm exactly one band past
+    // the farthest, in either direction, is still a repeat
+    long band = WindowClimber.Reading.stableBand(MAXIMUM);
+    var up = probingUp(/* stepSize= */ STRIDE, /* baseHitRate= */ 0.5);
+    var upDensity = (DensityClimber) up.tier;
+    sample(up, /* windowMax= */ 2000, /* windowHits= */ 500, /* mainHits= */ 400,
+        /* misses= */ 100);
+    assertThat(upDensity.starvation.rung).isEqualTo(1);
+    reprobeUp(up, /* baseHitRate= */ 0.5);
+    sample(up, /* windowMax= */ 2000 + band, /* windowHits= */ 500, /* mainHits= */ 400,
+        /* misses= */ 100);
+    assertThat(upDensity.starvation.rung).isEqualTo(2);
+
+    var down = probingDown(/* stepSize= */ -STRIDE, /* baseHitRate= */ 0.9);
+    var downDensity = (DensityClimber) down.tier;
+    sample(down, /* windowMax= */ 2000, /* windowHits= */ 5, /* mainHits= */ 900,
+        /* misses= */ 95);
+    assertThat(downDensity.starvation.rung).isEqualTo(1);
+    reprobeDown(down, /* baseHitRate= */ 0.9);
+    sample(down, /* windowMax= */ 2000 - band, /* windowHits= */ 5, /* mainHits= */ 900,
+        /* misses= */ 95);
+    assertThat(downDensity.starvation.rung).isEqualTo(2);
   }
 
   @Test
