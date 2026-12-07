@@ -17,6 +17,7 @@ package com.github.benmanes.caffeine.cache;
 
 import static org.junit.platform.engine.FilterResult.includedIf;
 
+import org.junit.jupiter.api.Tag;
 import org.junit.platform.engine.FilterResult;
 import org.junit.platform.engine.TestDescriptor;
 import org.junit.platform.engine.support.descriptor.MethodSource;
@@ -34,10 +35,16 @@ import com.google.common.math.IntMath;
  * overhead of filtering the Cartesian product. Additionally, multithreaded tests saturate the host
  * CPUs; when distributed across shards, all shards are penalized, lowering overall throughput by
  * starving the Gradle task's parallel forks.
+ * <p>
+ * A test class tagged {@link #UNSHARDED} is left out of every shard, to be run alone in its own
+ * JVM. An inline mock made by an earlier test leaves its class instrumented for the rest of the
+ * JVM, which slows the cache's hot path for a test that runs after it.
  *
  * @author ben.manes@gmail.com (Ben Manes)
  */
 public final class ShardedTestFilter implements PostDiscoveryFilter {
+  /** The tag of a test class that runs in its own JVM rather than in a shard. */
+  public static final String UNSHARDED = "unsharded";
 
   @Override
   public FilterResult apply(TestDescriptor descriptor) {
@@ -50,9 +57,19 @@ public final class ShardedTestFilter implements PostDiscoveryFilter {
       return includedIf(true);
     }
     var methodSource = (MethodSource) source;
-    return options.isFiltered()
-        ? includedIf(hasCacheSpec(methodSource))
-        : includedIf(isMatchingShard(methodSource, options));
+    if (options.isFiltered()) {
+      return includedIf(hasCacheSpec(methodSource));
+    }
+    return includedIf(!isUnsharded(methodSource) && isMatchingShard(methodSource, options));
+  }
+
+  private static boolean isUnsharded(MethodSource source) {
+    for (var tag : source.getJavaClass().getAnnotationsByType(Tag.class)) {
+      if (tag.value().equals(UNSHARDED)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private static boolean hasCacheSpec(MethodSource source) {

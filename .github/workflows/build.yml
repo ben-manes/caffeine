@@ -96,6 +96,7 @@ jobs:
         env:
           TOTAL_SHARDS: 40
           ADDITIONAL_SUITES: |
+            caffeine:test --tests com.github.benmanes.caffeine.cache.MultiThreadedTest
             caffeine:fuzzTest --tests FrequencySketchFuzzer
             caffeine:fuzzTest --tests CaffeineSpecFuzzer*
             caffeine:fuzzTest --tests WindowClimberFuzzer

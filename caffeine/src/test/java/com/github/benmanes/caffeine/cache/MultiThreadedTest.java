@@ -27,6 +27,7 @@ import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Consumer;
 
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.params.ParameterizedTest;
 
@@ -48,10 +49,14 @@ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 
 /**
  * A test to assert basic concurrency characteristics by validating the internal state after load.
+ * <p>
+ * CI runs it alone in its own JVM rather than in a shard, as an inline mock made by an earlier test
+ * slowed its write-expiry cells several-fold on a 4-CPU runner.
  *
  * @author ben.manes@gmail.com (Ben Manes)
  */
 @Isolated
+@Tag(ShardedTestFilter.UNSHARDED)
 @CheckMaxLogLevel(DEBUG)
 @SuppressFBWarnings("NPMC_NON_PRODUCTIVE_METHOD_CALL")
 final class MultiThreadedTest {

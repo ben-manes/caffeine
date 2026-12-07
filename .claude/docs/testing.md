@@ -93,7 +93,10 @@ Processed by `Options.java`. Case-insensitive enum matching.
 -PshardCount=40 -PshardIndex=0
 ```
 
-`ShardedTestFilter` partitions at method granularity (FarmHash) for balanced CI.
+`ShardedTestFilter` partitions at method granularity (FarmHash) for balanced CI. A class tagged
+`ShardedTestFilter.UNSHARDED` is left out of every shard and gets its own CI suite in
+`.github/workflows/build.yml`, so that it runs alone in a fresh JVM; `MultiThreadedTest` is the
+only one (see [Inline mocks slow the whole JVM](#inline-mocks-slow-the-whole-jvm)).
 
 ## Assertion Patterns
 
@@ -230,9 +233,11 @@ The inline mock maker retransforms a mocked or spied class and its superclasses,
 lasts for the rest of the JVM: every later call to their methods, on any instance and from any
 test in that shard, first looks up whether the receiver is a mock. Spying a test double such as
 `FakeBuffer` costs nothing elsewhere, but mocking `BoundedLocalCache` (as `TimerWheelTest` does)
-or spying a node instruments the cache's hot path. In the CI shard that runs
+or spying a node instruments the cache's hot path. In the CI shard that ran
 `MultiThreadedTest.concurrent_expiryWrite` on JDK 27, that lookup took 57% of the JVM's CPU
-samples, and the test was about ten times slower there than alone.
+samples, and its unbounded cells took 37-78 s there against at most 5.4 s alone, past its
+timeout on a slow runner. A test that saturates the CPUs to look for races therefore runs in
+its own JVM: tag the class `ShardedTestFilter.UNSHARDED` and add a suite for it to the workflow.
 
 ### Thread state polling for race coordination
 
@@ -372,12 +377,10 @@ final class EvictionFrayTest {
   `runConcurrently(nThreads, task)` starts the task on every thread at once and rethrows the
   first failure after all of them finish. Run a background task as
   `CompletableFuture.runAsync(task, executor)` and assert its future: an assertion in a task
-  that nothing joins cannot fail the test. `runTest` fails a cell whose threads run past 300 s,
-  a bound for a hang rather than for speed. How long a cell takes depends on what ran before it
-  in the JVM (see [Inline mocks slow the whole JVM](#inline-mocks-slow-the-whole-jvm)): on JDK 27
-  `concurrent_expiryWrite`'s unbounded cells took at most 5.4 s alone on a CI runner but 37-78 s
-  in their shard, and a slow runner doubles that. A timed-out cell's threads keep running into
-  the next cell
+  that nothing joins cannot fail the test. `runTest` fails a cell whose threads run past 60 s,
+  a bound for a hang rather than for speed: alone in its JVM, `MultiThreadedTest`'s slowest cell
+  takes 5 s on CI's JDK 11 and 8 s on JDK 27. A timed-out cell's threads keep running into the
+  next cell
 - **`FakeTicker`** (Guava) — `advance(Duration)` for time control
 - **Validation annotations**: `@CheckNoEvictions`, `@CheckMaxLogLevel(WARN)`,
   `@CheckNoStats`
