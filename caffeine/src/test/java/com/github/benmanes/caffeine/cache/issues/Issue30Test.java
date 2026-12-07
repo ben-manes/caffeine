@@ -38,7 +38,6 @@ import org.junit.jupiter.api.AutoClose;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.junit.jupiter.api.parallel.Isolated;
 
 import com.github.benmanes.caffeine.cache.AsyncCacheLoader;
 import com.github.benmanes.caffeine.cache.AsyncCacheSubject;
@@ -46,6 +45,7 @@ import com.github.benmanes.caffeine.cache.AsyncLoadingCache;
 import com.github.benmanes.caffeine.cache.CacheValidationInterceptor;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.testing.FutureSubject;
+import com.google.common.testing.FakeTicker;
 
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 
@@ -59,7 +59,6 @@ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
  * @author yurgis2
  * @author ben.manes@gmail.com (Ben Manes)
  */
-@Isolated
 @TestInstance(PER_CLASS)
 @ExtendWith(CacheValidationInterceptor.class)
 final class Issue30Test {
@@ -84,16 +83,18 @@ final class Issue30Test {
   private final ExecutorService executor = Executors.newFixedThreadPool(N_THREADS);
 
   @RepeatedTest(100)
-  void expiration() throws InterruptedException {
+  void expiration() {
+    var ticker = new FakeTicker();
     var source = new ConcurrentHashMap<String, String>();
     var lastLoad = new ConcurrentHashMap<String, Instant>();
     AsyncLoadingCache<String, String> cache = Caffeine.newBuilder()
         .expireAfterWrite(Duration.ofMillis(TTL))
+        .ticker(ticker::read)
         .executor(executor)
         .buildAsync(new Loader(source, lastLoad));
     initialValues(cache, source, lastLoad);
-    firstUpdate(cache, source);
-    secondUpdate(cache, source);
+    firstUpdate(cache, source, ticker);
+    secondUpdate(cache, source, ticker);
     AsyncCacheSubject.assertThat(cache).isValid();
   }
 
@@ -107,36 +108,34 @@ final class Issue30Test {
     assertThat("should serve initial value", cache.get(B_KEY)).succeedsWith(B_ORIGINAL);
   }
 
-  @SuppressWarnings("PreferJavaTimeOverload")
   private static void firstUpdate(AsyncLoadingCache<String, String> cache,
-      ConcurrentMap<String, String> source) throws InterruptedException {
+      ConcurrentMap<String, String> source, FakeTicker ticker) {
     source.put(A_KEY, A_UPDATE_1);
     source.put(B_KEY, B_UPDATE_1);
 
     assertThat("should serve cached initial value", cache.get(A_KEY)).succeedsWith(A_ORIGINAL);
     assertThat("should serve cached initial value", cache.get(B_KEY)).succeedsWith(B_ORIGINAL);
 
-    Thread.sleep(EPSILON); // sleep for less than expiration
+    ticker.advance(Duration.ofMillis(EPSILON)); // advance less than the expiration
     assertThat("still serve cached initial value", cache.get(A_KEY)).succeedsWith(A_ORIGINAL);
     assertThat("still serve cached initial value", cache.get(B_KEY)).succeedsWith(B_ORIGINAL);
 
-    Thread.sleep(TTL + EPSILON); // sleep until expiration
+    ticker.advance(Duration.ofMillis(TTL + EPSILON)); // advance until expiration
     assertThat("now serve first updated value", cache.get(A_KEY)).succeedsWith(A_UPDATE_1);
     await().untilAsserted(() -> {
       assertThat("now serve first updated value", cache.get(B_KEY)).succeedsWith(B_UPDATE_1);
     });
   }
 
-  @SuppressWarnings("PreferJavaTimeOverload")
   private static void secondUpdate(AsyncLoadingCache<String, String> cache,
-      ConcurrentMap<String, String> source) throws InterruptedException {
+      ConcurrentMap<String, String> source, FakeTicker ticker) {
     source.put(A_KEY, A_UPDATE_2);
     source.put(B_KEY, B_UPDATE_2);
 
     assertThat("serve cached second updated value", cache.get(A_KEY)).succeedsWith(A_UPDATE_1);
     assertThat("serve cached second updated value", cache.get(B_KEY)).succeedsWith(B_UPDATE_1);
 
-    Thread.sleep(EPSILON); // sleep for less than expiration
+    ticker.advance(Duration.ofMillis(EPSILON)); // advance less than the expiration
     assertThat("serve cached second updated value", cache.get(A_KEY)).succeedsWith(A_UPDATE_1);
     assertThat("serve cached second updated value", cache.get(B_KEY)).succeedsWith(B_UPDATE_1);
   }

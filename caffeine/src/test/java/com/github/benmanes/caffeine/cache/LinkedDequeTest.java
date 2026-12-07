@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.spy;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -144,9 +145,12 @@ final class LinkedDequeTest {
   private static void checkMoveToFront(LinkedDeque<LinkedValue> deque,
       @Nullable LinkedValue element) {
     assertThat(element).isNotNull();
+    var expected = new ArrayDeque<>(deque);
+    expected.removeFirstOccurrence(element);
+    expected.addFirst(element);
     deque.moveToFront(element);
-    assertThat(deque).hasSize(SIZE);
-    assertThat(deque.peekFirst()).isEqualTo(element);
+    assertThat(deque).containsExactlyElementsIn(expected).inOrder();
+    assertAbout(LinkedDequeSubject.deque()).that(deque).isValid();
   }
 
   @ParameterizedTest @MethodSource("full")
@@ -167,9 +171,12 @@ final class LinkedDequeTest {
   private static void checkMoveToBack(LinkedDeque<LinkedValue> deque,
       @Nullable LinkedValue element) {
     assertThat(element).isNotNull();
+    var expected = new ArrayDeque<>(deque);
+    expected.removeFirstOccurrence(element);
+    expected.addLast(element);
     deque.moveToBack(element);
-    assertThat(deque).hasSize(SIZE);
-    assertThat(deque.getLast()).isEqualTo(element);
+    assertThat(deque).containsExactlyElementsIn(expected).inOrder();
+    assertAbout(LinkedDequeSubject.deque()).that(deque).isValid();
   }
 
   /* --------------- First / Last --------------- */
@@ -691,7 +698,13 @@ final class LinkedDequeTest {
   }
 
   @ParameterizedTest @MethodSource("full")
-  void remove_withPopulated(LinkedDeque<LinkedValue> deque) {
+  void removeAll_withAbsent(LinkedDeque<LinkedValue> deque) {
+    assertThat(deque.removeAll(List.of(new LinkedValue(SIZE)))).isFalse();
+    assertThat(deque).hasSize(SIZE);
+  }
+
+  @ParameterizedTest @MethodSource("full")
+  void removeAll_withPopulated(LinkedDeque<LinkedValue> deque) {
     var first = requireNonNull(deque.peekFirst());
     assertThat(deque.removeAll(List.of(first))).isTrue();
     assertThat(deque.contains(first)).isFalse();

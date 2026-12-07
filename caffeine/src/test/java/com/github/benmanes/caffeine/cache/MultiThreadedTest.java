@@ -55,6 +55,7 @@ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 @CheckMaxLogLevel(DEBUG)
 @SuppressFBWarnings("NPMC_NON_PRODUCTIVE_METHOD_CALL")
 final class MultiThreadedTest {
+  private static final Duration CLOCK_STEP = Duration.ofNanos(250_000);
 
   @ParameterizedTest
   @CacheSpec(implementation = Implementation.Caffeine,
@@ -149,6 +150,9 @@ final class MultiThreadedTest {
           if ((random & 255) == 0) {
             SerializableTester.reserialize(cache);
           }
+        },
+        key -> { // moves the clock so that entries expire and refresh while the threads run
+          context.ticker().advance(CLOCK_STEP);
         },
 
         // Map

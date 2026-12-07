@@ -139,11 +139,14 @@ final class StripedBufferTest {
     assertThat(buffer.offer(ELEMENT)).isEqualTo(SUCCESS);
 
     @Var boolean success = false;
+    @Var boolean failed = false;
     for (int i = 0; i < 64; i++) {
       int result = buffer.offer(ELEMENT);
       success |= (result == SUCCESS);
+      failed |= (result == FAILED);
     }
     assertThat(success).isTrue();
+    assertThat(failed).isTrue();
     assertThat(buffer.reads()).isEqualTo(0);
     assertThat(buffer.writes()).isGreaterThan(1);
     assertThat(buffer.table).asList().contains(null);

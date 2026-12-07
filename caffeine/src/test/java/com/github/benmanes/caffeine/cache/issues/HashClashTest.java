@@ -24,8 +24,11 @@ import org.junit.jupiter.params.ParameterizedTest;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.CacheSpec;
+import com.github.benmanes.caffeine.cache.CacheSpec.CacheWeigher;
+import com.github.benmanes.caffeine.cache.CacheSpec.Implementation;
 import com.github.benmanes.caffeine.cache.CacheSpec.Maximum;
 import com.github.benmanes.caffeine.cache.CacheSpec.Population;
+import com.github.benmanes.caffeine.cache.CacheSpec.ReferenceType;
 import com.github.benmanes.caffeine.cache.CacheSpec.Stats;
 
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
@@ -46,7 +49,9 @@ final class HashClashTest {
 
   @ParameterizedTest
   @SuppressWarnings({"CheckReturnValue", "ResultOfMethodCallIgnored"})
-  @CacheSpec(population = Population.EMPTY, maximumSize = Maximum.ONE_FIFTY, stats = Stats.ENABLED)
+  @CacheSpec(implementation = Implementation.Caffeine, keys = ReferenceType.STRONG,
+      weigher = {CacheWeigher.DISABLED, CacheWeigher.TEN}, population = Population.EMPTY,
+      maximumSize = Maximum.ONE_FIFTY, stats = Stats.ENABLED)
   void clash(Cache<Long, Long> cache) {
     for (long j = 0; j < 300; ++j) {
       cache.get(1L, identity());

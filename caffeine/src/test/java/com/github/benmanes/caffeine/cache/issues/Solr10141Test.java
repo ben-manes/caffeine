@@ -66,15 +66,21 @@ final class Solr10141Test {
     var hits = new AtomicLong();
     var inserts = new AtomicLong();
     var removals = new AtomicLong();
+    var failed = new ConcurrentLinkedQueue<Throwable>();
 
+    // The cache logs and swallows a listener's exception, so the listener records its own
+    // failures where the test checks them
     RemovalListener<Long, Val> listener = (k, v, removalCause) -> {
-      assertThat(v).isNotNull();
-      assertThat(v.key).isEqualTo(k);
-      if (!v.live.compareAndSet(/* expectedValue= */ true, /* newValue= */ false)) {
-        throw new IllegalStateException(String.format(US,
-            "listener called more than once! k=%s, v=%s, removalCause=%s", k, v, removalCause));
+      try {
+        assertThat(v).isNotNull();
+        assertThat(v.key).isEqualTo(k);
+        boolean first = v.live.compareAndSet(/* expectedValue= */ true, /* newValue= */ false);
+        assertWithMessage("listener called more than once! k=%s, v=%s, removalCause=%s",
+            k, v, removalCause).that(first).isTrue();
+        removals.incrementAndGet();
+      } catch (Throwable t) {
+        failed.add(t);
       }
-      removals.incrementAndGet();
     };
 
     Cache<Long, Val> cache = Caffeine.newBuilder()
@@ -84,7 +90,6 @@ final class Solr10141Test {
         .build();
     var lastBlock = new AtomicLong();
     var maxObservedSize = new AtomicLong();
-    var failed = new ConcurrentLinkedQueue<Throwable>();
     Threads.runConcurrently(NUM_THREADS, new Runnable() {
       @Override public void run() {
         try {
@@ -142,14 +147,19 @@ final class Solr10141Test {
     var removals = new AtomicLong();
     var failed = new ConcurrentLinkedQueue<Throwable>();
 
+    // The cache logs and swallows a listener's exception, so the listener records its own
+    // failures where the test checks them
     RemovalListener<Long, Val> listener = (k, v, removalCause) -> {
-      assertThat(v).isNotNull();
-      assertThat(v.key).isEqualTo(k);
-      if (!v.live.compareAndSet(/* expectedValue= */ true, /* newValue= */ false)) {
-        throw new IllegalStateException(String.format(US,
-            "listener called more than once! k=%s, v=%s, removalCause=%s", k, v, removalCause));
+      try {
+        assertThat(v).isNotNull();
+        assertThat(v.key).isEqualTo(k);
+        boolean first = v.live.compareAndSet(/* expectedValue= */ true, /* newValue= */ false);
+        assertWithMessage("listener called more than once! k=%s, v=%s, removalCause=%s",
+            k, v, removalCause).that(first).isTrue();
+        removals.incrementAndGet();
+      } catch (Throwable t) {
+        failed.add(t);
       }
-      removals.incrementAndGet();
     };
 
     Cache<Long, Val> cache = Caffeine.newBuilder()

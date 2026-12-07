@@ -20,6 +20,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.Uninterruptibles.awaitUninterruptibly;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.util.ArrayList;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -30,6 +31,7 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
 import com.github.benmanes.caffeine.testing.Threads;
+import com.google.errorprone.annotations.Var;
 
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 
@@ -140,15 +142,17 @@ final class MpscGrowableArrayQueueTest {
   @Test
   void poll_whenPopulated() {
     var queue = makePopulated(POPULATED_SIZE);
-    assertThat(queue.poll()).isNotNull();
+    assertThat(queue.poll()).isEqualTo(0);
     assertThat(queue).hasSize(POPULATED_SIZE - 1);
   }
 
   @Test
-  @SuppressWarnings("StatementWithEmptyBody")
   void poll_toEmpty() {
     var queue = makePopulated(FULL_SIZE);
-    while (queue.poll() != null) { /* consume */ }
+    for (int i = 0; i < FULL_SIZE; i++) {
+      assertThat(queue.poll()).isEqualTo(i);
+    }
+    assertThat(queue.poll()).isNull();
     assertThat(queue).isEmpty();
   }
 
@@ -161,15 +165,17 @@ final class MpscGrowableArrayQueueTest {
   @Test
   void relaxedPoll_whenPopulated() {
     var queue = makePopulated(POPULATED_SIZE);
-    assertThat(queue.relaxedPoll()).isNotNull();
+    assertThat(queue.relaxedPoll()).isEqualTo(0);
     assertThat(queue).hasSize(POPULATED_SIZE - 1);
   }
 
   @Test
-  @SuppressWarnings("StatementWithEmptyBody")
   void relaxedPoll_toEmpty() {
     var queue = makePopulated(FULL_SIZE);
-    while (queue.relaxedPoll() != null) { /* consume */ }
+    for (int i = 0; i < FULL_SIZE; i++) {
+      assertThat(queue.relaxedPoll()).isEqualTo(i);
+    }
+    assertThat(queue.relaxedPoll()).isNull();
     assertThat(queue).isEmpty();
   }
 
@@ -184,7 +190,7 @@ final class MpscGrowableArrayQueueTest {
   @Test
   void peek_whenPopulated() {
     var queue = makePopulated(POPULATED_SIZE);
-    assertThat(queue.peek()).isNotNull();
+    assertThat(queue.peek()).isEqualTo(0);
     assertThat(queue).hasSize(POPULATED_SIZE);
   }
 
@@ -192,9 +198,8 @@ final class MpscGrowableArrayQueueTest {
   void peek_toEmpty() {
     var queue = makePopulated(FULL_SIZE);
     for (int i = 0; i < FULL_SIZE; i++) {
-      assertThat(queue.peek()).isNotNull();
-      var item = queue.poll();
-      assertThat(item).isNotNull();
+      assertThat(queue.peek()).isEqualTo(i);
+      assertThat(queue.poll()).isEqualTo(i);
     }
     assertThat(queue.peek()).isNull();
   }
@@ -208,7 +213,7 @@ final class MpscGrowableArrayQueueTest {
   @Test
   void relaxedPeek_whenPopulated() {
     var queue = makePopulated(POPULATED_SIZE);
-    assertThat(queue.relaxedPeek()).isNotNull();
+    assertThat(queue.relaxedPeek()).isEqualTo(0);
     assertThat(queue).hasSize(POPULATED_SIZE);
   }
 
@@ -216,9 +221,8 @@ final class MpscGrowableArrayQueueTest {
   void relaxedPeek_toEmpty() {
     var queue = makePopulated(FULL_SIZE);
     for (int i = 0; i < FULL_SIZE; i++) {
-      assertThat(queue.relaxedPeek()).isNotNull();
-      var item = queue.poll();
-      assertThat(item).isNotNull();
+      assertThat(queue.relaxedPeek()).isEqualTo(i);
+      assertThat(queue.poll()).isEqualTo(i);
     }
     assertThat(queue.relaxedPeek()).isNull();
   }
@@ -260,6 +264,7 @@ final class MpscGrowableArrayQueueTest {
   void oneProducer_oneConsumer() {
     var queue = makePopulated(0);
     var latch = new CountDownLatch(2);
+    var polled = new ArrayList<Integer>(PRODUCE);
     var producer = CompletableFuture.runAsync(() -> {
       latch.countDown();
       awaitUninterruptibly(latch);
@@ -271,10 +276,17 @@ final class MpscGrowableArrayQueueTest {
       latch.countDown();
       awaitUninterruptibly(latch);
       for (int i = 0; i < PRODUCE; i++) {
-        while (queue.poll() == null) { /* consume */ }
+        @Var Integer e;
+        while ((e = queue.poll()) == null) { /* consume */ }
+        polled.add(e);
       }
     }, executor);
-    CompletableFuture.allOf(producer, consumer).join();
+
+    // Checked after the join, so a failed check cannot stop the consumer while the producer spins
+    // on a full queue; the bound turns a lost element into a failure rather than a hang
+    CompletableFuture.allOf(producer, consumer).orTimeout(1, TimeUnit.MINUTES).join();
+    assertThat(polled).hasSize(PRODUCE);
+    assertThat(polled).isInStrictOrder();
     assertThat(queue).isEmpty();
   }
 

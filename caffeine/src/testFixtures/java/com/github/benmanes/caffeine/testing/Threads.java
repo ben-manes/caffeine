@@ -42,7 +42,9 @@ import java.util.stream.IntStream;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.event.Level;
 
+import com.github.valfirst.slf4jtest.TestLoggerFactory;
 import com.google.common.base.Stopwatch;
 import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableList;
@@ -106,7 +108,10 @@ public final class Threads {
     }
   }
 
-  /** Runs the operations on random keys from many threads, failing if one throws or they hang. */
+  /**
+   * Runs the operations on random keys from many threads, failing if one throws or logs above
+   * {@code DEBUG}, or they hang.
+   */
   public static void runTest(ImmutableList<Consumer<Int>> operations) {
     var failures = new ConcurrentLinkedQueue<String>();
     var thrasher = new Thrasher(failures, operations);
@@ -144,30 +149,6 @@ public final class Threads {
     fail("Spun forever", e);
   }
 
-  private static ImmutableList<ImmutableList<Int>> workingSets(int nThreads, int iterations) {
-    var keys = IntStream.range(0, iterations)
-        .map(i -> ThreadLocalRandom.current().nextInt(iterations / 100))
-        .mapToObj(Int::valueOf)
-        .collect(toImmutableList());
-    return shuffle(nThreads, keys);
-  }
-
-  /**
-   * Based on the passed in working set, creates N shuffled variants.
-   *
-   * @param samples the number of variants to create
-   * @param baseline the base working set to build from
-   */
-  private static <T> ImmutableList<ImmutableList<T>> shuffle(int samples, Collection<T> baseline) {
-    var workingSets = new ArrayList<ImmutableList<T>>(samples);
-    var workingSet = new ArrayList<>(baseline);
-    for (int i = 0; i < samples; i++) {
-      Collections.shuffle(workingSet);
-      workingSets.add(ImmutableList.copyOf(workingSet));
-    }
-    return ImmutableList.copyOf(workingSets);
-  }
-
   /** Executes operations against the cache to simulate random load. */
   private static final class Thrasher implements Runnable {
     private final ImmutableList<Consumer<Int>> operations;
@@ -184,6 +165,9 @@ public final class Threads {
 
     @Override
     public void run() {
+      // A pooled thread may still hold the log events of an earlier test
+      TestLoggerFactory.clear();
+
       int id = index.getAndIncrement();
       for (Int e : sets.get(id)) {
         var operation = operations.get(ThreadLocalRandom.current().nextInt(operations.size()));
@@ -195,6 +179,39 @@ public final class Threads {
           return;
         }
       }
+
+      // The cache logs, rather than throws, a problem that it catches, such as in maintenance
+      var logged = TestLoggerFactory.getLoggingEvents().stream()
+          .filter(event -> event.getLevel().toInt() > Level.DEBUG.toInt())
+          .collect(toImmutableList());
+      if (!logged.isEmpty()) {
+        failures.add(String.format(US, "Logged above DEBUG: %s", logged));
+      }
+    }
+
+    private static ImmutableList<ImmutableList<Int>> workingSets(int nThreads, int iterations) {
+      var keys = IntStream.range(0, iterations)
+          .map(i -> ThreadLocalRandom.current().nextInt(iterations / 100))
+          .mapToObj(Int::valueOf)
+          .collect(toImmutableList());
+      return shuffle(nThreads, keys);
+    }
+
+    /**
+     * Based on the passed in working set, creates N shuffled variants.
+     *
+     * @param samples the number of variants to create
+     * @param baseline the base working set to build from
+     */
+    private static <T> ImmutableList<ImmutableList<T>> shuffle(
+        int samples, Collection<T> baseline) {
+      var workingSets = new ArrayList<ImmutableList<T>>(samples);
+      var workingSet = new ArrayList<>(baseline);
+      for (int i = 0; i < samples; i++) {
+        Collections.shuffle(workingSet);
+        workingSets.add(ImmutableList.copyOf(workingSet));
+      }
+      return ImmutableList.copyOf(workingSets);
     }
   }
 }

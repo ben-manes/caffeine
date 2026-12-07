@@ -51,8 +51,12 @@ final class BoundedBufferTest {
       }
     });
     assertThat(invalid.get()).isNull();
-    assertThat(buffer.writes()).isGreaterThan(0);
-    assertThat(buffer.writes()).isEqualTo(buffer.size());
+
+    // The offers fill at least one stripe, and a drain reads every offer that was recorded
+    long[] read = new long[1];
+    buffer.drainTo(e -> read[0]++);
+    assertThat(read[0]).isEqualTo(buffer.writes());
+    assertThat(buffer.writes()).isAtLeast(BoundedBuffer.BUFFER_SIZE);
   }
 
   @Test

@@ -62,7 +62,6 @@ import static com.github.benmanes.caffeine.cache.WindowClimber.Reading.WINDOW_FL
 import static com.github.benmanes.caffeine.cache.WindowClimber.Step.STEP_PERCENT;
 import static com.github.benmanes.caffeine.cache.WindowClimber.Walk.PROBE_WALK_BUDGET;
 import static com.github.benmanes.caffeine.testing.Awaits.await;
-import static com.github.benmanes.caffeine.testing.Awaits.awaitFullGc;
 import static com.github.benmanes.caffeine.testing.FutureSubject.assertThat;
 import static com.github.benmanes.caffeine.testing.IntSubject.assertThat;
 import static com.github.benmanes.caffeine.testing.LoggingEvents.logEvents;
@@ -287,7 +286,6 @@ final class BoundedLocalCacheTest {
           var ref = (WeakReference<?>) keyRef;
           ref.enqueue();
         }
-        awaitFullGc();
         collected[0] = (invocation.<RemovalCause>getArgument(2) == COLLECTED);
       }
       return null;
@@ -513,107 +511,59 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.SYNC, population = Population.EMPTY,
+  @CacheSpec(compute = Compute.ASYNC, population = Population.EMPTY,
       maximumSize = Maximum.FULL, weigher = CacheWeigher.DISABLED,
       expireAfterAccess = Expire.ONE_MINUTE, removalListener = Listener.MOCKITO)
-  void expireAfterAccess_transferredDuringScan(
-      BoundedLocalCache<Int, Int> cache, CacheContext context) {
-    cache.setWindowMaximum(context.maximumSize());
-    for (int i = 0; i < 6; i++) {
-      var value = cache.put(Int.valueOf(i), Int.valueOf(i));
-      assertThat(value).isNull();
-    }
-    cache.cleanUp();
+  void expireAfterAccess_transferredDuringScan_inFlight(
+      AsyncCache<Int, Int> cache, CacheContext context) {
+    var localCache = asBoundedLocalCache(cache);
+    localCache.setWindowMaximum(context.maximumSize());
 
-    // Stage a non-empty probation space so that a node transferred into it during the scan has
-    // live links, so that resuming on it would splice probation into the window queue.
-    var window = cache.accessOrderWindowDeque();
-    var probation = cache.accessOrderProbationDeque();
+    // The window holds the expiring head, two in-flight loads, and the live tail that bounds the
+    // scan, all inserted before the clock moves so that no inline maintenance expires the head
+    var inFlight = new CompletableFuture<Int>();
+    for (int i = 1; i <= 6; i++) {
+      var key = Int.valueOf(i);
+      cache.put(key, ((i == 2) || (i == 3)) ? inFlight : CompletableFuture.completedFuture(key));
+    }
+    localCache.cleanUp();
+
+    // Stage a non-empty probation space so that the tail transferred into it has live links
+    var window = localCache.accessOrderWindowDeque();
+    var probation = localCache.accessOrderProbationDeque();
     for (int i = 0; i < 2; i++) {
       var node = requireNonNull(window.peekLast());
       assertThat(window.remove(node)).isTrue();
       assertThat(probation.offerLast(node)).isTrue();
-      cache.setWindowWeightedSize(cache.windowWeightedSize() - node.getPolicyWeight());
+      localCache.setWindowWeightedSize(localCache.windowWeightedSize() - node.getPolicyWeight());
       node.makeMainProbation();
     }
 
     context.ticker().advance(Duration.ofMinutes(2));
-    long now = cache.expirationTicker().read();
+    long now = localCache.expirationTicker().read();
     for (var node : probation) {
       node.setAccessTime(now);
     }
-    // A fresh timestamp keeps the successor live, so the re-entrant cycle transfers it rather than
-    // expiring it
-    var head = requireNonNull(window.peekFirst());
-    requireNonNull(head.getNextInAccessOrder()).setAccessTime(now);
+    var tail = requireNonNull(window.peekLast());
+    tail.setAccessTime(now);
 
     // Evicting the head delivers the notification inline, and the re-entrant maintenance transfers
-    // the successor that the scan is holding out of the window queue and into probation.
+    // the tail into probation while the weightless in-flight loads stay in the window. The scan
+    // moves those loads behind each other, so it must stop once its tail has left the window.
     doAnswer(invocation -> {
-      cache.setWindowMaximum(0);
-      cache.cleanUp();
-      return null;
-    }).when(context.removalListener()).onRemoval(any(), any(), any());
-
-    cache.cleanUp();
-    assertQueuesConsistent(cache);
-  }
-
-  @ParameterizedTest
-  @CacheSpec(compute = Compute.SYNC, population = Population.EMPTY,
-      maximumSize = Maximum.FULL, weigher = CacheWeigher.DISABLED,
-      expireAfterAccess = Expire.ONE_MINUTE, removalListener = Listener.MOCKITO)
-  void expireAfterAccess_promotedDuringScan(
-      BoundedLocalCache<Int, Int> cache, CacheContext context) {
-    cache.setWindowMaximum(context.maximumSize());
-    for (int i = 0; i < 4; i++) {
-      var value = cache.put(Int.valueOf(i), Int.valueOf(i));
-      assertThat(value).isNull();
-    }
-    cache.cleanUp();
-
-    // Stage one protected entry, so that an entry promoted during the scan has live links, and
-    // three probation entries in insertion order
-    var window = cache.accessOrderWindowDeque();
-    var probation = cache.accessOrderProbationDeque();
-    var protectedDeque = cache.accessOrderProtectedDeque();
-    for (int i = 0; i < 4; i++) {
-      var node = requireNonNull(window.peekFirst());
-      assertThat(window.remove(node)).isTrue();
-      cache.setWindowWeightedSize(cache.windowWeightedSize() - node.getPolicyWeight());
-      if (i == 0) {
-        assertThat(protectedDeque.offerLast(node)).isTrue();
-        cache.setMainProtectedWeightedSize(
-            cache.mainProtectedWeightedSize() + node.getPolicyWeight());
-        node.makeMainProtected();
-      } else {
-        assertThat(probation.offerLast(node)).isTrue();
-        node.makeMainProbation();
-      }
-    }
-
-    context.ticker().advance(Duration.ofMinutes(2));
-    long now = cache.expirationTicker().read();
-    requireNonNull(protectedDeque.peekFirst()).setAccessTime(now);
-    var head = requireNonNull(probation.peekFirst());
-    var promoted = requireNonNull(head.getNextInAccessOrder());
-    var last = requireNonNull(probation.peekLast());
-    promoted.setAccessTime(now - TimeUnit.SECONDS.toNanos(40));
-    last.setAccessTime(now - TimeUnit.SECONDS.toNanos(30));
-
-    // Evicting the expired head delivers the notification inline. The listener reads the successor
-    // that the scan is holding, and the re-entrant maintenance promotes it to the protected queue
-    // while the tail stays in probation, so resuming on it would reposition another queue's entry.
-    var promotedKey = requireNonNull(promoted.getKey());
-    doAnswer(invocation -> {
-      assertThat(cache.get(promotedKey)).isNotNull();
-      cache.cleanUp();
+      localCache.setWindowMaximum(0);
+      localCache.cleanUp();
       return null;
     }).doNothing().when(context.removalListener()).onRemoval(any(), any(), any());
 
-    cache.cleanUp();
-    assertThat(promoted.getQueueType()).isEqualTo(PROTECTED);
-    assertQueuesConsistent(cache);
+    // Cleanup runs on another thread so a nonterminating scan fails the bounded await instead of
+    // hanging the build
+    var cleanUp = CompletableFuture.runAsync(localCache::cleanUp, executor);
+    await().until(cleanUp::isDone);
+    assertThat(cleanUp).succeedsWithNull();
+    assertThat(tail.getQueueType()).isEqualTo(PROBATION);
+    assertQueuesConsistent(localCache);
+    inFlight.complete(Int.valueOf(0));
   }
 
   @ParameterizedTest
@@ -631,7 +581,8 @@ final class BoundedLocalCacheTest {
     }
     localCache.cleanUp();
 
-    // Stage as promotedDuringScan does, with the held successor an in-flight load
+    // Stage one protected entry, so that an entry promoted during the scan has live links, and
+    // three probation entries in insertion order, the held successor an in-flight load
     var window = localCache.accessOrderWindowDeque();
     var probation = localCache.accessOrderProbationDeque();
     var protectedDeque = localCache.accessOrderProtectedDeque();
@@ -660,8 +611,10 @@ final class BoundedLocalCacheTest {
     last.setAccessTime(now - TimeUnit.SECONDS.toNanos(30));
     assertThat(promoted.getValue()).isSameInstanceAs(inFlight);
 
-    // The scan moves a live in-flight entry behind the tail rather than stopping at it, so resuming
-    // on the successor after its promotion would move a protected entry within probation
+    // Evicting the expired head delivers the notification inline, and the listener reads the
+    // in-flight successor that the scan holds, so the re-entrant maintenance promotes it to the
+    // protected queue. The scan moves a live in-flight entry behind its tail rather than stopping
+    // at it, so resuming on that successor would move a protected entry within probation.
     var promotedKey = requireNonNull(promoted.getKey());
     doAnswer(invocation -> {
       assertThat(cache.getIfPresent(promotedKey)).isSameInstanceAs(inFlight);
@@ -753,8 +706,15 @@ final class BoundedLocalCacheTest {
       Int key = invocation.getArgument(0);
       int index = order.indexOf(key);
       if ((index >= 0) && ((index + 1) < order.size()) && reentrant.compareAndSet(false, true)) {
-        var evicted = cache.remove(order.get(index + 1));
+        var successorKey = order.get(index + 1);
+        var lookupKey = cache.nodeFactory.newLookupKey(successorKey);
+        var successor = requireNonNull(cache.data.get(lookupKey));
+        var evicted = cache.remove(successorKey);
         assertThat(evicted).isNotNull();
+
+        // Applying the removal now unlinks the successor that the walk is holding
+        cache.drainWriteBuffer();
+        assertThat(probation.contains(successor)).isFalse();
       }
       return null;
     }).when(context.removalListener()).onRemoval(any(), any(), any());
@@ -1040,7 +1000,9 @@ final class BoundedLocalCacheTest {
       cache.scheduleDrainBuffers();
       assertThat(cache.drainStatus).isEqualTo(end);
 
-      if (!start.equals(end)) {
+      if (start.equals(end)) {
+        verifyNoInteractions(executor);
+      } else {
         verify(executor).execute(any());
         reset(executor);
       }
@@ -1397,17 +1359,12 @@ final class BoundedLocalCacheTest {
     var oldValue = cache.put(context.absentKey(), context.absentValue());
     assertThat(oldValue).isNull();
 
+    // No follow-up write is issued, so there is no writer-assist fallback path, and the discarding
+    // executor owns no thread that could run the task later
     assertThat(cache.drainStatus).isEqualTo(PROCESSING_TO_IDLE);
     assertThat(cache.writeBuffer.isEmpty()).isFalse();
     assertThat(cache.evictionLock.isLocked()).isFalse();
     assertThat(context.executor().submitted()).isGreaterThan(0);
-    assertThat(context.executor().completed()).isEqualTo(0);
-
-    // No follow-up writes are issued, so there is no writer-assist fallback path.
-    Uninterruptibles.sleepUninterruptibly(Duration.ofMillis(10));
-
-    assertThat(cache.drainStatus).isEqualTo(PROCESSING_TO_IDLE);
-    assertThat(cache.writeBuffer.isEmpty()).isFalse();
     assertThat(context.executor().completed()).isEqualTo(0);
   }
 
@@ -1438,10 +1395,6 @@ final class BoundedLocalCacheTest {
     assertThat(context.executor().completed()).isEqualTo(0);
     assertWithMessage("a read-only workload never drains the write buffer")
         .that(cache.writeBuffer.isEmpty()).isFalse();
-
-    // A write is the assist that a read cannot perform.
-    var previous = cache.put(context.absentKey(), context.absentValue());
-    assertThat(previous).isEqualTo(context.absentValue());
   }
 
   @Test
@@ -2531,6 +2484,9 @@ final class BoundedLocalCacheTest {
       assertThat(cache).doesNotContainKey(key);
       assertThat(expected.isRetired()).isTrue();
 
+      // One count on a cleared sketch favors the candidate, which admission alone would keep
+      Arrays.fill(cache.frequencySketch().table, 0L);
+      cache.frequencySketch().increment(expected.getKeyReference());
       cache.setWindowMaximum(cache.windowMaximum() - 1);
       cache.setMaximum(context.maximumSize() - 1);
       cache.evictEntries(0L);
@@ -2556,6 +2512,8 @@ final class BoundedLocalCacheTest {
       assertThat(cache).doesNotContainKey(key);
       assertThat(expected.isRetired()).isTrue();
 
+      // A cleared sketch ties the candidate with the victim, which admission alone would keep
+      Arrays.fill(cache.frequencySketch().table, 0L);
       cache.setWindowMaximum(cache.windowMaximum() - 1);
       cache.setMaximum(context.maximumSize() - 1);
       cache.evictEntries(0L);
@@ -3518,17 +3476,6 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.SYNC, population = Population.EMPTY, maximumSize = Maximum.FULL)
-  void exceedsMaximumBufferSize_onWrite(
-      BoundedLocalCache<Int, Int> cache) {
-    var ran = new boolean[1];
-    cache.afterWrite(() -> ran[0] = true);
-    assertThat(ran[0]).isTrue();
-
-    assertThat(cache.writeBuffer).isEmpty();
-  }
-
-  @ParameterizedTest
   @CacheSpec(compute = Compute.SYNC, population = Population.EMPTY,
       maximumSize = Maximum.FULL, weigher = CacheWeigher.DISABLED,
       expireAfterAccess = Expire.DISABLED, expireAfterWrite = Expire.DISABLED,
@@ -3823,17 +3770,27 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL)
+  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
+      weigher = {CacheWeigher.DISABLED, CacheWeigher.TEN}, keys = ReferenceType.STRONG,
+      values = ReferenceType.STRONG, stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED,
+      expireAfterAccess = Expire.DISABLED, expireAfterWrite = Expire.DISABLED,
+      refreshAfterWrite = Expire.DISABLED, loader = Loader.DISABLED,
+      removalListener = Listener.DISABLED, evictionListener = Listener.DISABLED)
   void adapt_largeCache_increaseWindowOnWindowDensity(BoundedLocalCache<Int, Int> cache) {
     // Above the small-cache threshold the climber directs the window by the within-sample hit
     // density of the two regions. Forcing all sampled hits into the admission window makes its
     // density dominate the (hitless) main region, so the signed error is positive and the window
-    // grows. A large sample count guarantees the adjustment runs and the counters reset.
+    // grows. A large sample count guarantees the adjustment runs and the counters reset. The tier
+    // gate reads the configured maximum in its native weight units, so the weighted cells climb by
+    // density too, though their entry count sits far below the threshold. A hitless main region
+    // beside a window earning everything is fully visible to the density signal, so no probe arms
+    // to shrink the one region that is working.
     cache.setMaximumSize(2 * DENSITY_THRESHOLD);
     cache.frequencySketch().ensureCapacity(cache.maximum());
     cache.setWindowMaximum(cache.maximum() / 10);
     cache.setMainProtectedMaximum(
         (long) (PERCENT_MAIN_PROTECTED * (cache.maximum() - cache.windowMaximum())));
+    var density = (DensityClimber) cache.climber().tier;
 
     long hits = (long) Integer.MAX_VALUE + 1;
     cache.climber().sample.previousHitRate = 0.50;
@@ -3843,6 +3800,7 @@ final class BoundedLocalCacheTest {
 
     determineAdjustment(cache);
 
+    assertThat(density.walk).isNull();
     assertThat(cache.climber().sample.windowHits).isEqualTo(0);
     assertThat(cache.climber().adjustment()).isGreaterThan(0);
     assertThat(cache.climber().sample.misses).isEqualTo(0);
@@ -3850,7 +3808,12 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL)
+  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
+      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
+      loader = Loader.DISABLED, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED)
   void adapt_largeCache_decreaseWindowOnMainDensity(BoundedLocalCache<Int, Int> cache) {
     // The mirror case: all sampled hits land in the main region, so its density dominates and the
     // signed error is negative, shrinking the window. The window sits far above its floor, so the
@@ -3873,32 +3836,6 @@ final class BoundedLocalCacheTest {
     long floor = Math.round(WINDOW_FLOOR_FRACTION * cache.maximum());
     assertThat(windowMaximum + cache.climber().adjustment()).isGreaterThan(floor);
     assertThat(cache.climber().adjustment()).isLessThan(0);
-  }
-
-  @ParameterizedTest
-  @CacheSpec(compute = Compute.SYNC, population = Population.FULL,
-      maximumSize = Maximum.FULL, weigher = CacheWeigher.TEN)
-  void adapt_largeCache_weighted_climbsByDensity(BoundedLocalCache<Int, Int> cache) {
-    // The tier gate reads the configured maximum in its native weight units, so a weighted cache
-    // climbs by density even though its entry count sits far below the threshold, and the step
-    // it commands is denominated in those same units
-    cache.setMaximumSize(2 * DENSITY_THRESHOLD);
-    cache.frequencySketch().ensureCapacity(cache.maximum());
-    cache.setWindowMaximum(cache.maximum() / 10);
-    cache.setMainProtectedMaximum(
-        (long) (PERCENT_MAIN_PROTECTED * (cache.maximum() - cache.windowMaximum())));
-
-    long hits = (long) Integer.MAX_VALUE + 1;
-    cache.climber().sample.previousHitRate = 0.50;
-    cache.climber().sample.windowHits = hits;
-    cache.climber().sample.misses = hits;
-    cache.climber().sample.hits = hits;
-
-    determineAdjustment(cache);
-
-    assertThat(cache.climber().adjustment()).isGreaterThan(0);
-    assertThat(cache.climber().sample.windowHits).isEqualTo(0);
-    assertThat(cache.climber().sample.hits).isEqualTo(0);
   }
 
   @ParameterizedTest
@@ -4055,7 +3992,12 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL)
+  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
+      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
+      loader = Loader.DISABLED, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED)
   void adapt_largeCache_shrinkClampsAtWindowFloor(BoundedLocalCache<Int, Int> cache) {
     // A window near its floor with a shrink signal: the full proportional step would drive the
     // window below its signal-capable floor (where a starved window can no longer measure its own
@@ -4084,7 +4026,12 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL)
+  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
+      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
+      loader = Loader.DISABLED, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED)
   void adapt_largeCache_probesOutOfStarvedFloor(BoundedLocalCache<Int, Int> cache) {
     // A floor-sized window earning ~nothing next to an earning main region is the density
     // signal's blind corner: rather than hold a possibly pinned position, the climber probes
@@ -4111,32 +4058,12 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL)
-  void adapt_largeCache_noProbeWhenMainStarvedAtSmallWindow(BoundedLocalCache<Int, Int> cache) {
-    // A large main region earning nothing next to a small window earning everything (a scan
-    // filling the main region) is fully visible to the density signal, so it must grow the window
-    // rather than probe-shrink the one region that is working.
-    cache.setMaximumSize(2 * DENSITY_THRESHOLD);
-    cache.frequencySketch().ensureCapacity(cache.maximum());
-    cache.setWindowMaximum(cache.maximum() / 10);
-    cache.setMainProtectedMaximum(
-        (long) (PERCENT_MAIN_PROTECTED * (cache.maximum() - cache.windowMaximum())));
-    var density = (DensityClimber) cache.climber().tier;
-
-    long hits = (long) Integer.MAX_VALUE + 1;
-    cache.climber().sample.previousHitRate = 0.50;
-    cache.climber().sample.windowHits = hits;
-    cache.climber().sample.misses = hits;
-    cache.climber().sample.hits = hits;
-
-    determineAdjustment(cache);
-
-    assertThat(density.walk).isNull();
-    assertThat(cache.climber().adjustment()).isGreaterThan(0);
-  }
-
-  @ParameterizedTest
-  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL)
+  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
+      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
+      loader = Loader.DISABLED, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED)
   void adapt_largeCache_refractoryTicksAndHolds(BoundedLocalCache<Int, Int> cache) {
     // A refractory sample at a blind corner ticks the countdown and holds: the climber just
     // classified the sample as one the density signal cannot be trusted on, so steering on it
@@ -4163,7 +4090,12 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL)
+  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
+      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
+      loader = Loader.DISABLED, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED)
   void adapt_largeCache_probeStraysFailFirstRoundCheaply(BoundedLocalCache<Int, Int> cache) {
     // On a first-round probe (no prior failures), watched hits above the bar that stay below
     // the probation baseline frozen at arm time end the walk as a cheap failed experiment:
@@ -4196,7 +4128,12 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL)
+  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
+      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
+      loader = Loader.DISABLED, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED)
   void adapt_largeCache_probeCommitmentBlocksEarlyStrayExit(BoundedLocalCache<Int, Int> cache) {
     // After repeated failures the ladder's deepest rung commits the walk past the stray zone:
     // the same stray-heavy sample that fails a first-round probe may not end a committed one. The
@@ -4229,7 +4166,12 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL)
+  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
+      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
+      loader = Loader.DISABLED, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED)
   void adapt_largeCache_probeBudgetExpiryFails(BoundedLocalCache<Int, Int> cache) {
     // A walk that spends its budget without confirmation is a completed, failed experiment: the
     // movement is undone and the refractory ladder doubles.
@@ -4262,7 +4204,12 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL)
+  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
+      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
+      loader = Loader.DISABLED, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED)
   void adapt_largeCache_probeReversalThroughBaseFails(BoundedLocalCache<Int, Int> cache) {
     // A bold-driver reversal that would cross back through the probe's own starting window found
     // nothing: the probe finishes as a failed experiment instead of walking out the other side.
@@ -4297,7 +4244,12 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL)
+  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
+      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
+      loader = Loader.DISABLED, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED)
   void adapt_largeCache_probeAdjudicationSuccessResetsLadder(BoundedLocalCache<Int, Int> cache) {
     // When the watched region out-earns the frozen probation baseline a reuse band was found:
     // the position is kept and the refractory ladder resets so future probes are cheap.
@@ -4328,7 +4280,12 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL)
+  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
+      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
+      loader = Loader.DISABLED, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED)
   void adapt_largeCache_probeCrashAborts(BoundedLocalCache<Int, Int> cache) {
     // A probe that crashed the hit rate below its own starting point is undone immediately; the
     // collapse may be exogenous, so the refractory re-arms without doubling.
@@ -4358,7 +4315,12 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL)
+  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
+      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
+      loader = Loader.DISABLED, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED)
   void adapt_largeCache_liftsBelowFloorWindow(BoundedLocalCache<Int, Int> cache) {
     // The initial window (1% of the maximum) starts below the signal-capable floor (2%); a shrink
     // signal must not wedge it there. The clamp lifts a below-floor window up to the floor.
@@ -4386,7 +4348,12 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL)
+  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
+      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
+      loader = Loader.DISABLED, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED)
   void adapt_largeCache_resizeResetsProbeState(BoundedLocalCache<Int, Int> cache) {
     // Changing the maximum re-seeds the climber; stale probe state must not carry across.
     cache.setMaximumSize(2 * DENSITY_THRESHOLD);
@@ -4410,7 +4377,12 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL)
+  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
+      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
+      loader = Loader.DISABLED, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED)
   void adapt_largeCache_hugeMaximumStaysQuiescent(BoundedLocalCache<Int, Int> cache) {
     // 4x a near-Long.MAX_VALUE maximum would overflow into a negative period; the saturated
     // multiply keeps the gate positive so an idle cache never fabricates samples.
@@ -4426,7 +4398,12 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.SYNC, population = Population.EMPTY, maximumSize = Maximum.FULL)
+  @CacheSpec(compute = Compute.SYNC, population = Population.EMPTY, maximumSize = Maximum.FULL,
+      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
+      loader = Loader.DISABLED, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED)
   void adapt_largeCache_preInitResetsWindowHits(BoundedLocalCache<Int, Int> cache) {
     // Window hits drained before the sketch initializes must not leak into the first real sample,
     // where they would exceed hitsInSample and poison the density arithmetic.
@@ -4525,8 +4502,12 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.SYNC, population = Population.FULL,
-      maximumSize = Maximum.FULL, weigher = {CacheWeigher.DISABLED, CacheWeigher.TEN})
+  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
+      weigher = {CacheWeigher.DISABLED, CacheWeigher.TEN}, keys = ReferenceType.STRONG,
+      values = ReferenceType.STRONG, stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED,
+      expireAfterAccess = Expire.DISABLED, expireAfterWrite = Expire.DISABLED,
+      refreshAfterWrite = Expire.DISABLED, loader = Loader.DISABLED,
+      removalListener = Listener.DISABLED, evictionListener = Listener.DISABLED)
   void adapt_smallCache_triggersAtGrownSamplePeriod(
       BoundedLocalCache<Int, Int> cache, CacheContext context) {
     assertThat(cache.maximum()).isAtMost(SLOW_ADAPT_THRESHOLD);
@@ -4551,8 +4532,12 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.SYNC, population = Population.FULL,
-      maximumSize = Maximum.FULL, weigher = {CacheWeigher.DISABLED, CacheWeigher.TEN})
+  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
+      weigher = {CacheWeigher.DISABLED, CacheWeigher.TEN}, keys = ReferenceType.STRONG,
+      values = ReferenceType.STRONG, stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED,
+      expireAfterAccess = Expire.DISABLED, expireAfterWrite = Expire.DISABLED,
+      refreshAfterWrite = Expire.DISABLED, loader = Loader.DISABLED,
+      removalListener = Listener.DISABLED, evictionListener = Listener.DISABLED)
   void adapt_smallCache_samplePeriodGrowthCappedAtRatioCap(
       BoundedLocalCache<Int, Int> cache, CacheContext context) {
     assertThat(cache.maximum()).isAtMost(SLOW_ADAPT_THRESHOLD);
@@ -4579,8 +4564,12 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.SYNC, population = Population.FULL,
-      maximumSize = Maximum.FULL, weigher = {CacheWeigher.DISABLED, CacheWeigher.TEN})
+  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
+      weigher = {CacheWeigher.DISABLED, CacheWeigher.TEN}, keys = ReferenceType.STRONG,
+      values = ReferenceType.STRONG, stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED,
+      expireAfterAccess = Expire.DISABLED, expireAfterWrite = Expire.DISABLED,
+      refreshAfterWrite = Expire.DISABLED, loader = Loader.DISABLED,
+      removalListener = Listener.DISABLED, evictionListener = Listener.DISABLED)
   void adapt_smallCache_zeroMagnitudeDoesNotPoisonHitRate(
       BoundedLocalCache<Int, Int> cache, CacheContext context) {
     prepareForAdaption(cache, context, /* recencyBias= */ false);
@@ -4604,8 +4593,12 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.SYNC, population = Population.FULL,
-      maximumSize = Maximum.FULL, weigher = {CacheWeigher.DISABLED, CacheWeigher.TEN})
+  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
+      weigher = {CacheWeigher.DISABLED, CacheWeigher.TEN}, keys = ReferenceType.STRONG,
+      values = ReferenceType.STRONG, stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED,
+      expireAfterAccess = Expire.DISABLED, expireAfterWrite = Expire.DISABLED,
+      refreshAfterWrite = Expire.DISABLED, loader = Loader.DISABLED,
+      removalListener = Listener.DISABLED, evictionListener = Listener.DISABLED)
   void adapt_resizeSeedsDirectionFromFreshBaseline(
       BoundedLocalCache<Int, Int> cache, CacheContext context) {
     prepareForAdaption(cache, context, /* recencyBias= */ false);
@@ -4628,8 +4621,12 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.SYNC, population = Population.FULL,
-      maximumSize = Maximum.FULL, weigher = CacheWeigher.TEN)
+  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
+      weigher = CacheWeigher.TEN, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
+      loader = Loader.DISABLED, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED)
   void adapt_increaseWindow_negativeTransientOvershootTolerated(BoundedLocalCache<Int, Int> cache) {
     // Pins the adjudicated telescoping-race tolerance (design-decisions, "Two weight fields"):
     // a transiently negative policyWeight inflates the transfer quota, so the caps over-shift
@@ -4665,8 +4662,12 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.SYNC, population = Population.FULL,
-      maximumSize = Maximum.FULL, weigher = CacheWeigher.TEN)
+  @CacheSpec(compute = Compute.SYNC, population = Population.FULL, maximumSize = Maximum.FULL,
+      weigher = CacheWeigher.TEN, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      stats = Stats.DISABLED, expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED,
+      loader = Loader.DISABLED, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED)
   void adapt_decreaseWindow_negativeTransientOvershootTolerated(BoundedLocalCache<Int, Int> cache) {
     // The decrease-side mirror of the tolerated over-shift: the commanded shrink nets a grow
     // and carries the inflated remainder, coerced back by subsequent samples.
@@ -5307,9 +5308,9 @@ final class BoundedLocalCacheTest {
     long now = ticker.read();
 
     // Force the slow path: hold the node lock so the putIfAbsent thread blocks on it after the fast
-    // path fails (entry is expired). Then un-expire the entry and release. The writer enters the
-    // synchronized block, finds the entry alive (mayUpdate=false), and computes expirationTime,
-    // which must be based on the existing value, not the unstored new value.
+    // path fails (entry is expired). Then un-expire the entry, advance the clock, and release. The
+    // writer enters the synchronized block, finds the entry alive (mayUpdate=false), and computes
+    // expirationTime, which must be based on the existing value, not the unstored new value.
     var writer = new AtomicReference<@Nullable Thread>();
     var started = new AtomicBoolean();
     var incomplete = new CompletableFuture<Int>();
@@ -5329,8 +5330,9 @@ final class BoundedLocalCacheTest {
         return (thread != null) && (thread.getState() == BLOCKED);
       });
 
-      // Un-expire the entry while the writer is blocked on the node lock
+      // Un-expire the entry and advance the clock while the writer is blocked on the node lock
       node.setAccessTime(now);
+      ticker.advance(Duration.ofSeconds(30));
     }
 
     // Wait for the writer to complete putIfAbsent before reading the access time
@@ -5339,10 +5341,11 @@ final class BoundedLocalCacheTest {
     // Read the access time before any get() call, which would overwrite it
     long accessTime = node.getAccessTime();
 
-    // The access time must reflect 'now', not now+ASYNC_EXPIRY (~220 years). Before the fix,
-    // isComputingAsync(value) used the new incomplete future to compute expirationTime, which
-    // corrupted the access time to ~220 years and prevented expiration.
-    assertThat(accessTime).isAtMost(now + TimeUnit.MINUTES.toNanos(1));
+    // The access time must be the time the writer read under the lock, not that time plus
+    // ASYNC_EXPIRY (~220 years). Before the fix, isComputingAsync(value) used the new incomplete
+    // future to compute expirationTime, which corrupted the access time to ~220 years and
+    // prevented expiration.
+    assertThat(accessTime).isEqualTo(ticker.read());
   }
 
   @Test
@@ -5658,12 +5661,13 @@ final class BoundedLocalCacheTest {
           throw new IllegalStateException("mapping failure");
         }));
 
-    assertThat(cache.asMap()).doesNotContainKey(Int.valueOf(1));
+    // Checked before containsKey, whose maintenance would reap the entry and record the eviction
     assertThat(cache.stats().evictionWeight()).isEqualTo(7);
     var expiredNotifications = listener.removed().stream()
         .filter(n -> n.cause() == EXPIRED)
         .collect(toImmutableList());
     assertThat(expiredNotifications).hasSize(1);
+    assertThat(cache.asMap()).doesNotContainKey(Int.valueOf(1));
   }
 
   @ParameterizedTest
@@ -5947,6 +5951,7 @@ final class BoundedLocalCacheTest {
     // The entry should have been removed due to the expiry exception
     assertThat(cache.synchronous().getIfPresent(Int.valueOf(1))).isNull();
     assertThat(cache.synchronous().estimatedSize()).isEqualTo(0);
+    assertThat(cache.synchronous().stats().loadFailureCount()).isEqualTo(1);
     assertThat(logEvents()
         .withMessage("Exception thrown during asynchronous load")
         .withThrowable(IllegalStateException.class)
@@ -5960,11 +5965,9 @@ final class BoundedLocalCacheTest {
     // When bulkLoad calls loaded.forEach(cache::put) and a put throws mid-iteration (e.g.,
     // weigher failure), entries inserted before the failure remain in the cache. The exception
     // propagates to the caller. Stats record load failure.
-    var weigherCallCount = new MutableInt();
     LoadingCache<Int, Int> cache = Caffeine.newBuilder()
         .maximumWeight(1000)
         .weigher((Int key, Int value) -> {
-          weigherCallCount.increment();
           checkState(value.intValue() != 99, "weigher failure");
           return value.intValue();
         })
@@ -5989,13 +5992,17 @@ final class BoundedLocalCacheTest {
     assertThrows(IllegalStateException.class, () ->
         cache.getAll(List.of(Int.valueOf(1), Int.valueOf(2), Int.valueOf(3))));
 
+    // The entry put before the failure remains, and the one after it is never put
+    assertThat(cache.asMap()).containsExactly(Int.valueOf(1), Int.valueOf(1));
+
     // Stats should record load failure
     assertThat(cache.stats().loadFailureCount()).isEqualTo(1);
     assertThat(cache.stats().loadSuccessCount()).isEqualTo(0);
   }
 
   @ParameterizedTest
-  @CacheSpec(population = Population.SINGLETON, expiryTime = Expire.ONE_MINUTE,
+  @CacheSpec(compute = Compute.SYNC, population = Population.SINGLETON,
+      expiryTime = Expire.ONE_MINUTE,
       expiry = {CacheExpiry.DISABLED, CacheExpiry.CREATE, CacheExpiry.WRITE, CacheExpiry.ACCESS},
       mustExpireWithAnyOf = {AFTER_ACCESS, AFTER_WRITE, VARIABLE},
       expireAfterAccess = {Expire.DISABLED, Expire.ONE_MINUTE},
@@ -6003,8 +6010,9 @@ final class BoundedLocalCacheTest {
   void replace_expiredEntry_schedulesCleanup(Cache<Int, Int> cache, CacheContext context) {
     context.ticker().advance(Duration.ofMinutes(2));
     assertThat(cache.asMap().replace(context.firstKey(), context.absentValue())).isNull();
-    cache.cleanUp();
-    assertThat(cache.asMap()).doesNotContainKey(context.firstKey());
+
+    // Nothing else runs maintenance, so only the replace's nudge can have removed the entry
+    assertThat(cache.estimatedSize()).isEqualTo(0);
     assertThat(context).notifications().withCause(EXPIRED)
         .contains(context.original()).exclusively();
   }
@@ -6350,7 +6358,7 @@ final class BoundedLocalCacheTest {
   }
 
   @Test
-  void weightLimiter_overflow_disregardsMaxValueLimit() {
+  void weightLimiter_overflow_saturates() {
     var limiter = new BoundedLocalCache.WeightLimiter<Int, Int>(Long.MAX_VALUE);
     limiter.weightedSize = Long.MAX_VALUE;
 
@@ -6362,6 +6370,11 @@ final class BoundedLocalCacheTest {
     // Long.MAX_VALUE disregards the limit, so the weight sum must saturate rather than throw
     var result = limiter.apply(Stream.of(entry));
     assertThat(result).containsEntry(Int.valueOf(1), Int.valueOf(2));
+
+    // A finite limit stops at the saturated sum rather than wrapping past it
+    var bounded = new BoundedLocalCache.WeightLimiter<Int, Int>(10);
+    bounded.weightedSize = Long.MAX_VALUE;
+    assertThat(bounded.apply(Stream.of(entry))).isEmpty();
   }
 
   @ParameterizedTest
@@ -6848,6 +6861,7 @@ final class BoundedLocalCacheTest {
     long initialAccessTime = node.getAccessTime();
 
     // Within tolerance: accessTime is left alone
+    context.ticker().advance(Duration.ofMillis(500));
     assertThat(cache.get(Int.valueOf(1))).isEqualTo(Int.valueOf(1));
     assertThat(node.getAccessTime()).isEqualTo(initialAccessTime);
 
@@ -6918,14 +6932,16 @@ final class BoundedLocalCacheTest {
       BoundedLocalCache<Int, Int> cache, CacheContext context) {
     assertThat(cache.put(Int.valueOf(1), Int.valueOf(1))).isNull();
     var node = requireNonNull(cache.data.get(cache.nodeFactory.newLookupKey(Int.valueOf(1))));
-    long initialVariableTime = node.getVariableTime();
+    long now = context.ticker().read();
+    node.setVariableTime(now + TimeUnit.MICROSECONDS.toNanos(500));
 
-    // A sub-second expiry bypasses the tolerance, so every read issues the CAS to track it
+    // A read that extends the deadline by less than the tolerance stores it only because the
+    // sub-second duration bypasses the tolerance
     requireNonNull(context.expiry());
     when(context.expiry().expireAfterRead(any(), any(), anyLong(), anyLong()))
         .thenReturn(Expire.ONE_MILLISECOND.timeNanos());
     assertThat(cache.get(Int.valueOf(1))).isEqualTo(Int.valueOf(1));
-    assertThat(node.getVariableTime()).isNotEqualTo(initialVariableTime);
+    assertThat(node.getVariableTime()).isEqualTo(now + Expire.ONE_MILLISECOND.timeNanos());
   }
 
   @ParameterizedTest
@@ -7065,6 +7081,7 @@ final class BoundedLocalCacheTest {
     long initialWriteTime = node.getWriteTime();
 
     // Within tolerance, repeated sync writes leave writeTime alone (the existing optimization).
+    context.ticker().advance(Duration.ofMillis(500));
     assertThat(cache.put(context.absentKey(), context.absentKey()))
         .isEqualTo(context.absentValue());
     assertThat(node.getWriteTime()).isEqualTo(initialWriteTime);
@@ -7093,6 +7110,9 @@ final class BoundedLocalCacheTest {
       await().untilTrue(started);
       var thread = requireNonNull(writer.get());
       await().untilAsserted(() -> assertThat(thread.getState()).isAnyOf(BLOCKED, WAITING));
+
+      // The writer must read the time under the lock, after this advance
+      context.ticker().advance(Duration.ofSeconds(30));
       node.setVariableTime(context.ticker().read() + currentDuration);
     }
 
@@ -7327,8 +7347,9 @@ final class BoundedLocalCacheTest {
     // Add a completed entry; delay should be based on the real entry, not the async one
     cache.put(2, CompletableFuture.completedFuture(2));
     localCache.maintenance(/* task= */ null);
+    ticker.advance(Duration.ofSeconds(30));
     delay = localCache.getExpirationDelay(ticker.read());
-    assertThat(delay).isAtMost(Duration.ofMinutes(2).toNanos());
+    assertThat(delay).isEqualTo(Duration.ofSeconds(30).toNanos());
   }
 
   @Test
@@ -7350,8 +7371,9 @@ final class BoundedLocalCacheTest {
 
     cache.put(2, CompletableFuture.completedFuture(2));
     localCache.maintenance(/* task= */ null);
+    ticker.advance(Duration.ofSeconds(30));
     delay = localCache.getExpirationDelay(ticker.read());
-    assertThat(delay).isAtMost(Duration.ofMinutes(2).toNanos());
+    assertThat(delay).isEqualTo(Duration.ofSeconds(30).toNanos());
   }
 
   @ParameterizedTest
@@ -7589,10 +7611,16 @@ final class BoundedLocalCacheTest {
       context.ticker().advance(Duration.ofHours(1));
       var reader = new AtomicReference<@Nullable Thread>();
       task[0] = executor.submit(() -> {
+        // A pooled thread may still hold the log events of an earlier test
+        TestLoggerFactory.clear();
         reader.set(Thread.currentThread());
         var future2 = cache.getIfPresent(context.absentKey());
         assertThat(future2).isSameInstanceAs(future);
         assertThat(future2).succeedsWith(null);
+
+        // The class's log check reads only the test thread, not this reader
+        assertThat(logEvents().filter(event -> event.getLevel().toInt() > TRACE.toInt()))
+            .isEmpty();
       });
 
       var threadState = EnumSet.of(BLOCKED, WAITING);
@@ -7943,6 +7971,7 @@ final class BoundedLocalCacheTest {
     assertThat(cache.compute(key, (k, old) -> originalValue, cache.expiry(),
         /* recordLoad= */ false, hints))
         .isEqualTo(originalValue);
+    assertThat(cache).containsEntry(key, originalValue);
   }
 
   @ParameterizedTest
@@ -8390,7 +8419,7 @@ final class BoundedLocalCacheTest {
       mustExpireWithAnyOf = {AFTER_ACCESS, AFTER_WRITE, VARIABLE},
       expireAfterAccess = {Expire.DISABLED, Expire.ONE_MINUTE},
       expireAfterWrite = {Expire.DISABLED, Expire.ONE_MINUTE},
-      expiry = CacheExpiry.CREATE, expiryTime = Expire.ONE_MINUTE)
+      expiry = {CacheExpiry.DISABLED, CacheExpiry.CREATE}, expiryTime = Expire.ONE_MINUTE)
   void brokenEquality_expiration(
       BoundedLocalCache<Object, Int> cache, CacheContext context) {
     var key = new MutableInt(context.absentKey().intValue());

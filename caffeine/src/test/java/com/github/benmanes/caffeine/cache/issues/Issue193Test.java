@@ -92,7 +92,9 @@ final class Issue193Test {
     assertThat(cache).doesNotContainKey(testKey); // No value in cache (good)
     requireNonNull(loadingTask).run(); // Completes refresh
 
-    assertThat(cache).doesNotContainKey(testKey); // Value in cache (bad)
-    assertThat(removed).containsExactly(0L, 1L).inOrder(); // 1L was sent to removalListener anyway
+    // the refresh completing after the invalidation is discarded
+    assertThat(cache).doesNotContainKey(testKey);
+    // the discarded refresh value is still notified
+    assertThat(removed).containsExactly(0L, 1L).inOrder();
   }
 }

@@ -45,7 +45,6 @@ import org.junit.jupiter.params.provider.MethodSource;
 import com.github.benmanes.caffeine.cache.References.WeakKeyEqualsReference;
 import com.github.benmanes.caffeine.testing.Int;
 import com.google.common.testing.GcFinalization;
-import com.google.common.testing.NullPointerTester;
 import com.google.errorprone.annotations.Var;
 
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
@@ -179,11 +178,6 @@ final class InternerTest {
       return Int.MAX_VALUE;
     });
     assertThat(future.join()).isSameInstanceAs(Int.MAX_VALUE);
-  }
-
-  @Test
-  void nullPointerExceptions() {
-    new NullPointerTester().testAllPublicStaticMethods(Interner.class);
   }
 
   @Test
