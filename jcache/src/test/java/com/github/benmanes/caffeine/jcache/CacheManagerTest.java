@@ -663,7 +663,9 @@ final class CacheManagerTest {
   @SuppressLint("THREAD_SAFETY_VIOLATION")
   void destroyCache_computationLooksUpCache_doesNotDeadlock() throws Exception {
     // destroyCache waits for an entry's computation, whose loader, writer or processor may look up
-    // another cache by name. The provider is closed only if nothing deadlocked, as it would hang
+    // another cache by name. The provider is closed only if nothing deadlocked, as it would hang.
+    // The lookup starts once destroyCache holds the manager's monitor, which it keeps while waiting
+    // on the entry or parked behind the cache's eviction lock
     @SuppressWarnings("PMD.CloseResource")
     var provider = new CaffeineCachingProvider();
     @SuppressWarnings("PMD.CloseResource")
@@ -674,10 +676,11 @@ final class CacheManagerTest {
     Cache<Integer, Integer> cache = manager.createCache("destroyed", new MutableConfiguration<>());
     cache.put(1, 1);
 
+    var lock = FieldUtils.readField(manager, "lock", /* forceAccess= */ true);
     var destroyer = new Thread(() -> manager.destroyCache("destroyed"));
     var invoke = new FutureTask<>(() -> cache.invoke(1, (entry, arguments) -> {
       destroyer.start();
-      await().until(() -> destroyer.getState() == BLOCKED);
+      await().until(() -> holdsMonitor(destroyer, lock));
       return manager.getCache("other") != null;
     }));
     var invoker = new Thread(invoke);
@@ -697,7 +700,9 @@ final class CacheManagerTest {
   @SuppressLint("THREAD_SAFETY_VIOLATION")
   void close_computationLooksUpCache_doesNotDeadlock() throws Exception {
     // close waits for an entry's computation, whose loader, writer or processor may look up
-    // another cache by name. The provider is closed only if nothing deadlocked, as it would hang
+    // another cache by name. The provider is closed only if nothing deadlocked, as it would hang.
+    // The lookup starts once close holds the manager's monitor, which it keeps while waiting on the
+    // entry or parked behind the cache's eviction lock
     @SuppressWarnings("PMD.CloseResource")
     var provider = new CaffeineCachingProvider();
     @SuppressWarnings("PMD.CloseResource")
@@ -707,10 +712,11 @@ final class CacheManagerTest {
     Cache<Integer, Integer> cache = manager.createCache("closed", new MutableConfiguration<>());
     cache.put(1, 1);
 
+    var lock = FieldUtils.readField(manager, "lock", /* forceAccess= */ true);
     var closer = new Thread(manager::close);
     var invoke = new FutureTask<>(() -> cache.invoke(1, (entry, arguments) -> {
       closer.start();
-      await().until(() -> closer.getState() == BLOCKED);
+      await().until(() -> holdsMonitor(closer, lock));
       return manager.getCache("absent") == null;
     }));
     var invoker = new Thread(invoke);
@@ -724,6 +730,22 @@ final class CacheManagerTest {
     assertThat(invoke.get()).isTrue();
     assertThat(manager.isClosed()).isTrue();
     provider.close();
+  }
+
+  /** Returns whether the thread holds the object's monitor. */
+  @SuppressWarnings("deprecation")
+  private static boolean holdsMonitor(Thread thread, Object monitor) {
+    var info = ManagementFactory.getThreadMXBean().getThreadInfo(new long[] {thread.getId()},
+        /* lockedMonitors= */ true, /* lockedSynchronizers= */ false)[0];
+    if (info == null) {
+      return false;
+    }
+    for (var locked : info.getLockedMonitors()) {
+      if (locked.getIdentityHashCode() == System.identityHashCode(monitor)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private static void checkConfigurationJmx(Cache<?, ?> cache) throws OperationsException {

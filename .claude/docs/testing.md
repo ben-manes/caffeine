@@ -257,6 +257,12 @@ stalls on any other lock passes a `BLOCKED`/`WAITING` check, failing
 `TIMED_WAITING` and does not pass it. Use a state check only when the outcome does not depend on
 where the thread waits.
 
+When the precondition is a lock that the other thread must hold rather than one it must wait for,
+wait until it holds it: `CacheManagerTest`'s deadlock tests read the manager's monitor and check
+`ThreadMXBean`'s locked monitors for the destroying or closing thread, which may then wait on the
+entry or park behind the cache's eviction lock. Waiting for it to be `BLOCKED` timed out twice on
+CI, each hidden by the retry.
+
 ### State reset after intentional corruption
 
 When tests corrupt internal state (retiring nodes, clearing references),
