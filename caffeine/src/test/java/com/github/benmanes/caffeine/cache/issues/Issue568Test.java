@@ -14,6 +14,7 @@
 package com.github.benmanes.caffeine.cache.issues;
 
 import static com.github.benmanes.caffeine.testing.Awaits.awaitFullGc;
+import static com.github.benmanes.caffeine.testing.Threads.executor;
 
 import java.lang.ref.Reference;
 import java.util.ArrayList;
@@ -27,7 +28,6 @@ import org.junit.jupiter.api.parallel.Isolated;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.RemovalCause;
-import com.github.benmanes.caffeine.testing.ConcurrentTestHarness;
 
 /**
  * Issue #568: Incorrect handling of weak/soft reference caching.
@@ -47,7 +47,7 @@ final class Issue568Test {
   @Test
   void intermittentNull() throws InterruptedException {
     Cache<String, String> cache = Caffeine.newBuilder()
-        .executor(ConcurrentTestHarness.executor)
+        .executor(executor)
         .weakValues()
         .build();
 
@@ -97,7 +97,7 @@ final class Issue568Test {
     var error = new AtomicReference<@Nullable RuntimeException>();
     Cache<String, Object> cache = Caffeine.newBuilder()
         .weakValues()
-        .executor(ConcurrentTestHarness.executor)
+        .executor(executor)
         .removalListener((k, v, cause) -> {
           if (cause == RemovalCause.COLLECTED && (v != null)) {
             error.compareAndSet(null, new IllegalStateException("Evicted a live value: " + v));

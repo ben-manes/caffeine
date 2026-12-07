@@ -25,11 +25,11 @@ import static com.github.benmanes.caffeine.cache.CacheSubject.assertThat;
 import static com.github.benmanes.caffeine.cache.RemovalCause.EXPLICIT;
 import static com.github.benmanes.caffeine.cache.RemovalCause.SIZE;
 import static com.github.benmanes.caffeine.testing.Awaits.await;
-import static com.github.benmanes.caffeine.testing.ConcurrentTestHarness.executor;
 import static com.github.benmanes.caffeine.testing.FutureSubject.assertThat;
 import static com.github.benmanes.caffeine.testing.LoggingEvents.logEvents;
 import static com.github.benmanes.caffeine.testing.MapSubject.assertThat;
 import static com.github.benmanes.caffeine.testing.Nullness.nullFunction;
+import static com.github.benmanes.caffeine.testing.Threads.executor;
 import static com.google.common.base.Predicates.equalTo;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.ImmutableMap.toImmutableMap;
@@ -73,7 +73,6 @@ import com.github.benmanes.caffeine.cache.CacheSpec.Maximum;
 import com.github.benmanes.caffeine.cache.CacheSpec.Population;
 import com.github.benmanes.caffeine.cache.CacheSpec.ReferenceType;
 import com.github.benmanes.caffeine.cache.Policy.Eviction;
-import com.github.benmanes.caffeine.cache.RemovalListeners.RejectingRemovalListener;
 import com.github.benmanes.caffeine.testing.Int;
 import com.google.common.collect.HashBiMap;
 import com.google.common.collect.ImmutableList;
@@ -98,9 +97,8 @@ final class EvictionTest {
   @CacheSpec(population = Population.FULL, maximumSize = Maximum.FULL,
       weigher = {CacheWeigher.DISABLED, CacheWeigher.TEN}, removalListener = Listener.REJECTING)
   void removalListener_fails(Cache<Int, Int> cache, CacheContext context) {
-    var removalListener = (RejectingRemovalListener<Int, Int>) context.removalListener();
     // Guava-style caches reject before the max size is reached & are unpredictable
-    removalListener.rejected.set(0);
+    context.clearRemovalNotifications();
     @Var long size = cache.estimatedSize();
     for (Int key : context.absentKeys()) {
       cache.put(key, key);
@@ -108,7 +106,7 @@ final class EvictionTest {
         break;
       }
     }
-    assertThat(removalListener.rejected.get()).isEqualTo(1);
+    assertThat(context).removalNotifications().hasSize(1);
   }
 
   /* --------------- Evict (size/weight) --------------- */

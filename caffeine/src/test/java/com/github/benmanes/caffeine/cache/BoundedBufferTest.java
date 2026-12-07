@@ -28,7 +28,7 @@ import java.util.concurrent.locks.ReentrantLock;
 
 import org.junit.jupiter.api.Test;
 
-import com.github.benmanes.caffeine.testing.ConcurrentTestHarness;
+import com.github.benmanes.caffeine.testing.Threads;
 
 /**
  * The tests cases for the {@link BoundedBuffer}.
@@ -42,7 +42,7 @@ final class BoundedBufferTest {
   void offer() {
     var buffer = new BoundedBuffer<Boolean>();
     var invalid = new AtomicReference<Integer>();
-    ConcurrentTestHarness.timeTasks(10, () -> {
+    Threads.runConcurrently(10, () -> {
       for (int i = 0; i < 100; i++) {
         int added = buffer.offer(true);
         if ((added != SUCCESS) && (added != FULL) && (added != FAILED)) {
@@ -93,7 +93,7 @@ final class BoundedBufferTest {
     var buffer = new BoundedBuffer<Boolean>();
     var lock = new ReentrantLock();
     var reads = new AtomicInteger();
-    ConcurrentTestHarness.timeTasks(10, () -> {
+    Threads.runConcurrently(10, () -> {
       for (int i = 0; i < 1000; i++) {
         boolean shouldDrain = (buffer.offer(true) == FULL);
         if (shouldDrain && lock.tryLock()) {

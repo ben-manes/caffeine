@@ -63,7 +63,6 @@ import static com.github.benmanes.caffeine.cache.WindowClimber.Step.STEP_PERCENT
 import static com.github.benmanes.caffeine.cache.WindowClimber.Walk.PROBE_WALK_BUDGET;
 import static com.github.benmanes.caffeine.testing.Awaits.await;
 import static com.github.benmanes.caffeine.testing.Awaits.awaitFullGc;
-import static com.github.benmanes.caffeine.testing.ConcurrentTestHarness.executor;
 import static com.github.benmanes.caffeine.testing.FutureSubject.assertThat;
 import static com.github.benmanes.caffeine.testing.IntSubject.assertThat;
 import static com.github.benmanes.caffeine.testing.LoggingEvents.logEvents;
@@ -72,6 +71,7 @@ import static com.github.benmanes.caffeine.testing.Nullness.nullKey;
 import static com.github.benmanes.caffeine.testing.Nullness.nullReferenceQueue;
 import static com.github.benmanes.caffeine.testing.Nullness.nullString;
 import static com.github.benmanes.caffeine.testing.Nullness.nullValue;
+import static com.github.benmanes.caffeine.testing.Threads.executor;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.truth.Truth.assertThat;
@@ -192,7 +192,6 @@ import com.github.benmanes.caffeine.cache.SnapshotEntry.WeightedEntry;
 import com.github.benmanes.caffeine.cache.WindowClimber.DensityClimber;
 import com.github.benmanes.caffeine.cache.WindowClimber.Walk;
 import com.github.benmanes.caffeine.cache.stats.StatsCounter;
-import com.github.benmanes.caffeine.testing.ConcurrentTestHarness;
 import com.github.benmanes.caffeine.testing.Int;
 import com.github.valfirst.slf4jtest.TestLogger;
 import com.github.valfirst.slf4jtest.TestLoggerFactory;
@@ -507,12 +506,9 @@ final class BoundedLocalCacheTest {
     }
 
     ticker.advance(Duration.ofMinutes(2));
-    var completed = new AtomicBoolean();
-    ConcurrentTestHarness.execute(() -> {
-      cache.synchronous().cleanUp();
-      completed.set(true);
-    });
-    await().untilTrue(completed);
+    var cleanUp = CompletableFuture.runAsync(() -> cache.synchronous().cleanUp(), executor);
+    await().until(cleanUp::isDone);
+    assertThat(cleanUp).succeedsWithNull();
     return asBoundedLocalCache(cache);
   }
 
@@ -2403,7 +2399,7 @@ final class BoundedLocalCacheTest {
 
     var listener = (ConsumingRemovalListener<Int, Int>) context.removalListener();
     var actual = listener.removed().stream()
-        .map(entry -> requireNonNull(entry.getKey())).collect(toImmutableList());
+        .map(entry -> requireNonNull(entry.key())).collect(toImmutableList());
     assertThat(actual).containsExactlyElementsIn(expected).inOrder();
   }
 
@@ -2429,7 +2425,7 @@ final class BoundedLocalCacheTest {
 
     var listener = (ConsumingRemovalListener<Int, Int>) context.removalListener();
     var actual = listener.removed().stream()
-        .map(entry -> requireNonNull(entry.getKey())).collect(toImmutableList());
+        .map(entry -> requireNonNull(entry.key())).collect(toImmutableList());
     assertThat(actual).containsExactlyElementsIn(expected).inOrder();
   }
 
@@ -2454,7 +2450,7 @@ final class BoundedLocalCacheTest {
 
     var listener = (ConsumingRemovalListener<Int, Int>) context.removalListener();
     var actual = listener.removed().stream()
-        .map(entry -> requireNonNull(entry.getKey())).collect(toImmutableList());
+        .map(entry -> requireNonNull(entry.key())).collect(toImmutableList());
     assertThat(actual).containsExactlyElementsIn(expected).inOrder();
   }
 
@@ -2491,7 +2487,7 @@ final class BoundedLocalCacheTest {
 
     var listener = (ConsumingRemovalListener<Int, Int>) context.removalListener();
     var actual = listener.removed().stream()
-        .map(entry -> requireNonNull(entry.getKey())).collect(toImmutableList());
+        .map(entry -> requireNonNull(entry.key())).collect(toImmutableList());
     assertThat(actual).containsExactlyElementsIn(expected).inOrder();
   }
 
@@ -2517,7 +2513,7 @@ final class BoundedLocalCacheTest {
 
     var listener = (ConsumingRemovalListener<Int, Int>) context.removalListener();
     var actual = listener.removed().stream()
-        .map(entry -> requireNonNull(entry.getKey())).collect(toImmutableList());
+        .map(entry -> requireNonNull(entry.key())).collect(toImmutableList());
     assertThat(actual).containsExactlyElementsIn(expected).inOrder();
   }
 
@@ -3709,16 +3705,14 @@ final class BoundedLocalCacheTest {
   @ParameterizedTest
   @CacheSpec(compute = Compute.SYNC, population = Population.EMPTY, maximumSize = Maximum.FULL)
   void drain_nonblocking(BoundedLocalCache<Int, Int> cache) {
-    var done = new AtomicBoolean();
-    Runnable task = () -> {
-      cache.setDrainStatusRelease(REQUIRED);
-      cache.scheduleDrainBuffers();
-      done.set(true);
-    };
     cache.evictionLock.lock();
     try {
-      ConcurrentTestHarness.execute(task);
-      await().untilTrue(done);
+      var task = CompletableFuture.runAsync(() -> {
+        cache.setDrainStatusRelease(REQUIRED);
+        cache.scheduleDrainBuffers();
+      }, executor);
+      await().until(task::isDone);
+      assertThat(task).succeedsWithNull();
     } finally {
       cache.evictionLock.unlock();
     }
@@ -4842,7 +4836,7 @@ final class BoundedLocalCacheTest {
     var future = new Future<?>[1];
     var value = cache.data.compute(context.absentKey(), (k, n) -> {
       var writer = new AtomicReference<@Nullable Thread>();
-      future[0] = ConcurrentTestHarness.submit(() -> {
+      future[0] = executor.submit(() -> {
         writer.set(Thread.currentThread());
         var oldValue = cache.put(context.absentKey(), context.absentKey());
         assertThat(oldValue).isAnyOf(context.absentValue(), null);
@@ -5518,7 +5512,7 @@ final class BoundedLocalCacheTest {
     // eviction stats with the old weight, send the EXPIRED notification, and rethrow the exception.
     var ticker = new FakeTicker();
     var throwOnCreate = new AtomicBoolean();
-    var listener = new ConsumingRemovalListener<Int, Int>();
+    var listener = RemovalListeners.consuming();
     var cache = Caffeine.newBuilder()
         .expireAfter(Expiry.creating((Int key, Int value) -> {
           checkState(!throwOnCreate.get() || (key.intValue() > 1), "expiry failure");
@@ -5548,7 +5542,7 @@ final class BoundedLocalCacheTest {
 
     // Removal notification for the expired entry should have been sent
     var expiredNotifications = listener.removed().stream()
-        .filter(n -> n.getCause() == EXPIRED)
+        .filter(n -> n.cause() == EXPIRED)
         .collect(toImmutableList());
     assertThat(expiredNotifications).hasSize(1);
   }
@@ -5557,7 +5551,7 @@ final class BoundedLocalCacheTest {
   void computeIfAbsent_expiredEntry_expiryThrows_evictionCommitted() {
     var ticker = new FakeTicker();
     var throwOnCreate = new AtomicBoolean();
-    var listener = new ConsumingRemovalListener<Int, Int>();
+    var listener = RemovalListeners.consuming();
     var cache = Caffeine.newBuilder()
         .expireAfter(Expiry.creating((Int key, Int value) -> {
           checkState(!throwOnCreate.get(), "expiry failure");
@@ -5579,7 +5573,7 @@ final class BoundedLocalCacheTest {
 
     assertThat(cache.asMap()).doesNotContainKey(Int.valueOf(1));
     assertThat(listener.removed().stream()
-        .filter(n -> n.getCause() == EXPIRED)).hasSize(1);
+        .filter(n -> n.cause() == EXPIRED)).hasSize(1);
   }
 
   @ParameterizedTest
@@ -5645,7 +5639,7 @@ final class BoundedLocalCacheTest {
     // function throws, the catch-commit-rethrow pattern should: commit the eviction (retire
     // the node), record eviction stats, send the EXPIRED notification, and rethrow the exception.
     var ticker = new FakeTicker();
-    var listener = new ConsumingRemovalListener<Int, Int>();
+    var listener = RemovalListeners.consuming();
     var cache = Caffeine.newBuilder()
         .expireAfterWrite(Duration.ofMinutes(1))
         .weigher((Int k, Int v) -> v.intValue())
@@ -5667,7 +5661,7 @@ final class BoundedLocalCacheTest {
     assertThat(cache.asMap()).doesNotContainKey(Int.valueOf(1));
     assertThat(cache.stats().evictionWeight()).isEqualTo(7);
     var expiredNotifications = listener.removed().stream()
-        .filter(n -> n.getCause() == EXPIRED)
+        .filter(n -> n.cause() == EXPIRED)
         .collect(toImmutableList());
     assertThat(expiredNotifications).hasSize(1);
   }
@@ -5692,7 +5686,7 @@ final class BoundedLocalCacheTest {
     // caused the old value's removal (detected by the put). Stats should record this eviction
     // consistently with compute() (which does record it).
     var ticker = new FakeTicker();
-    var listener = new ConsumingRemovalListener<Int, Int>();
+    var listener = RemovalListeners.consuming();
     var cache = Caffeine.newBuilder()
         .expireAfterWrite(Duration.ofMinutes(1))
         .weigher((Int k, Int v) -> v.intValue())
@@ -5708,7 +5702,7 @@ final class BoundedLocalCacheTest {
     cache.put(Int.valueOf(1), Int.valueOf(7));
 
     assertThat(listener.removed().stream()
-        .filter(n -> n.getCause() == EXPIRED)).hasSize(1);
+        .filter(n -> n.cause() == EXPIRED)).hasSize(1);
     assertThat(cache.stats().evictionCount()).isEqualTo(1);
     assertThat(cache.stats().evictionWeight()).isEqualTo(5);
   }
@@ -5755,7 +5749,7 @@ final class BoundedLocalCacheTest {
     // committed (node retired) and the exception rethrown. The eviction stats should record
     // the old weight, and the removal cause should be EXPIRED.
     var ticker = new FakeTicker();
-    var listener = new ConsumingRemovalListener<Int, Int>();
+    var listener = RemovalListeners.consuming();
     var cache = Caffeine.newBuilder()
         .expireAfterWrite(Duration.ofMinutes(1))
         .weigher((Int k, Int v) -> v.intValue())
@@ -5781,7 +5775,7 @@ final class BoundedLocalCacheTest {
     // Eviction stats should record the old weight (7), cause should be EXPIRED
     assertThat(cache.stats().evictionWeight()).isEqualTo(7);
     var expiredNotifications = listener.removed().stream()
-        .filter(n -> n.getCause() == EXPIRED)
+        .filter(n -> n.cause() == EXPIRED)
         .collect(toImmutableList());
     assertThat(expiredNotifications).hasSize(1);
   }
@@ -5847,7 +5841,7 @@ final class BoundedLocalCacheTest {
   @Test
   void compute_expiredEntry_weigherThrows_evictionCommitted() {
     var ticker = new FakeTicker();
-    var listener = new ConsumingRemovalListener<Int, Int>();
+    var listener = RemovalListeners.consuming();
     var throwOnWeigh = new AtomicBoolean();
     var cache = Caffeine.newBuilder()
         .expireAfterWrite(Duration.ofMinutes(1))
@@ -5872,7 +5866,7 @@ final class BoundedLocalCacheTest {
     assertThat(cache.asMap()).doesNotContainKey(Int.valueOf(1));
     assertThat(cache.stats().evictionWeight()).isEqualTo(7);
     var expired = listener.removed().stream()
-        .filter(n -> n.getCause() == EXPIRED)
+        .filter(n -> n.cause() == EXPIRED)
         .collect(toImmutableList());
     assertThat(expired).hasSize(1);
   }
@@ -5899,7 +5893,7 @@ final class BoundedLocalCacheTest {
   @Test
   void replaceConditionally_weigherThrows_wrongOldValue() {
     var throwOnWeigh = new AtomicBoolean();
-    var listener = new ConsumingRemovalListener<Int, Int>();
+    var listener = RemovalListeners.consuming();
     var cache = Caffeine.newBuilder()
         .weigher((Int k, Int v) -> {
           checkState(!throwOnWeigh.get(), "weigher failure");
@@ -7594,7 +7588,7 @@ final class BoundedLocalCacheTest {
 
       context.ticker().advance(Duration.ofHours(1));
       var reader = new AtomicReference<@Nullable Thread>();
-      task[0] = ConcurrentTestHarness.submit(() -> {
+      task[0] = executor.submit(() -> {
         reader.set(Thread.currentThread());
         var future2 = cache.getIfPresent(context.absentKey());
         assertThat(future2).isSameInstanceAs(future);

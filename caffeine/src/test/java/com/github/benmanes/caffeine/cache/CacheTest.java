@@ -24,7 +24,6 @@ import static com.github.benmanes.caffeine.cache.CacheSubject.assertThat;
 import static com.github.benmanes.caffeine.cache.RemovalCause.EXPLICIT;
 import static com.github.benmanes.caffeine.cache.RemovalCause.REPLACED;
 import static com.github.benmanes.caffeine.testing.Awaits.await;
-import static com.github.benmanes.caffeine.testing.ConcurrentTestHarness.executor;
 import static com.github.benmanes.caffeine.testing.LoggingEvents.logEvents;
 import static com.github.benmanes.caffeine.testing.MapSubject.assertThat;
 import static com.github.benmanes.caffeine.testing.Nullness.nullCollection;
@@ -32,6 +31,7 @@ import static com.github.benmanes.caffeine.testing.Nullness.nullFunction;
 import static com.github.benmanes.caffeine.testing.Nullness.nullKey;
 import static com.github.benmanes.caffeine.testing.Nullness.nullMap;
 import static com.github.benmanes.caffeine.testing.Nullness.nullValue;
+import static com.github.benmanes.caffeine.testing.Threads.executor;
 import static com.google.common.collect.ImmutableMap.toImmutableMap;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
@@ -45,6 +45,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.slf4j.event.Level.ERROR;
 import static org.slf4j.event.Level.TRACE;
@@ -994,8 +995,9 @@ final class CacheTest {
         .onRemoval(any(), any(), any());
 
     cache.invalidateAll();
-    assertThat(context).removalNotifications().withCause(EXPLICIT)
-        .contains(context.original()).exclusively();
+    context.original().forEach((key, value) ->
+        verify(context.removalListener()).onRemoval(key, value, EXPLICIT));
+    verifyNoMoreInteractions(context.removalListener());
     assertThat(cache).containsExactlyEntriesIn(Maps.toMap(context.original().keySet(), key -> key));
   }
 

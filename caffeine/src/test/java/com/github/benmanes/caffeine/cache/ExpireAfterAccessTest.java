@@ -22,11 +22,11 @@ import static com.github.benmanes.caffeine.cache.CacheSpec.Expiration.VARIABLE;
 import static com.github.benmanes.caffeine.cache.CacheSubject.assertThat;
 import static com.github.benmanes.caffeine.cache.RemovalCause.EXPIRED;
 import static com.github.benmanes.caffeine.testing.Awaits.await;
-import static com.github.benmanes.caffeine.testing.ConcurrentTestHarness.executor;
 import static com.github.benmanes.caffeine.testing.FutureSubject.assertThat;
 import static com.github.benmanes.caffeine.testing.MapSubject.assertThat;
 import static com.github.benmanes.caffeine.testing.Nullness.nullFunction;
 import static com.github.benmanes.caffeine.testing.Nullness.nullKey;
+import static com.github.benmanes.caffeine.testing.Threads.executor;
 import static com.google.common.base.Functions.identity;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.collect.ImmutableMap.toImmutableMap;
@@ -721,9 +721,12 @@ final class ExpireAfterAccessTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(mustExpireWithAnyOf = AFTER_ACCESS, population = {Population.PARTIAL, Population.FULL})
+  @CacheSpec(population = {Population.PARTIAL, Population.FULL},
+      expireAfterAccess = Expire.ONE_MINUTE,
+      expireAfterWrite = {Expire.DISABLED, Expire.ONE_MINUTE})
   void oldestFunc_metadata(CacheContext context,
       @ExpireAfterAccess FixedExpiration<Int, Int> expireAfterAccess) {
+    context.ticker().advance(Duration.ofSeconds(30));
     var entries = expireAfterAccess.oldest(stream -> stream.collect(toImmutableList()));
     for (var entry : entries) {
       assertThat(context).containsEntry(entry);
@@ -898,9 +901,12 @@ final class ExpireAfterAccessTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(mustExpireWithAnyOf = AFTER_ACCESS, population = {Population.PARTIAL, Population.FULL})
+  @CacheSpec(population = {Population.PARTIAL, Population.FULL},
+      expireAfterAccess = Expire.ONE_MINUTE,
+      expireAfterWrite = {Expire.DISABLED, Expire.ONE_MINUTE})
   void youngestFunc_metadata(CacheContext context,
       @ExpireAfterAccess FixedExpiration<Int, Int> expireAfterAccess) {
+    context.ticker().advance(Duration.ofSeconds(30));
     var entries = expireAfterAccess.youngest(stream -> stream.collect(toImmutableList()));
     for (var entry : entries) {
       assertThat(context).containsEntry(entry);

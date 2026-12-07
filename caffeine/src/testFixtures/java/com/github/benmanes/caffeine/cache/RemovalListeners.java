@@ -21,12 +21,9 @@ import java.io.Serializable;
 import java.util.Collection;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import org.jctools.queues.atomic.MpscUnboundedAtomicArrayQueue;
 import org.jspecify.annotations.Nullable;
-
-import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 
 /**
  * Some common removal listener implementations for tests.
@@ -39,35 +36,14 @@ public final class RemovalListeners {
 
   /** A removal listener that stores the notifications for inspection. */
   public static <K, V> ConsumingRemovalListener<K, V> consuming() {
-    return new ConsumingRemovalListener<>();
+    return new ConsumingRemovalListener<>(
+        new MpscUnboundedAtomicArrayQueue<>(8), /* reject= */ false);
   }
 
-  /** A removal listener that throws an exception if a notification arrives. */
-  public static <K, V> RemovalListener<K, V> rejecting() {
-    return new RejectingRemovalListener<>();
-  }
-
-  private static void validate(@Nullable Object key, @Nullable Object value, RemovalCause cause) {
-    if (cause != RemovalCause.COLLECTED) {
-      requireNonNull(key);
-      requireNonNull(value);
-    }
-    requireNonNull(cause);
-  }
-
-  public static final class RejectingRemovalListener<K, V>
-      implements RemovalListener<K, V>, Serializable {
-    private static final long serialVersionUID = 1L;
-
-    public final AtomicInteger rejected = new AtomicInteger();
-
-    @Override
-    public void onRemoval(@Nullable K key, @Nullable V value, RemovalCause cause) {
-      validate(key, value, cause);
-      rejected.incrementAndGet();
-      throw new RejectedExecutionException("Rejected eviction of "
-          + new RemovalNotification<>(key, value, cause));
-    }
+  /** A removal listener that stores each notification for inspection and then throws. */
+  public static <K, V> ConsumingRemovalListener<K, V> rejecting() {
+    return new ConsumingRemovalListener<>(
+        new MpscUnboundedAtomicArrayQueue<>(8), /* reject= */ true);
   }
 
   public static final class ConsumingRemovalListener<K, V>
@@ -76,28 +52,38 @@ public final class RemovalListeners {
 
     @SuppressWarnings("serial")
     private final Collection<RemovalNotification<K, V>> removed;
+    private final boolean reject;
 
-    public ConsumingRemovalListener() {
-      this.removed = new MpscUnboundedAtomicArrayQueue<>(8);
-    }
-
-    public ConsumingRemovalListener(Collection<RemovalNotification<K, V>> removed) {
+    private ConsumingRemovalListener(
+        Collection<RemovalNotification<K, V>> removed, boolean reject) {
       this.removed = requireNonNull(removed);
+      this.reject = reject;
     }
 
     @Override
     public void onRemoval(@Nullable K key, @Nullable V value, RemovalCause cause) {
       validate(key, value, cause);
-      removed.add(new RemovalNotification<>(key, value, cause));
+      var notification = new RemovalNotification<>(key, value, cause);
+      removed.add(notification);
+      if (reject) {
+        throw new RejectedExecutionException("Rejected eviction of " + notification);
+      }
     }
 
-    @SuppressFBWarnings("IMC_IMMATURE_CLASS_COLLECTION_RETURN")
     public Collection<RemovalNotification<K, V>> removed() {
       return removed;
     }
 
     private Object writeReplace() {
-      return new ConsumingRemovalListener<>(new CopyOnWriteArrayList<>(removed));
+      return new ConsumingRemovalListener<>(new CopyOnWriteArrayList<>(removed), reject);
+    }
+
+    private static void validate(@Nullable Object key, @Nullable Object value, RemovalCause cause) {
+      if (cause != RemovalCause.COLLECTED) {
+        requireNonNull(key);
+        requireNonNull(value);
+      }
+      requireNonNull(cause);
     }
   }
 }

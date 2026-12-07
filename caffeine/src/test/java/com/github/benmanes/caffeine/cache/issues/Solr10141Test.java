@@ -16,6 +16,7 @@
 package com.github.benmanes.caffeine.cache.issues;
 
 import static com.github.benmanes.caffeine.testing.Awaits.await;
+import static com.github.benmanes.caffeine.testing.Threads.executor;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
 import static java.util.Locale.US;
@@ -31,7 +32,7 @@ import org.junit.jupiter.api.parallel.Isolated;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.RemovalListener;
-import com.github.benmanes.caffeine.testing.ConcurrentTestHarness;
+import com.github.benmanes.caffeine.testing.Threads;
 import com.google.common.base.MoreObjects;
 import com.google.errorprone.annotations.Var;
 
@@ -77,14 +78,14 @@ final class Solr10141Test {
     };
 
     Cache<Long, Val> cache = Caffeine.newBuilder()
-        .executor(ConcurrentTestHarness.executor)
         .removalListener(listener)
         .maximumSize(MAX_ENTRIES)
+        .executor(executor)
         .build();
     var lastBlock = new AtomicLong();
     var maxObservedSize = new AtomicLong();
     var failed = new ConcurrentLinkedQueue<Throwable>();
-    ConcurrentTestHarness.timeTasks(NUM_THREADS, new Runnable() {
+    Threads.runConcurrently(NUM_THREADS, new Runnable() {
       @Override public void run() {
         try {
           var r = new Random(rnd.nextLong());
@@ -155,7 +156,7 @@ final class Solr10141Test {
         .maximumSize(Integer.MAX_VALUE)
         .removalListener(listener)
         .build();
-    ConcurrentTestHarness.timeTasks(NUM_THREADS, new Runnable() {
+    Threads.runConcurrently(NUM_THREADS, new Runnable() {
       @Override public void run() {
         try {
           var r = new Random(rnd.nextLong());

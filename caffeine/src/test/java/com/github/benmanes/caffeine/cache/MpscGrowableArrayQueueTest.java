@@ -15,7 +15,7 @@
  */
 package com.github.benmanes.caffeine.cache;
 
-import static com.github.benmanes.caffeine.testing.ConcurrentTestHarness.executor;
+import static com.github.benmanes.caffeine.testing.Threads.executor;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.util.concurrent.Uninterruptibles.awaitUninterruptibly;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -29,7 +29,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
-import com.github.benmanes.caffeine.testing.ConcurrentTestHarness;
+import com.github.benmanes.caffeine.testing.Threads;
 
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 
@@ -282,7 +282,7 @@ final class MpscGrowableArrayQueueTest {
   void manyProducers_noConsumer() {
     var queue = makePopulated(0);
     var count = new AtomicInteger();
-    ConcurrentTestHarness.timeTasks(NUM_PRODUCERS, () -> {
+    Threads.runConcurrently(NUM_PRODUCERS, () -> {
       for (int i = 0; i < PRODUCE; i++) {
         if (queue.offer(i)) {
           count.incrementAndGet();
@@ -304,7 +304,7 @@ final class MpscGrowableArrayQueueTest {
         while (queue.poll() == null) { /* consume */ }
       }
     }, executor);
-    ConcurrentTestHarness.timeTasks(NUM_PRODUCERS, () -> {
+    Threads.runConcurrently(NUM_PRODUCERS, () -> {
       latch.countDown();
       awaitUninterruptibly(latch);
       for (int i = 0; i < PRODUCE; i++) {

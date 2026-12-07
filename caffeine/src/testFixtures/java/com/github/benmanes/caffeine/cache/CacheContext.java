@@ -425,9 +425,8 @@ public final class CacheContext {
   }
 
   public void clearRemovalNotifications() {
-    if (removalListenerType() == Listener.CONSUMING) {
-      var listener = (ConsumingRemovalListener<?, ?>) removalListener();
-      listener.removed().clear();
+    if (removalListener instanceof ConsumingRemovalListener<?, ?>) {
+      ((ConsumingRemovalListener<?, ?>) removalListener).removed().clear();
     }
   }
 

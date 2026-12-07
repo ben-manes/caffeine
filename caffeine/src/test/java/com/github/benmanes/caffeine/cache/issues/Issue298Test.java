@@ -16,7 +16,7 @@
 package com.github.benmanes.caffeine.cache.issues;
 
 import static com.github.benmanes.caffeine.testing.Awaits.await;
-import static com.github.benmanes.caffeine.testing.ConcurrentTestHarness.executor;
+import static com.github.benmanes.caffeine.testing.Threads.executor;
 import static com.google.common.truth.Truth.assertThat;
 
 import java.time.Duration;

@@ -16,6 +16,7 @@
 package com.github.benmanes.caffeine.cache.issues;
 
 import static com.github.benmanes.caffeine.testing.Awaits.await;
+import static com.github.benmanes.caffeine.testing.Threads.executor;
 import static com.google.common.truth.Truth.assertThat;
 
 import java.time.Duration;
@@ -26,7 +27,7 @@ import org.junit.jupiter.api.Test;
 
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.LoadingCache;
-import com.github.benmanes.caffeine.testing.ConcurrentTestHarness;
+import com.github.benmanes.caffeine.testing.Threads;
 
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 
@@ -47,8 +48,8 @@ final class Issue1970Test {
     var error = new AtomicReference<AssertionError>();
     var cacheReference = new AtomicReference<LoadingCache<Object, Integer>>();
     LoadingCache<Object, Integer> cache = Caffeine.newBuilder()
-        .executor(ConcurrentTestHarness.executor)
         .refreshAfterWrite(Duration.ofMillis(10))
+        .executor(executor)
         .build(key -> {
           int n = loadCount.incrementAndGet();
           var currentValue = cacheReference.get().get(key);
@@ -63,7 +64,7 @@ final class Issue1970Test {
     cache.put(key, -1);
 
     long deadline = System.currentTimeMillis() + DURATION.toMillis();
-    ConcurrentTestHarness.timeTasks(NUM_THREADS, () -> {
+    Threads.runConcurrently(NUM_THREADS, () -> {
       while (System.currentTimeMillis() < deadline) {
         assertThat(cache.get(key)).isNotNull();
       }

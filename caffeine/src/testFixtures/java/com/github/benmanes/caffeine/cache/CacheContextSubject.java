@@ -19,12 +19,12 @@ import static com.github.benmanes.caffeine.cache.CacheContextSubject.ListenerSub
 import static com.github.benmanes.caffeine.cache.CacheContextSubject.ListenerSubject.LISTENERS_FACTORY;
 import static com.github.benmanes.caffeine.cache.CacheContextSubject.ListenerSubject.REMOVAL_LISTENER_FACTORY;
 import static com.github.benmanes.caffeine.cache.CacheContextSubject.StatsSubject.STATS_FACTORY;
-import static com.github.benmanes.caffeine.cache.CacheSubject.cache;
 import static com.github.benmanes.caffeine.testing.Awaits.await;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.collect.ImmutableListMultimap.toImmutableListMultimap;
 import static com.google.common.collect.ImmutableMap.toImmutableMap;
 import static com.google.common.collect.ImmutableMultiset.toImmutableMultiset;
+import static com.google.common.truth.Fact.simpleFact;
 import static com.google.common.truth.Truth.assertAbout;
 import static java.util.Objects.requireNonNull;
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
@@ -136,8 +136,10 @@ public final class CacheContextSubject extends Subject {
   }
 
   private void checkBasic(CacheEntry<Int, Int> entry) {
-    check("entry").about(cache()).that(actual.cache())
-        .containsEntry(entry.getKey(), entry.getValue());
+    @SuppressWarnings("unchecked")
+    var cache = (Cache<Int, Int>) actual.cache();
+    check("entry").that(cache.policy().getIfPresentQuietly(entry.getKey()))
+        .isEqualTo(entry.getValue());
     check("snapshotAt").that(entry.snapshotAt())
         .isEqualTo((actual.expires() || actual.refreshes()) ? actual.ticker().read() : 0L);
     try {
@@ -307,7 +309,7 @@ public final class CacheContextSubject extends Subject {
       return (metadata, context) -> {
         requireNonNull(context);
         var subject = Arrays.stream(removalListenerTypes)
-            .filter(listener -> listener.isConsumingListener(context))
+            .filter(listener -> listener.isConfigured(context))
             .collect(toImmutableMap(identity(), listener -> listener.instance(context)));
         return new ListenerSubject(metadata, context, subject);
       };
@@ -329,6 +331,7 @@ public final class CacheContextSubject extends Subject {
 
     /** Fails if the number of notifications does not have the given size. */
     public void hasSize(long expectedSize) {
+      requireReadable();
       awaitUntil((type, listener) -> {
         check(type).that(listener.removed()).hasSize(Math.toIntExact(expectedSize));
       });
@@ -336,8 +339,9 @@ public final class CacheContextSubject extends Subject {
 
     /** Fails if the notifications do not have the given values. */
     public void containsExactlyValues(Object... values) {
+      requireReadable();
       awaitUntil((type, listener) -> {
-        var stream = listener.removed().stream().map(RemovalNotification::getValue);
+        var stream = listener.removed().stream().map(RemovalNotification::value);
         check(type).that(stream).containsExactly(values);
       });
     }
@@ -348,7 +352,7 @@ public final class CacheContextSubject extends Subject {
      */
     public void hasNoEvictions() {
       awaitUntil((type, listener) -> {
-        var stream = listener.removed().stream().filter(entry -> entry.getCause().wasEvicted());
+        var stream = listener.removed().stream().filter(entry -> entry.cause().wasEvicted());
         check(type).that(stream).isEmpty();
       });
       assertNoEvictionStats();
@@ -356,6 +360,19 @@ public final class CacheContextSubject extends Subject {
 
     private void assertNoEvictionStats() {
       statsSubject().evictions(0).evictionWeight(0);
+    }
+
+    /**
+     * Fails if a listener does not record its notifications, such as a mock, because the
+     * assertion would otherwise pass without checking it.
+     */
+    private void requireReadable() {
+      actual.forEach((type, listener) -> {
+        if (!(listener instanceof ConsumingRemovalListener<?, ?>)) {
+          failWithoutActual(simpleFact("cannot read the notifications of a "
+              + type.listenerType(context) + " " + type + "; verify it directly"));
+        }
+      });
     }
 
     private StatsSubject statsSubject() {
@@ -405,11 +422,12 @@ public final class CacheContextSubject extends Subject {
 
       @CanIgnoreReturnValue
       public Exclusive contains(Entry<?, ?>... entries) {
+        requireReadable();
         awaitUntil((type, listener) -> {
           var notifications = Arrays.stream(entries)
               .map(entry -> new RemovalNotification<>(entry.getKey(), entry.getValue(), cause))
-              .collect(toImmutableListMultimap(RemovalNotification::getCause, identity()));
-          var removed = Multimaps.index(listener.removed(), RemovalNotification::getCause);
+              .collect(toImmutableListMultimap(RemovalNotification::cause, identity()));
+          var removed = Multimaps.index(listener.removed(), RemovalNotification::cause);
           check(type).that(removed).containsAtLeastEntriesIn(notifications);
         });
         return new Exclusive(entries);
@@ -431,7 +449,7 @@ public final class CacheContextSubject extends Subject {
         public void exclusively() {
           awaitUntil((type, listener) -> {
             var causes = listener.removed().stream()
-                .map(RemovalNotification::getCause)
+                .map(RemovalNotification::cause)
                 .collect(toImmutableMultiset());
             check(type).that(causes).isEqualTo(ImmutableMultiset.builder()
                 .addCopies(cause, entries.length).build());
@@ -465,8 +483,11 @@ public final class CacheContextSubject extends Subject {
       this.listener = listener;
       this.instance = instance;
     }
-    boolean isConsumingListener(CacheContext context) {
-      return listener.apply(context) == Listener.CONSUMING;
+    Listener listenerType(CacheContext context) {
+      return listener.apply(context);
+    }
+    boolean isConfigured(CacheContext context) {
+      return listenerType(context) != Listener.DISABLED;
     }
     RemovalListener<Int, Int> instance(CacheContext context) {
       return instance.apply(context);

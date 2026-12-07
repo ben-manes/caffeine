@@ -19,6 +19,7 @@ import static com.github.benmanes.caffeine.cache.Async.ASYNC_EXPIRY;
 import static com.github.benmanes.caffeine.cache.BoundedLocalCache.MAXIMUM_EXPIRY;
 import static com.github.benmanes.caffeine.testing.Awaits.await;
 import static com.github.benmanes.caffeine.testing.Nullness.nullRef;
+import static com.github.benmanes.caffeine.testing.Threads.executor;
 import static com.google.common.truth.Truth.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -43,7 +44,6 @@ import org.mockito.Mockito;
 import com.github.benmanes.caffeine.cache.Async.AsyncEvictionListener;
 import com.github.benmanes.caffeine.cache.Async.AsyncExpiry;
 import com.github.benmanes.caffeine.cache.Async.AsyncRemovalListener;
-import com.github.benmanes.caffeine.testing.ConcurrentTestHarness;
 import com.github.benmanes.caffeine.testing.Int;
 
 /**
@@ -104,27 +104,30 @@ final class AsyncTest {
   void getWhenSuccessful_success_async() {
     var future = new CompletableFuture<Integer>();
     var result = new AtomicReference<@Nullable Integer>();
-    ConcurrentTestHarness.execute(() -> {
+    var task = CompletableFuture.runAsync(() -> {
       result.set(1);
       result.set(Async.getWhenSuccessful(future));
-    });
+    }, executor);
     await().untilAsserted(() -> assertThat(result.get()).isEqualTo(1));
     future.complete(2);
-    await().untilAsserted(() -> assertThat(result.get()).isEqualTo(2));
+    await().until(task::isDone);
+    task.join();
+    assertThat(result.get()).isEqualTo(2);
   }
 
   @ParameterizedTest @MethodSource("unsuccessful")
   void getWhenSuccessful_fails(@Nullable CompletableFuture<?> future) {
     if ((future != null) && !future.isDone()) {
       var result = new AtomicInteger();
-      ConcurrentTestHarness.execute(() -> {
+      var task = CompletableFuture.runAsync(() -> {
         result.set(1);
         Object value = Async.getWhenSuccessful(future);
         result.set((value == null) ? 2 : 3);
-      });
+      }, executor);
       await().untilAsserted(() -> assertThat(result.get()).isEqualTo(1));
       future.obtrudeException(new IllegalStateException());
-      await().untilAsserted(() -> assertThat(result.get()).isNotEqualTo(1));
+      await().until(task::isDone);
+      task.join();
       assertThat(result.get()).isEqualTo(2);
     }
     assertThat(Async.getWhenSuccessful(future)).isNull();

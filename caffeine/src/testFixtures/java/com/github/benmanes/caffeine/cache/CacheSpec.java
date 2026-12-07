@@ -16,9 +16,9 @@
 package com.github.benmanes.caffeine.cache;
 
 import static com.github.benmanes.caffeine.cache.CacheContext.intern;
-import static com.github.benmanes.caffeine.testing.ConcurrentTestHarness.scheduledExecutor;
 import static com.github.benmanes.caffeine.testing.Nullness.nullMap;
 import static com.github.benmanes.caffeine.testing.Nullness.nullValue;
+import static com.github.benmanes.caffeine.testing.Threads.scheduledExecutor;
 import static java.lang.annotation.ElementType.CONSTRUCTOR;
 import static java.lang.annotation.ElementType.METHOD;
 import static java.lang.annotation.ElementType.TYPE;
@@ -56,8 +56,8 @@ import org.mockito.Mockito;
 
 import com.github.benmanes.caffeine.cache.RemovalListeners.ConsumingRemovalListener;
 import com.github.benmanes.caffeine.cache.Weighers.SkippedWeigher;
-import com.github.benmanes.caffeine.testing.ConcurrentTestHarness;
 import com.github.benmanes.caffeine.testing.Int;
+import com.github.benmanes.caffeine.testing.Threads;
 import com.github.benmanes.caffeine.testing.TrackingExecutor;
 import com.google.common.collect.Maps;
 import com.google.common.util.concurrent.MoreExecutors;
@@ -392,24 +392,23 @@ public @interface CacheSpec {
     Listener.DISABLED,
   };
 
-  @SuppressWarnings("unchecked")
   enum Listener {
     /** A flag indicating that no removal listener is configured. */
     DISABLED(() -> null),
-    /** A removal listener that rejects all notifications. */
+    /** A {@link ConsumingRemovalListener} that also rejects each notification by throwing. */
     REJECTING(RemovalListeners::rejecting),
     /** A {@link ConsumingRemovalListener} retains all notifications for evaluation by the test. */
     CONSUMING(RemovalListeners::consuming),
     /** A removal listener that records interactions. */
     MOCKITO(Mockito::mock);
 
-    private final Supplier<@Nullable RemovalListener<Object, Object>> factory;
+    private final Supplier<@Nullable RemovalListener<Int, Int>> factory;
 
-    Listener(Supplier<@Nullable RemovalListener<Object, Object>> factory) {
+    Listener(Supplier<@Nullable RemovalListener<Int, Int>> factory) {
       this.factory = factory;
     }
-    public <K, V> @Nullable RemovalListener<K, V> create() {
-      return (RemovalListener<K, V>) factory.get();
+    public @Nullable RemovalListener<Int, Int> create() {
+      return factory.get();
     }
   }
 
@@ -802,7 +801,7 @@ public @interface CacheSpec {
     // Cache implementations must continue to evict on writes if the maintenance task is lost
     DISCARDING(() -> new TrackingExecutor(TestingExecutors.noOpScheduledExecutor())),
     // Use with caution as may be unpredictable during tests if awaiting completion
-    THREADED(() -> new TrackingExecutor(ConcurrentTestHarness.executor)),
+    THREADED(() -> new TrackingExecutor(Threads.executor)),
     // Cache implementations must avoid corrupting internal state due to rejections
     REJECTING(() -> new TrackingExecutor(new ForkJoinPool() {
       @Override public void execute(Runnable task) {

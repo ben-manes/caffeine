@@ -28,7 +28,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
-import com.github.benmanes.caffeine.testing.ConcurrentTestHarness;
+import com.github.benmanes.caffeine.testing.Threads;
 
 /**
  * The tests cases for a read buffer strategy. This validates an implementation approach which can
@@ -43,7 +43,7 @@ final class BufferTest {
   @ParameterizedTest @MethodSource("buffers")
   void offer(ReadBuffer<Boolean> buffer) {
     var invalid = new AtomicReference<Integer>();
-    ConcurrentTestHarness.timeTasks(100, () -> {
+    Threads.runConcurrently(100, () -> {
       for (int i = 0; i < 1000; i++) {
         int added = buffer.offer(true);
         if ((added != SUCCESS) && (added != FULL) && (added != FAILED)) {
@@ -72,7 +72,7 @@ final class BufferTest {
   @SuppressWarnings("ThreadPriorityCheck")
   @ParameterizedTest @MethodSource("buffers")
   void recordAndDrain(ReadBuffer<Boolean> buffer) {
-    ConcurrentTestHarness.timeTasks(100, () -> {
+    Threads.runConcurrently(100, () -> {
       for (int i = 0; i < 1000; i++) {
         int result = buffer.offer(true);
         if (result == FULL) {

@@ -31,7 +31,7 @@ import org.mockito.Mockito;
 
 import com.github.benmanes.caffeine.cache.CheckMaxLogLevel;
 import com.github.benmanes.caffeine.cache.RemovalCause;
-import com.github.benmanes.caffeine.testing.ConcurrentTestHarness;
+import com.github.benmanes.caffeine.testing.Threads;
 
 /**
  * @author ben.manes@gmail.com (Ben Manes)
@@ -75,7 +75,7 @@ final class StatsCounterTest {
   @Test
   void concurrent() {
     var counter = new ConcurrentStatsCounter();
-    ConcurrentTestHarness.timeTasks(5, () -> {
+    Threads.runConcurrently(5, () -> {
       counter.recordHits(1);
       counter.recordMisses(1);
       counter.recordEviction(10, RemovalCause.SIZE);

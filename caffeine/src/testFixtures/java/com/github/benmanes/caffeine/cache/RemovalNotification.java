@@ -17,13 +17,12 @@ package com.github.benmanes.caffeine.cache;
 
 import static java.util.Objects.requireNonNull;
 
-import java.util.AbstractMap.SimpleImmutableEntry;
+import java.io.Serializable;
+import java.util.Objects;
 
 import org.jspecify.annotations.Nullable;
 
 import com.google.errorprone.annotations.Immutable;
-
-import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 
 /**
  * A notification of the removal of a single entry. The key and/or value may be null if they were
@@ -33,34 +32,57 @@ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
  * @author ben.manes@gmail.com (Ben Manes)
  */
 @Immutable(containerOf = {"K", "V"})
-@SuppressFBWarnings("EQ_DOESNT_OVERRIDE_EQUALS")
-public final class RemovalNotification<K, V>
-    extends SimpleImmutableEntry<@Nullable K, @Nullable V> {
+public final class RemovalNotification<K, V> implements Serializable {
   private static final long serialVersionUID = 1L;
 
+  @SuppressWarnings("serial")
+  private final @Nullable K key;
+  @SuppressWarnings("serial")
+  private final @Nullable V value;
   private final RemovalCause cause;
 
-  /**
-   * Creates an entry representing a mapping from the specified key to the specified value.
-   *
-   * @param key the key represented by this entry
-   * @param value the value represented by this entry
-   * @param cause the reason for which the entry was removed
-   */
+  /** Creates a notification of the removal of the specified key and value. */
   public RemovalNotification(@Nullable K key, @Nullable V value, RemovalCause cause) {
-    super(key, value);
+    this.key = key;
+    this.value = value;
     this.cause = requireNonNull(cause);
   }
 
-  /**
-   * @return the cause for which the entry was removed
-   */
-  public RemovalCause getCause() {
+  /** Returns the key of the removed entry, or null if it was garbage collected. */
+  public @Nullable K key() {
+    return key;
+  }
+
+  /** Returns the value of the removed entry, or null if it was garbage collected. */
+  public @Nullable V value() {
+    return value;
+  }
+
+  /** Returns the cause for which the entry was removed. */
+  public RemovalCause cause() {
     return cause;
   }
 
   @Override
+  public boolean equals(@Nullable Object o) {
+    if (o == this) {
+      return true;
+    } else if (!(o instanceof RemovalNotification<?, ?>)) {
+      return false;
+    }
+    var other = (RemovalNotification<?, ?>) o;
+    return Objects.equals(key, other.key)
+        && Objects.equals(value, other.value)
+        && (cause == other.cause);
+  }
+
+  @Override
+  public int hashCode() {
+    return Objects.hash(key, value, cause);
+  }
+
+  @Override
   public String toString() {
-    return getKey() + "=" + getValue() + " [" + cause + "]";
+    return key + "=" + value + " [" + cause + "]";
   }
 }
