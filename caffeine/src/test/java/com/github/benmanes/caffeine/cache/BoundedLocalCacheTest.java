@@ -384,6 +384,29 @@ final class BoundedLocalCacheTest {
     verifyNoInteractions(context.scheduler());
   }
 
+  @ParameterizedTest
+  @CheckMaxLogLevel(ERROR)
+  @CacheSpec(compute = Compute.SYNC, population = Population.FULL,
+      maximumSize = Maximum.FULL, weigher = CacheWeigher.MOCKITO)
+  void removeNode_replaced(BoundedLocalCache<Int, Int> cache, CacheContext context) {
+    var keyRef = cache.nodeFactory.newReferenceKey(context.firstKey(), cache.keyReferenceQueue());
+    var replaced = cache.nodeFactory.newNode(keyRef, context.absentValue(),
+        cache.valueReferenceQueue(), 0, context.ticker().read());
+
+    // clear() can reach a node after its key was mapped to another; the newer mapping is kept and
+    // the stale node is discarded without a notification
+    cache.removeNode(replaced, context.ticker().read());
+
+    assertThat(cache).containsExactlyEntriesIn(context.original());
+    assertThat(replaced.isDead()).isTrue();
+    assertThat(context).notifications().isEmpty();
+    assertThat(logEvents()
+        .withMessage(msg -> msg.contains("An invalid state was detected"))
+        .withLevel(ERROR)
+        .exclusively())
+        .hasSize(1);
+  }
+
   /* --------------- Maintenance --------------- */
 
   @Test
@@ -4934,6 +4957,7 @@ final class BoundedLocalCacheTest {
       AsyncLoadingCache<Int, Int> cache, CacheContext context) {
     var localCache = asBoundedLocalCache(cache);
     localCache.frequencySketch().ensureCapacity(context.maximumSize());
+    localCache.recordReads();
 
     cache.getAll(context.absentKeys()).join();
     cache.synchronous().cleanUp();
@@ -4941,9 +4965,10 @@ final class BoundedLocalCacheTest {
     assertThat(localCache.climber().sample.misses).isEqualTo(context.absentKeys().size());
     assertThat(localCache.climber().sample.hits).isEqualTo(0);
     assertThat(localCache.climber().sample.windowHits).isEqualTo(0);
-    for (var key : context.absentKeys()) {
-      assertThat(localCache.frequencySketch().frequency(key)).isEqualTo(1);
-    }
+
+    // One increment per insertion; a key's frequency can read higher when other keys share all of
+    // its counters
+    assertThat(localCache.frequencySketch().size).isEqualTo(context.absentKeys().size());
   }
 
   @ParameterizedTest

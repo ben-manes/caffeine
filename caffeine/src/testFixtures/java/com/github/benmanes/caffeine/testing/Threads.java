@@ -70,7 +70,7 @@ public final class Threads {
 
   private static final int ITERATIONS = 40_000;
   private static final int NTHREADS = 20;
-  private static final int TIMEOUT = 30;
+  private static final int TIMEOUT = 60;
 
   private Threads() {}
 

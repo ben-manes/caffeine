@@ -21,6 +21,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
 import static java.util.Locale.US;
 
+import java.time.Duration;
 import java.util.Random;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -197,7 +198,10 @@ final class Solr10141Test {
     });
 
     cache.asMap().clear();
-    await().until(() -> inserts.get() == removals.get());
+
+    // Millions of notifications are still queued on the common pool, and a small CI runner can
+    // take longer than the default bound to deliver them
+    await().atMost(Duration.ofMinutes(1)).until(() -> inserts.get() == removals.get());
     assertThat(failed).isEmpty();
   }
 

@@ -254,6 +254,12 @@ Cast to `BoundedLocalCache` for white-box testing:
 var localCache = asBoundedLocalCache(cache);  // private helper
 ```
 
+The frequency sketch can read a key high when other keys share all four of its counters. Ten
+random keys in the 256-long minimum table do so in about one cell in 150,000, which fails a CI run
+now and then. For a batch of keys, assert the sketch's `size` (one per increment) rather than each
+key's frequency, as `BoundedLocalCacheTest.asyncBulkCompletion_doesNotRecordAccess` does. A key's
+change across an operation that increments only that key is exact.
+
 ## Issue Regression Test Patterns
 
 Tests in `issues/` use different interleaving techniques:
