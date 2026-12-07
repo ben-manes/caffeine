@@ -150,6 +150,7 @@ public final class NodeContext extends RuleContext {
     DIRECT
   }
 
+  /** The field reference reachability. */
   public enum Strength {
     STRONG, WEAK, SOFT;
 

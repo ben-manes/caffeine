@@ -56,6 +56,17 @@ seventeen repairs that followed the scan it found five regressions in four commi
 tests and maintainer review had passed, because its verifiers reproduced candidates against the
 builds before and after.
 
+**A queue's repairs can be worked in parallel when quota allows.** Most of the unit-test review's
+198 items were worked in one day by four agents, each with its own sections and git worktree. The
+harness creates an `isolation: "worktree"` worktree from `master`, so each agent first resets it
+to the working branch. Keep one Gradle build per checkout. A claim check applies its saved ablation
+and stops if no `src/main` file changed: a saved patch had been overwritten with a fixture patch,
+which made one check vacuous. A new test must fail, not hang, under its ablation; one hung an
+agent's run for 80 minutes. The coordinator cherry-picks each agent's commits in its log order,
+gates the push on `analyze.sh` over the integrated tip (a compile-only gate let a SpotBugs finding
+reach CI), and pushes only after the running Build finishes, since a push cancels it. An agent that
+stops at its turn limit resumes with its state intact when sent a message.
+
 **Use `general-purpose`, not `auditor`, for verification, triage, and consolidation passes**
 over existing reports. The auditor carries a mandatory-report-write gate (`SubagentStop`) that
 will pick a canonical filename and overwrite the source report you are consolidating from. If

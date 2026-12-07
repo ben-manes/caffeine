@@ -94,6 +94,7 @@ SKILLS_DEFAULT=(
   audit-build-ci               # ties jcache on row count, but they are CI rows, not library defects
   audit-redundancy
   audit-coverage-gaps
+  audit-test-efficacy          # blind tests across the whole suite; batched, and costly
 )
 
 # lane := <report-dir>|<engine>|<model>|<effort>

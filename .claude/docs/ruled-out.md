@@ -1257,8 +1257,9 @@ not reach either.
   admits after `TinyLfu` rejected it (under half a point on the bundled traces). Counting it would
   need a way to undo the admitter's recorded rejection, for a secondary column of two experimental
   policies. GDSF's admissions are its own accounting, as its evictions are.
-- `ClockProSimplePolicy` omitting the CLOCK-Pro hot-warmup phase, or collapsing on scan-loop
-  workloads.
+- `ClockProSimplePolicy` diverging from `ClockProPolicy`, as a deliberately simplified CLOCK-Pro.
+  The hot warm-up is the exception: without it the policy degrades to Clock on a loop larger than
+  the cache, and `ClockProSimpleWarmupTest` holds it near `ClockProPolicy` there.
 - `Cache2kPolicy.finished()` not failing; LIRS and LIRS2 at `percent-hot = 1.0`;
   `(int) (percentSample * maximumSize)` truncating to zero in eight climbers, which is
   already loud.

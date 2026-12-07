@@ -11,5 +11,5 @@ CI=true \
     forbiddenApis -PforbiddenApis \
     --warning-mode all --continue \
     --console colored --no-configuration-cache \
-    -PjavaVersion=26 \
+    -PjavaVersion=27 \
     "$@"

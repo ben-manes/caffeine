@@ -42,7 +42,7 @@ fun Project.javaVersion(): Provider<JavaLanguageVersion> =
     .map { it.toIntOrNull() }.orElse(11).map(JavaLanguageVersion::of)
 fun Project.javaRuntimeVersion(): Provider<JavaLanguageVersion> =
   isGraalVM().zip(javaVersion()) { graalvm, version ->
-    if (graalvm) version else maxOf(version, JavaLanguageVersion.of(26))
+    if (graalvm) version else maxOf(version, JavaLanguageVersion.of(27))
   }
 fun Project.javaTestVersion(): Provider<JavaLanguageVersion> =
   javaVersion().flatMap {

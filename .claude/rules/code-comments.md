@@ -79,6 +79,12 @@ Session chronology, raw runs, and audit-item progress belong in `.local/`. Check
 be self-contained: use descriptive topics and source/test references, not opaque audit row IDs or
 local workspace contents.
 
+A test named as the pin for a rule must fail when the rule is broken. Show it with an ablation of
+the production code before citing it, and recheck the citation when the test changes. Audits close
+findings on these citations, so a pin that cannot fail closes the regression it names: one review
+found ten such citations across `design-decisions.md`, `ruled-out.md` and
+`jsr107-conformance.md`.
+
 ## Where the evidence goes
 
 Keep in source comments only what a reader needs to use or change the code correctly, not a bug's

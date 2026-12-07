@@ -185,6 +185,7 @@ When to read which doc:
 | Behavior under extreme/adversarial API inputs | `/audit-adversarial-input` |
 | Progress and termination guarantees | `/audit-liveness` |
 | Test coverage gaps and missing edge cases | `/audit-coverage-gaps` |
+| Tests that cannot fail on the behavior they claim | `/audit-test-efficacy` |
 | Per-subsystem concurrency correctness | `/audit-subsystem-safety` |
 | Build/CI configuration correctness | `/audit-build-ci` |
 | Documented behavior vs. implementation drift | `/audit-contract-drift` |

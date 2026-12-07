@@ -149,7 +149,7 @@ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 /**
  * @author github.com/kdombeck (Ken Dombeck)
  */
-@SuppressFBWarnings({"SIC_INNER_SHOULD_BE_STATIC_ANON", "UJM_UNJITABLE_METHOD"})
+@SuppressFBWarnings("SIC_INNER_SHOULD_BE_STATIC_ANON")
 final class CacheProxyTest {
 
   private static JCacheFixture jcacheFixture(CloseableCacheLoader loader,

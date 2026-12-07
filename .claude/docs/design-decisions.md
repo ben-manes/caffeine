@@ -504,7 +504,8 @@ The tolerance applies to multiple per-entry timestamps:
   deadline is not rewritten, even inside the bypass. Under `Expiry.creating` or `writing` every hit
   in an entry's last second keeps its deadline, and rewriting it was a CAS that cost ~45 ns per hit
   on 8 threads. The skip is pinned by
-  `BoundedLocalCacheTest.expireTolerance_variableTime_skipsForUnchangedShortDuration`.
+  `BoundedLocalCacheTest.expireTolerance_variableTime_skipsForUnchangedShortDuration`, and the
+  bypass of a small extension by `expireTolerance_variableTime_bypassedForShortDuration`.
 
 **A `put` dates a new entry from its call, not its insertion.** The create path reads the clock
 when it builds the node, before `data.putIfAbsent`, and a retry after a node-monitor wait reuses
@@ -815,7 +816,7 @@ that `evictEntry` resurrects is examined again. Resuming on the held successor f
 Guarding the reposition with `contains` and the queue type covers only the first two. Counting
 nested cycles would need a field and would see only relinks made by `maintenance()`. Pinned by
 `BoundedLocalCacheTest.maintenance_recursive_accessOrder` / `_writeOrder`,
-`expireAfterAccess_promotedDuringScan`, and
+`expireAfterAccess_promotedDuringScan_inFlight`, and
 `ExpirationTest.expire_removalListener_renewsScanSuccessors`, and searched by
 `ReentrancyFuzzer`, which found the relinked-successor loop within a minute of fuzzing from an
 empty corpus. Don't resume a scan on an entry read before `evictEntry`.
@@ -830,7 +831,9 @@ the write-order links are exclusive to the one write-order deque, so `expireAfte
 needs only membership. If absent, it exhausts the budget so `PROCESSING_TO_REQUIRED` starts a
 fresh scan. A scan that reached its own tail needs no re-arm. The timer wheel instead uses its
 field-backed `pending` sentinel and rejects nested advances with `advancing`. Pins:
-`maintenance_recursive_accessOrder_removedTail` and `maintenance_recursive_writeOrder_removedTail`.
+`maintenance_recursive_accessOrder_removedTail` and `maintenance_recursive_writeOrder_removedTail`
+for membership, and `expireAfterAccess_transferredDuringScan_inFlight` for the queue type: a nested
+cycle transfers the tail into a non-empty probation while in-flight loads stay in the window.
 
 The wheel budget counts **only evictions**, never the cascade (rescheduling a non-expired
 node to a finer level) — mirroring the deque caps, which count `evictEntry` but not the
@@ -1536,7 +1539,22 @@ submitted a task on every healthy CAS failure. Over 10⁶ failing replaces again
 cache, removing it took an unexpiring cache from 34 ms to 15 ms and an `expireAfterWrite` cache
 from 33 ms to 28 ms. Both directions are pinned:
 `AsMapTest.replaceConditionally_wrongOldValue_noMaintenance` and
-`ExpirationTest.replaceConditionally_expired_maintenance`.
+`ExpirationTest.replaceConditionally_expired_maintenance`. The unconditional overload's nudge is
+pinned by `BoundedLocalCacheTest.replace_expiredEntry_schedulesCleanup` and, with two replaces
+racing, `ExpirationFrayTest.replace_schedulesCleanup`.
+
+**The async synchronous view's conditional writes do not nudge.** `remove(k, v)` and both
+`replace` overloads read through `getIfPresentQuietly`, which keeps them from extending an
+entry's life, counting toward its frequency or starting a refresh, and they return on the miss an
+expired entry reads as, so the garbage waits for the next maintenance cycle. The nudge is an
+optimistic assist taken where it is safe and cheap, so its absence here is accepted; both pins
+above are `Compute.SYNC` for this reason. Two repairs were rejected. A nudge inside
+`getIfPresentQuietly` is unsafe: the refresh registrations (`LocalLoadingCache`'s `register` and
+`LocalAsyncLoadingCache.tryComputeRefresh`) read through it inside a `refreshes()` computation, so
+on a caller-runs executor maintenance would take an entry's `data` bin while holding a `refreshes`
+bin, the reverse of `discardRefresh`'s order under a writer. Checking `isPendingEviction` on the
+miss and running the view's `compute` to remove the entry would work, but special-cases the view to
+get the assist.
 
 The conditional overload tests `hasExpired` before `containsValue`, matching `remove(k, v)`'s
 branch order, so an expired entry is reclaimed whether or not the caller's expectation held.
@@ -1903,18 +1921,24 @@ registered in that gap loaded the new value and is discarded as well. That over-
 accepted: the successor's reload is declined and the next refresh loads again.
 
 **A refresh completion's mutating exits follow the same rule, and releasing only the completing
-token was rejected.** A commit that replaces, creates, or removes the entry is a mutation, and a
-manual `refresh(k)` may replace its completed token while it runs. Releasing only the completing
-token rescues a successor that loaded the published value, which only a bounded update exposes,
-but keeps one that loaded the replaced value and can never install: its registration outlives the
-commit, so a later `refresh(k)` coalesces onto its load and is discarded with it, and
-`refreshIfNeeded`'s `containsKey` gate suppresses automatic refresh until that load finishes. That
-is the residue the prescreen race below leaves, widened to any refresh that registers during a
-commit before its value is published. In aligned races of 10,000 trials per case, owner-conditional
-release removed 31 discarded successors when nothing followed and added 147 discarded later
-refreshes when one did. Pinned by
-`RefreshAfterWriteTest.refresh_committingCompletion_discardsStaleSuccessor` and its
-`refreshIfNeeded` and absent-create twins, which park the commit in its `Weigher`.
+token was rejected.** A commit that replaces, creates, or removes the entry is a mutation. When
+this was decided, a manual `refresh(k)` could replace a completed token while the commit ran.
+Releasing only the completing token rescued a successor that loaded the published value, which only
+a bounded update exposes, but kept one that loaded the replaced value and could never install: its
+registration outlived the commit, so a later `refresh(k)` coalesced onto its load and was discarded
+with it, and `refreshIfNeeded`'s `containsKey` gate suppressed automatic refresh until that load
+finished. That was the residue the prescreen race below leaves, widened to any refresh that
+registered during a commit before its value was published. In aligned races of 10,000 trials per
+case, owner-conditional release removed 31 discarded successors when nothing followed and added 147
+discarded later refreshes when one did. Since a refresh now coalesces with a completed registration
+unless the entry is pending eviction, a refresh issued while the commit weighs its value joins the
+completing refresh rather than replacing it, so a successor can register during a commit only for
+an entry pending eviction, such as one whose write lifetime ends while the commit weighs. That
+successor loads as if the entry were absent, so it can never install, and the by-key release
+discards it (`RefreshAfterWriteTest.refresh_expiredWhileCommitting_discardsSuccessor`).
+`RefreshAfterWriteTest.refresh_committingCompletion_coalescesWhileWeighing` and its
+`refreshIfNeeded` and absent-create twins, which park the commit in its `Weigher`, pin the
+coalescing.
 
 **The bounded cache's `containsKey` prescreen stays, and the race it leaves open is
 benign** (accepted). `ConcurrentHashMap.remove` takes the bin lock
@@ -2071,8 +2095,8 @@ in their owned branch, but a successor can replace the completed token before th
 that successor loaded the key as absent, so discarding it is the doctrine rather than a steal.
 Every one of the twelve callers that sets `preserveRefresh` either returns null or returns the
 existing value of a present entry, so the exit is not reachable with the hint set. Pinned by
-`BoundedLocalCacheTest.remap_absentCreate_discardsPendingRefresh` and
-`RefreshAfterWriteTest.refresh_committingAbsentCompletion_discardsStaleSuccessor`.
+`BoundedLocalCacheTest.remap_absentCreate_discardsPendingRefresh`, which plants the registration
+that the create discards.
 
 The `!computeIfAbsent` evicted-retire exit is outside the rule for a second reason: it runs
 *before* the remapping function, and the remapping function is the only thing that ever assigns
@@ -2578,6 +2602,9 @@ from the current time, not from the clock that a spent budget rewound (see *Pace
 asserts **exact equality** against an oracle scanning every bucket of every wheel. That fuzzy
 assertion was previously vacuous — it guarded the assert with its own condition and compared an
 absolute `variableTime` against a relative delay — which is why the defect survived the fuzzer.
+The fuzzy timers fill every higher-wheel bucket, so `peekAhead`'s choice of bucket is pinned by
+`getExpirationDelay_occupiedCurrentBucket_higherWheel` and `getExpirationDelay_hierarchy`, whose
+deterministic clocks sit in a wheel[1] bucket other than 0 or 1.
 
 **The `VarExpiration` traversers list wheel 0's current bucket last.** It holds the entries due
 within the current tick and aliases a revolution away, so `oldest()` lists the former after entries

@@ -32,6 +32,34 @@
   work rather than evidence.
 - For full test infrastructure details, see `.claude/docs/testing.md`
 
+## A test must be able to fail
+
+Before adding or changing a test, break the production behavior it claims (an ablation of
+`src/main`), see the test fail, and restore. A test that passes either way is blind, and a `.claude`
+doc that cites a blind test as a pin lets an audit close the regression it names. The ways tests
+here have gone blind:
+
+- **The setup never reaches the state.** The ticker is not advanced past the deadline, or between
+  the inserts an ordering assertion depends on; the population is empty where a loop holds the only
+  assertion (assert the size first); setup already expired or evicted the entry; the future is
+  complete where the test means in-flight.
+- **Something else does the work.** A `cleanUp()`, or a read that nudges maintenance (such as
+  `doesNotContainKey` on an expired entry), runs before the assertion on a maintenance effect.
+  Assert notifications and sizes before reading.
+- **The oracle cannot tell.** `estimatedSize()` against `asMap().size()` reads one map; an
+  assertion on the test's own fixture or a copy; an expected value computed by the code under test;
+  `isAtLeast` where the count is exact; a size where the values matter.
+- **The assertion is guarded away.** It sits behind `if (context.isCaffeine())`, `isAsync()` or
+  the like, and the spec makes the guard false in the cells that matter.
+- **The failure happens elsewhere.** Async work is not awaited before a negative assertion; an
+  exception on an executor, harness thread or dependent stage never reaches the test; a log is
+  written on another thread, and `TestLoggerFactory` keeps events per thread.
+- **`assertThrows` wraps several calls**, so an earlier one can throw the expected type.
+- **It hangs instead of failing.** Bound every wait (`await` with a timeout, `orTimeout` before a
+  `join`). `@Timeout` in its default `SAME_THREAD` mode cannot end a blocked `join()`.
+
+`/audit-test-efficacy` applies this check across the suite.
+
 ## Test Discovery Guide
 
 When a change touches an area, these are the test classes to run first. This is a
@@ -68,7 +96,7 @@ method.
 - Data structures — `FrequencySketchTest`, `TimerWheelTest`, `BoundedBufferTest`,
   `StripedBufferTest`, `MpscGrowableArrayQueueTest`, `LinkedDequeTest`, `PacerTest`,
   `InternerTest`, `WindowClimberTest`
-- Climber behavioral pins — `WindowClimberGateTest` (a deterministic four-cell subset of the
+- Climber behavioral pins — `WindowClimberGateTest` (a deterministic three-cell subset of the
   `/climber-gate` battery, run in the standard suite) and `WindowClimberFuzzer`. Bars, the
   pitest separation, and the fuzzer's oracle contract are in `.claude/docs/testing.md`
   §*Window Climber Test Policy*. Read it before touching any of them.

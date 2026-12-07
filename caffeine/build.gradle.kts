@@ -1,6 +1,7 @@
 @file:Suppress("UnstableApiUsage")
 import java.time.Year
 import java.time.ZoneId
+import java.util.concurrent.ConcurrentHashMap
 
 import de.thetaphi.forbiddenapis.gradle.CheckForbiddenApis
 import net.ltgt.gradle.errorprone.errorprone
@@ -308,6 +309,27 @@ testing.suites {
         maxParallelForks = Runtime.getRuntime().availableProcessors()
         val isCompatibleJdk = java.toolchain.languageVersion.map { it.asInt() <= 25 }
         onlyIf { isCompatibleJdk.get() }
+
+        // JaCoCo's runtime locks in each class's first initializer. Under Fray that lock is a
+        // scheduling point, so a preempted initializer deadlocks a thread waiting on its class.
+        systemProperty("fray.transformation.excludePrefixes", "org.jacoco.")
+
+        // A hung test fails with a dump of every thread instead of outlasting the CI job. Each test
+        // runs on a separate thread, since a timeout on its own thread only interrupts it. The dump
+        // goes to stdout, which CI keeps out of the reports, so it is logged from its header on.
+        systemProperty("junit.jupiter.execution.timeout.default", "10m")
+        systemProperty("junit.jupiter.execution.timeout.thread.mode.default", "SEPARATE_THREAD")
+        systemProperty("junit.jupiter.execution.timeout.threaddump.enabled", "true")
+        val timedOut = ConcurrentHashMap.newKeySet<String>()
+        addTestOutputListener { descriptor, event ->
+          val test = with(descriptor) { "$className ${parent?.displayName} $displayName" }
+          if (event.message.contains(" will be interrupted.")) {
+            timedOut.add(test)
+          }
+          if (test in timedOut) {
+            logger.lifecycle(event.message.trimEnd())
+          }
+        }
       }
     }
   }

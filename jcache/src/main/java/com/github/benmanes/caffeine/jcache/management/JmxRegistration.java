@@ -112,6 +112,7 @@ public final class JmxRegistration {
     return (name == null) ? "" : name.replaceAll("[,:=\n*?\"]", ".");
   }
 
+  /** The JCache mbean type. */
   public enum MBeanType {
     CONFIGURATION, STATISTICS;
 

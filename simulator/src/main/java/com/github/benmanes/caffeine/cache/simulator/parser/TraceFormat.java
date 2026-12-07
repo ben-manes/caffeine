@@ -136,6 +136,7 @@ public enum TraceFormat {
             .flatMap(reader -> reader.characteristics().stream())
             .collect(toImmutableEnumSet());
       }
+      @SuppressWarnings("MustBeClosedChecker")
       @Override public Stream<AccessEvent> events() {
         return readers.stream().flatMap(TraceReader::events);
       }

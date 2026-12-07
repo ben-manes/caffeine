@@ -95,6 +95,7 @@ private fun disabledChecks() = listOf(
   "AvoidObjectArrays",
   "CannotMockMethod",
   "ConstantNaming",
+  "InvalidSnippet", // https://github.com/google/error-prone/issues/6238
   "IsInstanceLambdaUsage",
   "Java8ApiChecker",
   "LexicographicalAnnotationListing",
@@ -107,6 +108,7 @@ private fun disabledChecks() = listOf(
   "StatementSwitchToExpressionSwitch",
   "StaticImport",
   "SuppressWarningsWithoutExplanation",
+  "TraditionalJavadocToMarkdown",
   "UngroupedOverloads",
   "UnnecessarySemicolon",
 )

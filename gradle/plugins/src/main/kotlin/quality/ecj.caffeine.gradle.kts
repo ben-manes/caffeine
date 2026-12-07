@@ -59,7 +59,7 @@ abstract class EclipseJavaCompile @Inject constructor(projectLayout: ProjectLayo
           "-encoding", "UTF-8",
           "-enableJavadoc",
           "-failOnWarning",
-          "--release", "26",
+          "--release", "27",
           "-proc:none",
           "-d", "none"))
         addAll(sources)

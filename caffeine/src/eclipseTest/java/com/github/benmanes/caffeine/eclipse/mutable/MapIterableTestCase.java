@@ -99,7 +99,7 @@ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 /**
  * Ported from Eclipse Collections 11.0.
  */
-@SuppressFBWarnings({"BC_VACUOUS_INSTANCEOF", "UJM_UNJITABLE_METHOD"})
+@SuppressFBWarnings("BC_VACUOUS_INSTANCEOF")
 @SuppressWarnings({"all", "deprecation", "IdentityConversion", "IsInstanceIncompatibleType",
     "NaturalOrder", "PreferredInterfaceType", "ReverseOrder", "unchecked", "YodaCondition"})
 abstract class MapIterableTestCase extends CaffeineMutableMapTestCase {

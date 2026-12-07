@@ -16,6 +16,16 @@ void myTest(Cache<Int, Int> cache, CacheContext context) {
 }
 ```
 
+Compile a new or changed test with `CI=true`, which adds `-Werror` as the ErrorProne job does. The
+traps that have cost a rebuild:
+- Truth's `IterableSubject.hasSize(int)` does not take a `long` such as `context.initialSize()`;
+  `CollectionSubject.assertThat` (`hasSize(long)`) does.
+- Refaster rejects `list.add(0, e)` and `deque.remove(e)`, and the `addFirst` it suggests does not
+  exist at `--release 11`; build an expected order in an `ArrayDeque`.
+- ErrorProne rejects `System.out` (`SystemOut`) and a `supplyAsync` whose supplier returns a
+  future; use `runAsync` when the task's result is not needed.
+- Deleting a class's last plain `@Test` can leave its imports unused.
+
 ### How it works
 
 1. **`@CacheSpec`** declares test dimensions as enum values. Each dimension
@@ -131,7 +141,7 @@ no `junit.jupiter.execution.timeout.thread.mode.default`, so the deadline is onl
 method returns and a spinning test hangs the build instead of failing it. The suite's futures are
 also joined without a bound, so `FutureSubject.succeedsWith` blocks forever on its own.
 
-Drive the completion that triggers the spin from `ConcurrentTestHarness.executor` and gate the
+Drive the completion that triggers the spin from `Threads.executor` and gate the
 assertions behind a bounded `await()`, which fails with `ConditionTimeoutException` at Awaitility's
 default. `AsyncLoadingCacheTest.refresh_bulkAbsentKey` is the worked example: the `await()` before
 its `succeedsWith` calls is what makes a regression fail rather than hang, so do not remove it as
@@ -218,6 +228,13 @@ await().until(() -> {
     return thread != null && EnumSet.of(BLOCKED, WAITING).contains(thread.getState());
 });
 ```
+
+The state says only that the thread is blocked, not where. In a fresh test JVM a thread also
+blocks on the class loading lock while parallel cells load the same class. When the outcome depends
+on where the thread waits, as Guava's iterator-based `retainAll` does (it reports a change only if
+its iterator reached the entry before the compute removed it), wait until the lock that the test
+holds is the one the thread waits for: `AsMapTest.isBlockedBy` compares the lock owner that
+`ThreadMXBean` reports with the holding thread.
 
 ### State reset after intentional corruption
 
@@ -308,6 +325,10 @@ final class EvictionFrayTest {
 ```
 
 - 10,000 iterations with systematic interleaving exploration
+- Each test may run for 10 minutes (the `frayTest` task's JUnit timeout). A hung test fails with
+  a dump of every thread, which the task logs even on CI, where test output is otherwise dropped.
+  The stuck frames are on Fray's iteration thread (`Thread-N`), not on the failure's stack. A test
+  JVM that hangs after its tests finish is not caught.
 - Direct thread creation (no parameterization framework)
 - `executor(Runnable::run)` for inline execution
 - The `frayTest` source set has no `CacheValidationInterceptor`, so each test must
@@ -325,8 +346,11 @@ final class EvictionFrayTest {
 
 - **`TrackingExecutor`** — wraps executor with `pause()`/`resume()` gate
   and `submitted()`/`completed()`/`failed()` counters
-- **`ConcurrentTestHarness.timeTasks(nThreads, task)`** — synchronized start
-  via CountDownLatch
+- **`Threads`** — `executor` and `scheduledExecutor` are the shared daemon pools.
+  `runConcurrently(nThreads, task)` starts the task on every thread at once and rethrows the
+  first failure after all of them finish. Run a background task as
+  `CompletableFuture.runAsync(task, executor)` and assert its future: an assertion in a task
+  that nothing joins cannot fail the test
 - **`FakeTicker`** (Guava) — `advance(Duration)` for time control
 - **Validation annotations**: `@CheckNoEvictions`, `@CheckMaxLogLevel(WARN)`,
   `@CheckNoStats`
@@ -383,16 +407,18 @@ fix is to delete the now-dead branch, not to test it.)
 
 ## Window Climber Test Policy
 
-- Climber behavioral pins — `WindowClimberGateTest`: a four-cell deterministic subset of the
-  `/climber-gate` battery (whisper escape, position-jam control, demoflood adjudication, moat
-  valley crossing) run as plain JUnit in the standard suite (~7s, seeded synthetic streams,
-  generous bars). Each cell's bar is calibrated against a measured *broken* value, not against
-  drift: the moat cell reads 58.2 healthy and 46.2 with the audit layer ablated, and is barred at
-  53. A cell whose healthy-to-broken separation is under ~5pp belongs in the manual battery
-  instead, where it is adjudicated on an N=8 mean (`whisper_mod_a12` is the worked example: 2pp
-  of separation and already below LRU, so any CI bar there is loose or flaky). It exists so
-  audit-clock liveness, trap escape, and probe-adjudication regressions fail CI; the full
-  battery, its sentinels, and the real corpus remain `/climber-gate` (manual). Kept separate
+- Climber behavioral pins — `WindowClimberGateTest`: a three-cell deterministic subset of the
+  `/climber-gate` battery (whisper escape, position-jam control, moat valley crossing) run as
+  plain JUnit in the standard suite (~5s, seeded synthetic streams, generous bars). Each cell's
+  bar is calibrated against a measured *broken* value, not against drift: the moat cell reads 60.5
+  healthy and 46.2 with the audit layer ablated, and is barred at 53. A cell whose
+  healthy-to-broken separation is under ~5pp belongs in the manual battery instead, where it is
+  adjudicated on an N=8 mean (`whisper_mod_a12` is the worked example: 2pp of separation and
+  already below LRU, so any CI bar there is loose or flaky). The demoflood cell left on that rule:
+  its live-baseline verdict read 70.3 against 70.9 healthy (2026-12), so probe adjudication is
+  pinned by `WindowClimberTest`'s `probeEnding_*` tests and by demoflood in the manual battery. It
+  exists so audit-clock liveness and trap-escape regressions fail CI; the full battery, its
+  sentinels, and the real corpus remain `/climber-gate` (manual). Kept separate
   from `WindowClimberTest` on purpose: pitest's `targetTests` allowlist names that class, so
   folding the workload cells in would run them against every WindowClimber mutant (tens of
   minutes) and distort the calibrated ~88% kill baseline (396/451 over the nested-class scope,

@@ -687,7 +687,8 @@ its future, so commit completes and the synchronous caller receives `CacheEntryL
 afterward. This fixed the earlier first-event/successor difference under the non-batch writer
 atomicity rule; the rejecting executor is still misconfigured. The “first” branch is common
 because idle-key cleanup empties the slot. Pin:
-`CacheProxyTest.put_writeThrough_eventExecutorRejects_doesNotSplitTheStore`.
+`CacheProxyTest.publish_idleKey_rejectingExecutor_doesNotThrow`, an ungated publish, since a `put`
+publishes inside its computation and so behind the gate.
 
 The queue needs no extra lock: append is an atomic map compute, cleanup is conditional
 `remove(key, future)`, and its preceding identity get is only a fast path. A successor installed

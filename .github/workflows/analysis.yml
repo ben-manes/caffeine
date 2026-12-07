@@ -30,10 +30,10 @@ jobs:
     permissions:
       contents: read
     env:
-      JAVA_VERSION: 26
+      JAVA_VERSION: 27
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           disable-sudo-and-containers: true
           egress-policy: block
@@ -55,10 +55,10 @@ jobs:
     permissions:
       contents: read
     env:
-      JAVA_VERSION: 26
+      JAVA_VERSION: 27
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           disable-sudo-and-containers: true
           egress-policy: block
@@ -82,10 +82,10 @@ jobs:
     permissions:
       contents: read
     env:
-      JAVA_VERSION: 26
+      JAVA_VERSION: 27
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           disable-sudo-and-containers: true
           egress-policy: block
@@ -109,10 +109,10 @@ jobs:
       actions: read # Needed for uploading security scan results
       security-events: write # Needed for uploading security scan results
     env:
-      JAVA_VERSION: 26
+      JAVA_VERSION: 27
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           disable-sudo-and-containers: true
           egress-policy: block
@@ -165,10 +165,10 @@ jobs:
     permissions:
       contents: read
     env:
-      JAVA_VERSION: 26
+      JAVA_VERSION: 27
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           disable-sudo-and-containers: true
           egress-policy: block
@@ -192,10 +192,10 @@ jobs:
       actions: read # Needed for uploading security scan results
       security-events: write # Needed for uploading security scan results
     env:
-      JAVA_VERSION: 26
+      JAVA_VERSION: 27
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           disable-sudo-and-containers: true
           egress-policy: block

@@ -31,6 +31,7 @@ scope and price the demonstrated impact.
 | redundancy | Removable work or state with a behavioral-equivalence proof and a concrete source simplification |
 | liveness | Progress/termination failure without corruption: stranded drain status, lost wakeup, unbounded stall |
 | external-contract | Misuse of a third-party or JDK API contract (dispose-on-error, merge-less collectors, live-view iteration) |
+| test-efficacy | A test that cannot fail on its claim, never runs, duplicates another, or spends cells it does not use |
 
 ## Severity must be priced on a realistic configuration
 
