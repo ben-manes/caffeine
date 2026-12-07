@@ -37,7 +37,9 @@ final class ComputeFrayTest {
   @FrayTest(iterations = 10_000, resetClassLoaderPerIteration = false)
   void doComputeIfAbsent_mappingException_onExpiredEntry() throws InterruptedException {
     var ticker = new FakeTicker();
+    var evictions = new AtomicInteger();
     Cache<Integer, Integer> cache = Caffeine.newBuilder()
+        .evictionListener((key, value, cause) -> evictions.incrementAndGet())
         .expireAfterWrite(Duration.ofMinutes(1))
         .executor(Runnable::run)
         .ticker(ticker::read)
@@ -62,12 +64,15 @@ final class ComputeFrayTest {
     cache.cleanUp();
 
     assertThat(cache).isValid();
+    assertThat(evictions.get()).isEqualTo(1);
   }
 
   @FrayTest(iterations = 10_000, resetClassLoaderPerIteration = false)
-  void remap_exception_onExpiredEntry_wasEvictedFlag() throws InterruptedException {
+  void remap_mappingException_onExpiredEntry() throws InterruptedException {
     var ticker = new FakeTicker();
+    var evictions = new AtomicInteger();
     Cache<Integer, Integer> cache = Caffeine.newBuilder()
+        .evictionListener((key, value, cause) -> evictions.incrementAndGet())
         .expireAfterWrite(Duration.ofMinutes(1))
         .executor(Runnable::run)
         .ticker(ticker::read)
@@ -92,12 +97,15 @@ final class ComputeFrayTest {
     cache.cleanUp();
 
     assertThat(cache).isValid();
+    assertThat(evictions.get()).isEqualTo(1);
   }
 
   @FrayTest(iterations = 10_000, resetClassLoaderPerIteration = false)
   void remap_weigherException_onExpiredWeightedEntry() throws InterruptedException {
     var ticker = new FakeTicker();
+    var evictions = new AtomicInteger();
     Cache<Integer, Integer> cache = Caffeine.newBuilder()
+        .evictionListener((key, value, cause) -> evictions.incrementAndGet())
         .maximumWeight(100)
         .weigher((Integer k, Integer v) -> {
           checkState(v != -1, "weigher failure");
@@ -126,6 +134,7 @@ final class ComputeFrayTest {
     cache.cleanUp();
 
     assertThat(cache).isValid();
+    assertThat(evictions.get()).isEqualTo(1);
   }
 
   @FrayTest(iterations = 10_000, resetClassLoaderPerIteration = false)
@@ -224,8 +233,8 @@ final class ComputeFrayTest {
 
     var value = cache.getIfPresent(1);
     if (value != null) {
-      assertWithMessage("Key 1 should be absent, 50, or 150, but was %s", value)
-          .that(value).isAnyOf(50, 150);
+      assertWithMessage("Key 1 should be absent or 50, but was %s", value)
+          .that(value).isEqualTo(50);
     }
     assertThat(cache).isValid();
   }
@@ -267,7 +276,9 @@ final class ComputeFrayTest {
   void doComputeIfAbsent_mappingException_onExpiredEntry_weighted()
       throws InterruptedException {
     var ticker = new FakeTicker();
+    var evictions = new AtomicInteger();
     Cache<Integer, Integer> cache = Caffeine.newBuilder()
+        .evictionListener((key, value, cause) -> evictions.incrementAndGet())
         .expireAfterWrite(Duration.ofMinutes(1))
         .executor(Runnable::run)
         .ticker(ticker::read)
@@ -296,42 +307,7 @@ final class ComputeFrayTest {
     int actualWeight = cache.asMap().values().stream().mapToInt(Integer::intValue).sum();
     assertThat(reportedWeight).isEqualTo(actualWeight);
     assertThat(cache).isValid();
-  }
-
-  /** Eviction listener variant verifying notification consistency on exception. */
-  @FrayTest(iterations = 10_000, resetClassLoaderPerIteration = false)
-  void remap_exception_onExpiredEntry_withListener() throws InterruptedException {
-    var ticker = new FakeTicker();
-    var evictions = new AtomicInteger();
-    Cache<Integer, Integer> cache = Caffeine.newBuilder()
-        .evictionListener((key, value, cause) -> evictions.incrementAndGet())
-        .expireAfterWrite(Duration.ofMinutes(1))
-        .executor(Runnable::run)
-        .ticker(ticker::read)
-        .maximumSize(10)
-        .build();
-    cache.put(1, 100);
-    ticker.advance(Duration.ofMinutes(2));
-
-    var threadA = new Thread(() -> {
-      try {
-        cache.asMap().compute(1, (k, v) -> {
-          throw new IllegalStateException("test");
-        });
-      } catch (IllegalStateException expected) { /* ignored */ }
-    });
-    var threadB = new Thread(cache::cleanUp);
-
-    threadA.start();
-    threadB.start();
-    threadA.join();
-    threadB.join();
-    cache.cleanUp();
-
-    assertThat(cache).isValid();
-    // The expired entry should produce at most one eviction notification
-    assertWithMessage("Expected at most 1 eviction, but was %s", evictions.get())
-        .that(evictions.get()).isAtMost(1);
+    assertThat(evictions.get()).isEqualTo(1);
   }
 
   /**

@@ -124,6 +124,12 @@ final class PacerFuzzer {
       }
       assertWithMessage("future should be set after schedule")
           .that(pacer.future).isSameInstanceAs(state.lastFuture);
+    } else {
+      assertWithMessage("a skip must leave a pending task").that(pacer.isScheduled()).isTrue();
+      assertWithMessage("a skip must not keep an overdue task")
+          .that((pacer.nextFireTime - now) > 0L).isTrue();
+      assertWithMessage("a skip must not delay the request beyond the tolerance")
+          .that((pacer.nextFireTime - (now + delay)) <= Pacer.TOLERANCE).isTrue();
     }
   }
 

@@ -59,8 +59,8 @@ final class RefreshAfterWriteFrayTest {
 
     var value = cache.getIfPresent(1);
     assertThat(value).isNotNull();
-    assertWithMessage("Key 1 should be 10 or 999, but was %s", value)
-        .that(value).isAnyOf(10, 999);
+    assertWithMessage("Key 1 should be 999, but was %s", value)
+        .that(value).isEqualTo(999);
     assertThat(cache.policy().refreshes()).isEmpty();
     assertThat(cache).isValid();
   }
@@ -69,17 +69,21 @@ final class RefreshAfterWriteFrayTest {
   @FrayTest(iterations = 10_000, resetClassLoaderPerIteration = false)
   void explicitRefresh_concurrentPut() throws InterruptedException {
     var ticker = new FakeTicker();
+    var source = new AtomicInteger(10);
     LoadingCache<Integer, Integer> cache = Caffeine.newBuilder()
         .refreshAfterWrite(Duration.ofMinutes(1))
         .executor(Runnable::run)
         .ticker(ticker::read)
         .maximumSize(10)
-        .build(key -> key * 10);
+        .build(key -> source.get());
     cache.get(1);
     ticker.advance(Duration.ofMinutes(2));
 
     var threadA = new Thread(() -> cache.refresh(1));
-    var threadB = new Thread(() -> cache.put(1, 999));
+    var threadB = new Thread(() -> {
+      source.set(999);
+      cache.put(1, 999);
+    });
 
     threadA.start();
     threadB.start();
@@ -89,8 +93,8 @@ final class RefreshAfterWriteFrayTest {
 
     var value = cache.getIfPresent(1);
     assertThat(value).isNotNull();
-    assertWithMessage("Key 1 should be 10 or 999, but was %s", value)
-        .that(value).isAnyOf(10, 999);
+    assertWithMessage("Key 1 should be 999, but was %s", value)
+        .that(value).isEqualTo(999);
     assertThat(cache.policy().refreshes()).isEmpty();
     assertThat(cache).isValid();
   }
@@ -197,17 +201,21 @@ final class RefreshAfterWriteFrayTest {
   @FrayTest(iterations = 10_000, resetClassLoaderPerIteration = false)
   void asyncExplicitRefresh_concurrentPut() throws InterruptedException {
     var ticker = new FakeTicker();
+    var source = new AtomicInteger(10);
     AsyncLoadingCache<Integer, Integer> cache = Caffeine.newBuilder()
         .refreshAfterWrite(Duration.ofMinutes(1))
         .executor(Runnable::run)
         .ticker(ticker::read)
         .maximumSize(10)
-        .buildAsync(key -> key * 10);
+        .buildAsync(key -> source.get());
     cache.synchronous().get(1);
     ticker.advance(Duration.ofMinutes(2));
 
     var threadA = new Thread(() -> cache.synchronous().refresh(1));
-    var threadB = new Thread(() -> cache.synchronous().put(1, 999));
+    var threadB = new Thread(() -> {
+      source.set(999);
+      cache.synchronous().put(1, 999);
+    });
 
     threadA.start();
     threadB.start();
@@ -217,8 +225,8 @@ final class RefreshAfterWriteFrayTest {
 
     var value = cache.synchronous().getIfPresent(1);
     assertThat(value).isNotNull();
-    assertWithMessage("Key 1 should be 10 or 999, but was %s", value)
-        .that(value).isAnyOf(10, 999);
+    assertWithMessage("Key 1 should be 999, but was %s", value)
+        .that(value).isEqualTo(999);
     assertThat(cache.synchronous().policy().refreshes()).isEmpty();
     assertThat(cache.synchronous()).isValid();
   }
@@ -336,40 +344,6 @@ final class RefreshAfterWriteFrayTest {
   }
 
   @FrayTest(iterations = 10_000, resetClassLoaderPerIteration = false)
-  void refresh_doubleSubmission_prevention() throws InterruptedException {
-    var ticker = new FakeTicker();
-    var loadCount = new AtomicInteger();
-    LoadingCache<Integer, Integer> cache = Caffeine.newBuilder()
-        .refreshAfterWrite(Duration.ofMinutes(1))
-        .executor(Runnable::run)
-        .ticker(ticker::read)
-        .maximumSize(10)
-        .build(key -> {
-          loadCount.incrementAndGet();
-          return key * 10;
-        });
-    cache.get(1);
-    ticker.advance(Duration.ofMinutes(2));
-
-    var threadA = new Thread(() -> cache.get(1));
-    var threadB = new Thread(() -> cache.get(1));
-
-    threadA.start();
-    threadB.start();
-    threadA.join();
-    threadB.join();
-
-    var value = cache.getIfPresent(1);
-    assertThat(value).isNotNull();
-    assertThat(value).isEqualTo(10);
-    assertWithMessage(
-        "Expected at most 2 loads (initial + at most 1 refresh), but was %s", loadCount.get())
-            .that(loadCount.get()).isAtMost(2);
-    assertThat(cache.policy().refreshes()).isEmpty();
-    assertThat(cache).isValid();
-  }
-
-  @FrayTest(iterations = 10_000, resetClassLoaderPerIteration = false)
   void exception_concurrentGet() throws InterruptedException {
     var ticker = new FakeTicker();
     var callCount = new AtomicInteger();
@@ -385,49 +359,41 @@ final class RefreshAfterWriteFrayTest {
     cache.get(1);
     ticker.advance(Duration.ofMinutes(2));
 
-    var threadA = new Thread(() -> {
-      try {
-        cache.get(1);
-      } catch (IllegalStateException expected) {
-        // May propagate if entry was evicted and get() triggers a fresh load
-      }
-    });
-    var threadB = new Thread(() -> {
-      try {
-        cache.get(1);
-      } catch (IllegalStateException expected) {
-        // May propagate if entry was evicted and get() triggers a fresh load
-      }
-    });
+    var valueA = new AtomicInteger();
+    var valueB = new AtomicInteger();
+    var threadA = new Thread(() -> valueA.set(cache.get(1)));
+    var threadB = new Thread(() -> valueB.set(cache.get(1)));
 
     threadA.start();
     threadB.start();
     threadA.join();
     threadB.join();
 
-    // Stale value should be returned during failed refresh, but the entry
-    // may be absent if it was evicted and the reload also failed
-    var value = cache.getIfPresent(1);
-    if (value != null) {
-      assertThat(value).isEqualTo(10);
-    }
+    // A failed refresh keeps serving the stale value
+    assertThat(valueA.get()).isEqualTo(10);
+    assertThat(valueB.get()).isEqualTo(10);
+    assertThat(cache.getIfPresent(1)).isEqualTo(10);
     assertThat(cache).isValid();
   }
 
   @FrayTest(iterations = 10_000, resetClassLoaderPerIteration = false)
   void concurrentInvalidate() throws InterruptedException {
     var ticker = new FakeTicker();
+    var source = new AtomicInteger(10);
     LoadingCache<Integer, Integer> cache = Caffeine.newBuilder()
         .refreshAfterWrite(Duration.ofMinutes(1))
         .executor(Runnable::run)
         .ticker(ticker::read)
         .maximumSize(10)
-        .build(key -> key * 10);
+        .build(key -> source.get());
     cache.get(1);
     ticker.advance(Duration.ofMinutes(2));
 
     var threadA = new Thread(() -> cache.get(1));
-    var threadB = new Thread(() -> cache.invalidate(1));
+    var threadB = new Thread(() -> {
+      source.set(0);
+      cache.invalidate(1);
+    });
 
     threadA.start();
     threadB.start();
@@ -435,6 +401,11 @@ final class RefreshAfterWriteFrayTest {
     threadB.join();
     cache.cleanUp();
 
+    var value = cache.getIfPresent(1);
+    if (value != null) {
+      assertWithMessage("Key 1 should be absent or 0, but was %s", value)
+          .that(value).isEqualTo(0);
+    }
     assertThat(cache).isValid();
   }
 
@@ -506,8 +477,8 @@ final class RefreshAfterWriteFrayTest {
 
     var value = cache.getIfPresent(1);
     assertThat(value).isNotNull();
-    assertWithMessage("Key 1 should be 10, 110, or 100, but was %s", value)
-        .that(value).isAnyOf(10, 110, 100);
+    assertWithMessage("Key 1 should be 110, but was %s", value)
+        .that(value).isEqualTo(110);
     assertThat(cache).isValid();
   }
 }

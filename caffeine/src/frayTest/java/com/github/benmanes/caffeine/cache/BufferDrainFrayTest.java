@@ -87,6 +87,12 @@ final class BufferDrainFrayTest {
     threadA.join();
     threadB.join();
     threadC.join();
+
+    // A write buffered during maintenance must leave a drain pending, before cleanUp drains it
+    var bounded = ((BoundedLocalCache.BoundedLocalManualCache<Integer, Integer>) cache).cache;
+    assertWithMessage("stranded write task with drain status %s", bounded.drainStatusOpaque())
+        .that(bounded.writeBuffer.isEmpty()
+            || (bounded.drainStatusOpaque() == BLCHeader.DrainStatusRef.REQUIRED)).isTrue();
     cache.cleanUp();
 
     assertThat(cache.getIfPresent(5)).isNotNull();

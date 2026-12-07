@@ -65,8 +65,8 @@ final class CacheFuzzer {
       builder.maximumSize(data.consumeInt(0, 50));
     } else if (evictionMode == 2) {
       builder.maximumWeight(data.consumeInt(0, 200));
-      int weight = data.consumeInt(1, 5);
-      builder.weigher((Integer key, Integer value) -> weight);
+      int maxWeight = data.consumeInt(0, 5);
+      builder.weigher((Integer key, Integer value) -> Math.floorMod(value, maxWeight + 1));
     }
 
     // Fuzz expiration: fixed write, fixed access, variable, or none
@@ -179,15 +179,15 @@ final class CacheFuzzer {
           break;
         }
         case SIZE_CHECK: {
-          cache.cleanUp();
-          checkSize(cache);
+          assertThat(cache).isValid();
           break;
         }
         case ENTRY_CHECK: {
           // Every key visible in asMap should be retrievable
           for (var entry : cache.asMap().entrySet()) {
             assertWithMessage("value for key %s in asMap", entry.getKey())
-                .that(entry.getValue()).isNotNull();
+                .that(cache.policy().getIfPresentQuietly(entry.getKey()))
+                .isEqualTo(entry.getValue());
           }
           break;
         }
@@ -202,14 +202,6 @@ final class CacheFuzzer {
   private static void validate(Cache<Integer, Integer> cache, ErrorTracker errors) {
     assertThat(cache).isValid();
     errors.assertEmpty();
-  }
-
-  /** Checks that the cache size is consistent. */
-  private static void checkSize(Cache<Integer, Integer> cache) {
-    long size = cache.estimatedSize();
-    assertWithMessage("estimatedSize should be non-negative").that(size).isAtLeast(0L);
-    assertWithMessage("asMap.size should equal estimatedSize")
-        .that((long) cache.asMap().size()).isEqualTo(size);
   }
 
   /** Tracks unexpected exceptions from cache operations for deferred assertion. */

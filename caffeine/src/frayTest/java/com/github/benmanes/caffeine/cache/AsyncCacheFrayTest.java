@@ -225,7 +225,11 @@ final class AsyncCacheFrayTest {
         .maximumWeight(50)
         .buildAsync();
 
-    var threadA = new Thread(() -> cache.get(1, k -> 5));
+    var future = new CompletableFuture<Integer>();
+    var threadA = new Thread(() -> {
+      cache.get(1, (k, executor) -> future);
+      future.complete(5);
+    });
     var threadB = new Thread(() -> cache.synchronous().cleanUp());
 
     threadA.start();
@@ -332,7 +336,7 @@ final class AsyncCacheFrayTest {
 
   /* --------------- Async Eviction Variants --------------- */
 
-  /** Async variant of eviction_resurrection_computeIfAbsent. In-flight futures use ASYNC_EXPIRY. */
+  /** Async variant of eviction_resurrection_computeIfAbsent, whose load is still in flight. */
   @FrayTest(iterations = 10_000, resetClassLoaderPerIteration = false)
   void eviction_resurrection_computeIfAbsent() throws InterruptedException {
     AsyncCache<Integer, Integer> cache = Caffeine.newBuilder()
@@ -343,11 +347,20 @@ final class AsyncCacheFrayTest {
     cache.put(2, CompletableFuture.completedFuture(2));
     cache.put(3, CompletableFuture.completedFuture(3));
 
+    // Reading keys 2 and 3 leaves key 1 the least used entry, so the put of key 4 can evict it
+    cache.getIfPresent(2);
+    cache.getIfPresent(3);
+    cache.synchronous().cleanUp();
+
     var threadA = new Thread(() -> {
       cache.put(4, CompletableFuture.completedFuture(4));
       cache.put(5, CompletableFuture.completedFuture(5));
     });
-    var threadB = new Thread(() -> cache.get(1, k -> 10));
+    var future = new CompletableFuture<Integer>();
+    var threadB = new Thread(() -> {
+      cache.get(1, (k, executor) -> future);
+      future.complete(10);
+    });
 
     threadA.start();
     threadB.start();
@@ -370,7 +383,11 @@ final class AsyncCacheFrayTest {
     cache.put(2, CompletableFuture.completedFuture(5));
     cache.put(3, CompletableFuture.completedFuture(5));
 
-    var threadA = new Thread(() -> cache.get(4, k -> 8));
+    var future = new CompletableFuture<Integer>();
+    var threadA = new Thread(() -> {
+      cache.get(4, (k, executor) -> future);
+      future.complete(8);
+    });
     var threadB = new Thread(() -> cache.put(1, CompletableFuture.completedFuture(1)));
 
     threadA.start();

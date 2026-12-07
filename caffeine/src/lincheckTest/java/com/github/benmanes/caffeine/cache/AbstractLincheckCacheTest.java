@@ -153,6 +153,6 @@ abstract class AbstractLincheckCacheTest {
   @Operation
   public @Nullable Integer merge(@Param(name = "key") int key,
       @Param(name = "value") int nextValue) {
-    return cache.asMap().merge(key, nextValue, (k, v) -> v + nextValue);
+    return cache.asMap().merge(key, nextValue, Integer::sum);
   }
 }

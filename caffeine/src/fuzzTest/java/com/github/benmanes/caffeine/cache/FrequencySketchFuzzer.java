@@ -16,9 +16,12 @@
 package com.github.benmanes.caffeine.cache;
 
 import static com.google.common.truth.Truth.assertWithMessage;
+import static java.util.Objects.requireNonNull;
 
 import java.util.HashMap;
 import java.util.Map;
+
+import org.junit.jupiter.api.Test;
 
 import com.code_intelligence.jazzer.api.FuzzedDataProvider;
 import com.code_intelligence.jazzer.junit.FuzzTest;
@@ -46,6 +49,7 @@ final class FrequencySketchFuzzer {
     // Reference model: exact counts per item, capped at 15
     var counts = new HashMap<Integer, Integer>();
     @Var boolean hasReset = false;
+    @Var boolean aged = false;
 
     int operations = data.consumeInt(0, 500);
     for (int i = 0; i < operations; i++) {
@@ -61,6 +65,13 @@ final class FrequencySketchFuzzer {
         }
         case QUERY: {
           query(data, sketch, counts);
+          break;
+        }
+        case AGE: {
+          if (!aged) {
+            aged = true;
+            hasReset = age(data, sketch);
+          }
           break;
         }
       }
@@ -96,17 +107,41 @@ final class FrequencySketchFuzzer {
         .that(freqAfter).isIn(FREQUENCY_RANGE);
 
     // Track in reference model
-    counts.merge(item, 1, Integer::sum);
+    int count = requireNonNull(counts.merge(item, 1, Integer::sum));
 
-    // Detect if a reset occurred: size wraps back down after reaching sampleSize
-    boolean resetOccurred = (sketch.size <= sizeBefore);
+    // A reset halves the size, while a saturated increment leaves it unchanged
+    boolean resetOccurred = (sketch.size < sizeBefore);
     if (!resetOccurred) {
       // No reset: frequency must not decrease
       assertWithMessage("frequency(%s) decreased without reset (before=%s, after=%s)",
           item, freqBefore, freqAfter).that(freqAfter).isAtLeast(freqBefore);
+      if (!hasReset) {
+        checkLowerBound(sketch, item, count);
+      }
       return hasReset;
     }
     return true;
+  }
+
+  /** Increments distinct items until the sketch ages its counters, which it must do in time. */
+  private static boolean age(FuzzedDataProvider data, FrequencySketch sketch) {
+    int start = data.consumeInt();
+    int sampleSize = sketch.sampleSize;
+    for (int i = 0; i < (2 * sampleSize); i++) {
+      int sizeBefore = sketch.size;
+      sketch.increment(start + i);
+      if (sketch.size < sizeBefore) {
+        assertWithMessage("sketch.size after a reset").that(sketch.size).isLessThan(sampleSize);
+        return true;
+      }
+    }
+    throw new AssertionError("no reset after " + (2 * sampleSize) + " increments");
+  }
+
+  /** A count-min estimate is never below the item's exact count, short of saturation. */
+  private static void checkLowerBound(FrequencySketch sketch, int item, int count) {
+    assertWithMessage("frequency(%s) undercounts %s increments", item, count)
+        .that(sketch.frequency(item)).isAtLeast(Math.min(count, FREQUENCY_RANGE.upperEndpoint()));
   }
 
   private static void query(FuzzedDataProvider data,
@@ -144,31 +179,28 @@ final class FrequencySketchFuzzer {
     assertWithMessage("sketch.size should be at most sampleSize")
         .that(sketch.size).isAtMost(sketch.sampleSize);
 
-    // 3. Heavy hitter ordering: if item A was incremented significantly more than item B
-    // (and no resets occurred), then A's frequency should be >= B's frequency.
-    // This validates the count-min sketch's fundamental accuracy property.
-    if (!hasReset && counts.size() >= 2) {
-      @Var int maxItem = 0;
-      @Var int minItem = 0;
-      @Var int maxCount = -1;
-      @Var int minCount = Integer.MAX_VALUE;
+    // 3. Until a reset ages the counters, no estimate is below its item's exact count. Collisions
+    // only raise estimates, so items are not ranked against each other.
+    if (!hasReset) {
       for (var entry : counts.entrySet()) {
-        if (entry.getValue() > maxCount) {
-          maxCount = entry.getValue();
-          maxItem = entry.getKey();
-        }
-        if (entry.getValue() < minCount) {
-          minCount = entry.getValue();
-          minItem = entry.getKey();
-        }
-      }
-      if (maxItem != minItem) {
-        assertWithMessage("heavy hitter (%s, count=%s) should have freq >= "
-            + "light hitter (%s, count=%s)", maxItem, maxCount, minItem, minCount)
-                .that(sketch.frequency(maxItem)).isAtLeast(sketch.frequency(minItem));
+        checkLowerBound(sketch, entry.getKey(), entry.getValue());
       }
     }
   }
 
-  private enum Operation { INCREMENT, ENSURE_CAPACITY, QUERY }
+  @Test
+  void collisionsDoNotFailTheOracle() {
+    // A valid sketch whose collisions lift item 0's estimate above item 1's, though item 1 was
+    // incremented more often
+    var sketch = new FrequencySketch();
+    sketch.ensureCapacity(256);
+    var counts = new HashMap<Integer, Integer>();
+    for (int item : new int[] {0, 1, 1, 839, 1101, 2084, 2138, 2735, 2933, 2951}) {
+      sketch.increment(item);
+      counts.merge(item, 1, Integer::sum);
+    }
+    validate(sketch, counts, /* hasReset= */ false);
+  }
+
+  private enum Operation { INCREMENT, ENSURE_CAPACITY, QUERY, AGE }
 }

@@ -78,7 +78,8 @@ final class ModuleTest {
     var requires = descriptor.requires().stream()
         .map(Requires::name)
         .collect(toImmutableSet());
-    assertTrue(requires.contains("java.base"), "Should require java.base module");
+    assertEquals(ImmutableSet.of("java.base",
+        "com.google.errorprone.annotations", "org.jspecify"), requires);
   }
 
   @Test

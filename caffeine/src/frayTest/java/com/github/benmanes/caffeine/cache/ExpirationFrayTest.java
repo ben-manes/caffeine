@@ -20,6 +20,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
 
 import java.time.Duration;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -35,6 +36,11 @@ import com.google.common.testing.FakeTicker;
 @SuppressWarnings({"CheckReturnValue", "FutureReturnValueIgnored"})
 final class ExpirationFrayTest {
 
+  /**
+   * A replace that finds its entry expired schedules the maintenance that removes it. Both threads
+   * replace the expired entry and nothing else runs maintenance, so the entry is gone afterward
+   * only if their replaces schedule it, whichever of them drains.
+   */
   @FrayTest(iterations = 10_000, resetClassLoaderPerIteration = false)
   void replace_schedulesCleanup() throws InterruptedException {
     var ticker = new FakeTicker();
@@ -47,15 +53,20 @@ final class ExpirationFrayTest {
     cache.put(1, 100);
     ticker.advance(Duration.ofMinutes(2));
 
-    var threadA = new Thread(() -> cache.asMap().replace(1, 999));
-    var threadB = new Thread(() -> cache.getIfPresent(1));
+    var replacedA = new AtomicReference<@Nullable Integer>();
+    var replacedB = new AtomicReference<@Nullable Integer>();
+    var threadA = new Thread(() -> replacedA.set(cache.asMap().replace(1, 999)));
+    var threadB = new Thread(() -> replacedB.set(cache.asMap().replace(1, 888)));
 
     threadA.start();
     threadB.start();
     threadA.join();
     threadB.join();
-    cache.cleanUp();
 
+    assertThat(replacedA.get()).isNull();
+    assertThat(replacedB.get()).isNull();
+    assertThat(cache.estimatedSize()).isEqualTo(0);
+    cache.cleanUp();
     assertThat(cache).isValid();
   }
 
@@ -80,10 +91,7 @@ final class ExpirationFrayTest {
     threadB.join();
     cache.cleanUp();
 
-    var value = cache.getIfPresent(1);
-    if (value != null) {
-      assertThat(value).isEqualTo(999);
-    }
+    assertThat(cache.getIfPresent(1)).isEqualTo(999);
     assertThat(cache).isValid();
   }
 
@@ -144,7 +152,13 @@ final class ExpirationFrayTest {
   @FrayTest(iterations = 10_000, resetClassLoaderPerIteration = false)
   void expireAfterAccess_readExtends_vs_eviction() throws InterruptedException {
     var ticker = new FakeTicker();
+    var expired = new ConcurrentLinkedQueue<Integer>();
     Cache<Integer, Integer> cache = Caffeine.newBuilder()
+        .removalListener((@Nullable Integer key, @Nullable Integer value, RemovalCause cause) -> {
+          if ((cause == RemovalCause.EXPIRED) && (key != null)) {
+            expired.add(key);
+          }
+        })
         .expireAfterAccess(Duration.ofMinutes(5))
         .executor(Runnable::run)
         .ticker(ticker::read)
@@ -153,6 +167,7 @@ final class ExpirationFrayTest {
     cache.put(1, 1);
     cache.put(2, 2);
     cache.put(3, 3);
+    ticker.advance(Duration.ofMinutes(3));
 
     var threadA = new Thread(() -> cache.getIfPresent(1));
     var threadB = new Thread(() -> {
@@ -167,6 +182,11 @@ final class ExpirationFrayTest {
     cache.cleanUp();
 
     assertThat(cache.estimatedSize()).isAtMost(3);
+
+    // Key 1 may be evicted for size, but its read outlives the other entries' expiration
+    ticker.advance(Duration.ofMinutes(3));
+    cache.cleanUp();
+    assertThat(expired).doesNotContain(1);
     assertThat(cache).isValid();
   }
 
@@ -200,9 +220,10 @@ final class ExpirationFrayTest {
     threadB.start();
     threadA.join();
     threadB.join();
-    ticker.advance(Duration.ofSeconds(1));
+    ticker.advance(Duration.ofMinutes(1));
     cache.cleanUp();
 
+    assertThat(cache.estimatedSize()).isEqualTo(0);
     assertThat(cache.getIfPresent(1)).isNull();
     assertThat(cache).isValid();
   }
@@ -271,6 +292,7 @@ final class ExpirationFrayTest {
 
     assertThat(policy.getExpiresAfter(1)).isEmpty();
     assertThat(cache.getIfPresent(1)).isNull();
+    assertThat(cache).isValid();
   }
 
   /* --------------- Variable Expiry Variants --------------- */
@@ -297,10 +319,7 @@ final class ExpirationFrayTest {
     threadB.join();
     cache.cleanUp();
 
-    var value = cache.getIfPresent(1);
-    if (value != null) {
-      assertThat(value).isEqualTo(999);
-    }
+    assertThat(cache.getIfPresent(1)).isEqualTo(999);
     assertThat(cache).isValid();
   }
 

@@ -17,6 +17,7 @@ package com.github.benmanes.caffeine.cache;
 
 import static com.github.benmanes.caffeine.cache.BoundedLocalCache.MAXIMUM_CAPACITY;
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -82,7 +83,10 @@ final class CaffeineSpecFuzzer {
         checkExpireAfterWrite(options, spec, policy);
         checkExpireAfterAccess(options, spec, policy);
         checkRefreshAfterWrite(options, spec, policy);
-      } catch (IllegalArgumentException expected) { /* invalid combination */ }
+      } catch (IllegalArgumentException e) {
+        assertWithMessage("rejected a valid specification: %s", options.toSpecification())
+            .that(options.isValid()).isFalse();
+      }
     }
   }
 
@@ -275,6 +279,18 @@ final class CaffeineSpecFuzzer {
       }
       Collections.shuffle(options, random);
       return String.join(",", options);
+    }
+
+    /** Returns if the parser and builder must accept these options. */
+    boolean isValid() {
+      return ((initialCapacity == null) || (initialCapacity >= 0))
+          && ((maximumSize == null) || (maximumWeight == null))
+          && ((maximumSize == null) || (maximumSize >= 0))
+          && ((maximumWeight == null) || (maximumWeight >= 0))
+          && ((expireAfterWrite == null) || !expireAfterWrite.toDuration().isNegative())
+          && ((expireAfterAccess == null) || !expireAfterAccess.toDuration().isNegative())
+          && ((refreshAfterWrite == null)
+              || (refreshAfterWrite.toDuration().compareTo(Duration.ZERO) > 0));
     }
   }
 

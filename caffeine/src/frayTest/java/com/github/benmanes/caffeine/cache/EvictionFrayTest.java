@@ -20,6 +20,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
 
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.jspecify.annotations.Nullable;
@@ -42,6 +43,11 @@ final class EvictionFrayTest {
     cache.put(2, 2);
     cache.put(3, 3);
 
+    // Reading keys 2 and 3 leaves key 1 the least used entry, so the put of key 4 can evict it
+    cache.getIfPresent(2);
+    cache.getIfPresent(3);
+    cache.cleanUp();
+
     var threadA = new Thread(() -> {
       cache.put(4, 4);
       cache.put(5, 5);
@@ -59,13 +65,24 @@ final class EvictionFrayTest {
 
   @FrayTest(iterations = 10_000, resetClassLoaderPerIteration = false)
   void resurrection_put() throws InterruptedException {
+    var writeEvicted = new AtomicBoolean();
     Cache<Integer, Integer> cache = Caffeine.newBuilder()
+        .evictionListener((key, value, cause) -> {
+          if (Integer.valueOf(999).equals(value)) {
+            writeEvicted.set(true);
+          }
+        })
         .executor(Runnable::run)
         .maximumSize(3)
         .build();
     cache.put(1, 1);
     cache.put(2, 2);
     cache.put(3, 3);
+
+    // Reading keys 2 and 3 leaves key 1 the least used entry, so the put of key 4 can evict it
+    cache.getIfPresent(2);
+    cache.getIfPresent(3);
+    cache.cleanUp();
 
     var threadA = new Thread(() -> {
       cache.put(4, 4);
@@ -82,8 +99,11 @@ final class EvictionFrayTest {
     cache.cleanUp();
 
     assertThat(cache).isValid();
+    // Thread B's put completed, so its value is still mapped or was evicted after it landed
     var value = cache.getIfPresent(1);
-    if (value != null) {
+    if (value == null) {
+      assertThat(writeEvicted.get()).isTrue();
+    } else {
       assertThat(value).isEqualTo(999);
     }
   }
@@ -350,6 +370,8 @@ final class EvictionFrayTest {
       assertWithMessage("Unexpected removal cause: %s", cause)
           .that(cause).isAnyOf(RemovalCause.SIZE, RemovalCause.EXPLICIT);
     }
+    // No key is written twice, so each absent key was notified exactly once
+    assertThat(notifications).hasSize(5 - cache.asMap().size());
   }
 
   /**

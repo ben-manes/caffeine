@@ -19,9 +19,10 @@ import static com.github.benmanes.caffeine.cache.Buffer.FAILED;
 import static com.github.benmanes.caffeine.cache.Buffer.FULL;
 import static com.github.benmanes.caffeine.cache.Buffer.SUCCESS;
 import static com.github.benmanes.caffeine.cache.LincheckOptions.stress;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.ArrayList;
 import java.util.function.ToIntBiFunction;
 
 import org.jetbrains.lincheck.Lincheck;
@@ -73,21 +74,30 @@ final class BoundedBufferLincheckTest {
     Lincheck.runConcurrentTest(stress().invocationsPerIteration, () -> {
       try {
         int reads = 32;
-        var drained = new AtomicInteger();
+        var drained = new ArrayList<Integer>();
+        var accepted = new ArrayList<Integer>();
         var buffer = new BoundedBuffer<Integer>();
         var offer = new Thread(() -> {
           for (int i = 0; i < reads; i++) {
             int result = writer.applyAsInt(buffer, i);
             assertTrue((result == SUCCESS) || (result == FAILED) || (result == FULL));
+            if (result == SUCCESS) {
+              accepted.add(i);
+            }
           }
         });
-        var drain = new Thread(() -> buffer.drainTo(e -> drained.incrementAndGet()));
+        var drain = new Thread(() -> buffer.drainTo(drained::add));
         offer.start();
         drain.start();
         offer.join();
         drain.join();
-        int result = drained.get();
-        assertTrue(result <= reads, () -> "Observed: " + result);
+
+        // Every element the buffer took is drained once; FULL may also have taken the last slot
+        buffer.drainTo(drained::add);
+        assertTrue(drained.size() <= reads, () -> "Observed: " + drained);
+        assertEquals(buffer.writes(), drained.size(), () -> "Drained: " + drained);
+        assertEquals(buffer.reads(), buffer.writes());
+        assertTrue(drained.containsAll(accepted), () -> accepted + " not in " + drained);
       } catch (InterruptedException e) {
         throw new AssertionError(e);
       }

@@ -48,6 +48,10 @@ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
  * duration for, so a replacement whose deadline it observed fails that check instead of taking the
  * old value's read duration.
  * <p>
+ * The {@code Racy} case runs the race without the protocol, so it reproduces the tear and accepts
+ * every outcome rather than guarding against it; {@code Simple}, {@code Actual} and
+ * {@code ReadExtension} forbid the outcomes the protocol rules out.
+ * <p>
  * {@snippet lang="shell" :
  * ./gradlew caffeine:jcstress -PjavaVersion=21 --tests ExpiredReadTear --rerun
  * }
