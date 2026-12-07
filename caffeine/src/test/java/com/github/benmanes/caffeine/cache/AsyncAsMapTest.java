@@ -65,6 +65,7 @@ import static org.slf4j.event.Level.WARN;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.AbstractMap;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -118,8 +119,7 @@ import com.google.errorprone.annotations.Var;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 
 /**
- * The test cases for the {@link AsyncCache#asMap()} view and its serializability. These tests do
- * not validate eviction management or concurrency behavior.
+ * The test cases for the {@link AsyncCache#asMap()} view.
  *
  * @author ben.manes@gmail.com (Ben Manes)
  */
@@ -462,6 +462,10 @@ final class AsyncAsMapTest {
         .collect(toImmutableMap(identity(), key -> key.negate().toFuture()));
     cache.asMap().putAll(entries);
     assertThat(cache).hasSize(100 + context.initialSize());
+
+    var expected = new HashMap<>(context.original());
+    expected.putAll(Maps.toMap(entries.keySet(), Int::negate));
+    assertThat(cache).containsExactlyEntriesIn(expected);
   }
 
   @ParameterizedTest
@@ -496,7 +500,7 @@ final class AsyncAsMapTest {
 
   @CheckNoStats
   @ParameterizedTest
-  @CacheSpec(population = Population.EMPTY)
+  @CacheSpec(population = Population.EMPTY, stats = Stats.ENABLED)
   @SuppressWarnings("SequencedCollectionGetFirst")
   void writes_readyFuture_doNotRecordALoad(AsyncCache<Int, Int> cache, CacheContext context) {
     var keys = List.copyOf(context.absentKeys());
@@ -510,12 +514,20 @@ final class AsyncAsMapTest {
 
   @ParameterizedTest
   @CacheSpec(population = Population.EMPTY, stats = Stats.ENABLED)
+  @SuppressWarnings("SequencedCollectionGetFirst")
   void writes_inFlightFuture_recordTheLoad(AsyncCache<Int, Int> cache, CacheContext context) {
-    var future = new CompletableFuture<Int>();
-    cache.asMap().put(context.absentKey(), future);
-    future.complete(context.absentValue());
+    var keys = List.copyOf(context.absentKeys());
+    var futures = IntStream.range(0, 5).mapToObj(i -> new CompletableFuture<Int>())
+        .collect(toImmutableList());
+    var map = cache.asMap();
+    map.put(keys.get(0), futures.get(0));
+    map.replace(keys.get(0), futures.get(1));
+    map.replace(keys.get(0), futures.get(1), futures.get(2));
+    map.putIfAbsent(keys.get(1), futures.get(3));
+    map.putAll(Map.of(keys.get(2), futures.get(4)));
+    futures.forEach(future -> future.complete(context.absentValue()));
 
-    assertThat(context).stats().hits(0).misses(0).success(1).failures(0);
+    assertThat(context).stats().hits(0).misses(0).success(5).failures(0);
   }
 
   /* ---------------- putIfAbsent -------------- */
@@ -756,8 +768,9 @@ final class AsyncAsMapTest {
   void remove_present(AsyncCache<Int, Int> cache, CacheContext context) {
     var removed = new HashMap<Int, Int>();
     for (Int key : context.firstMiddleLastKeys()) {
-      cache.asMap().remove(key);
-      removed.put(key, requireNonNull(context.original().get(key)));
+      var value = requireNonNull(context.original().get(key));
+      assertThat(cache.asMap().remove(key)).succeedsWith(value);
+      removed.put(key, value);
     }
     assertThat(cache).hasSize(context.initialSize() - context.firstMiddleLastKeys().size());
     assertThat(context).removalNotifications().withCause(EXPLICIT)
@@ -1241,9 +1254,14 @@ final class AsyncAsMapTest {
   }
 
   @CacheSpec
+  @CheckNoStats
   @ParameterizedTest
   void replaceAll_sameInstance(AsyncCache<Int, Int> cache, CacheContext context) {
+    var futures = ImmutableMap.copyOf(cache.asMap());
     cache.asMap().replaceAll((key, value) -> value);
+
+    // Futures compare by identity, so the view keeps the stored instances
+    assertThat(cache.asMap()).isEqualTo(futures);
     assertThat(cache).containsExactlyEntriesIn(context.original());
     assertThat(context).removalNotifications().isEmpty();
   }
@@ -1392,8 +1410,9 @@ final class AsyncAsMapTest {
       removalListener = { Listener.DISABLED, Listener.REJECTING })
   void computeIfAbsent_present(AsyncCache<Int, Int> cache, CacheContext context) {
     for (Int key : context.firstMiddleLastKeys()) {
-      var result = cache.asMap().computeIfAbsent(key, k -> { throw new AssertionError(); });
-      assertThat(result).isNotNull();
+      var future = requireNonNull(cache.asMap().get(key));
+      assertThat(cache.asMap().computeIfAbsent(key, k -> { throw new AssertionError(); }))
+          .isSameInstanceAs(future);
     }
     int count = context.firstMiddleLastKeys().size();
     assertThat(cache).hasSize(context.initialSize());
@@ -1814,7 +1833,7 @@ final class AsyncAsMapTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(population = Population.EMPTY)
+  @CacheSpec(population = Population.EMPTY, stats = Stats.ENABLED)
   void compute_sameInstance_completionRecordedOnce(
       AsyncCache<Int, Int> cache, CacheContext context) {
     var future = new CompletableFuture<Int>();
@@ -1913,14 +1932,20 @@ final class AsyncAsMapTest {
     var mappingFunction =
         new BiFunction<CompletableFuture<Int>, CompletableFuture<Int>,
             @Nullable CompletableFuture<Int>>() {
+          boolean recursed;
+
           @Override public @Nullable CompletableFuture<Int> apply(
               CompletableFuture<Int> oldValue, CompletableFuture<Int> value) {
-            return cache.asMap().merge(context.absentKey(), oldValue, this);
+            if (recursed) {
+              throw ExpectedError.STACK_OVERFLOW;
+            }
+            recursed = true;
+            return cache.asMap().merge(context.firstKey(), oldValue, this);
           }
         };
     var firstValue = requireNonNull(cache.asMap().get(context.firstKey()));
-    var value = cache.asMap().merge(context.absentKey(), firstValue, mappingFunction);
-    assertThat(value).isEqualTo(firstValue);
+    assertThrows(StackOverflowError.class, () ->
+        cache.asMap().merge(context.firstKey(), firstValue, mappingFunction));
   }
 
   @ParameterizedTest
@@ -2425,14 +2450,14 @@ final class AsyncAsMapTest {
   @ParameterizedTest
   void keySet_removeIf_partial(AsyncCache<Int, Int> cache, CacheContext context) {
     Predicate<Int> isEven = key -> (key.intValue() % 2) == 0;
-    boolean hasEven = cache.asMap().keySet().stream().anyMatch(isEven);
+    var expected = new HashMap<>(context.original());
+    expected.keySet().removeIf(isEven);
 
     boolean removedIfEven = cache.asMap().keySet().removeIf(isEven);
-    assertThat(cache.asMap().keySet().stream().anyMatch(isEven)).isFalse();
-    assertThat(removedIfEven).isEqualTo(hasEven);
-    if (removedIfEven) {
-      assertThat(cache).hasSizeLessThan(context.initialSize());
-    }
+    assertThat(removedIfEven).isEqualTo(expected.size() < context.original().size());
+    assertThat(cache.synchronous().asMap()).isEqualTo(expected);
+    assertThat(context).removalNotifications().withCause(EXPLICIT)
+        .contains(Maps.filterKeys(context.original(), isEven::test)).exclusively();
   }
 
   @CacheSpec
@@ -2626,13 +2651,13 @@ final class AsyncAsMapTest {
   @ParameterizedTest
   void keySpliterator_tryAdvance_incomplete(
       AsyncCache<Int, Int> cache, CacheContext context) {
-    var spliterator = cache.synchronous().asMap().keySet().spliterator();
     var future = new CompletableFuture<Int>();
     var consumed = new LinkedHashSet<Int>();
     @Var int advanced = 0;
     for (var key : context.absentKeys()) {
       cache.put(key, future);
     }
+    var spliterator = cache.synchronous().asMap().keySet().spliterator();
     for (;;) {
       boolean remaining = spliterator.tryAdvance(key -> {
         assertThat(cache).containsKey(key);
@@ -2656,10 +2681,10 @@ final class AsyncAsMapTest {
     var spliterator = cache.asMap().keySet().spliterator();
     var other = firstNonNull(spliterator.trySplit(), Spliterators.emptySpliterator());
 
-    int[] count = new int[1];
-    spliterator.forEachRemaining(key -> count[0]++);
-    other.forEachRemaining(key -> count[0]++);
-    assertThat(count[0]).isEqualTo(context.initialSize());
+    var consumed = new ArrayList<Object>();
+    spliterator.forEachRemaining(consumed::add);
+    other.forEachRemaining(consumed::add);
+    assertThat(consumed).containsExactlyElementsIn(context.original().keySet());
   }
 
   @CacheSpec
@@ -2721,9 +2746,10 @@ final class AsyncAsMapTest {
         .map(future -> requireNonNull(future.join())).collect(toImmutableList());
     assertThat(values1).containsExactlyElementsIn(context.original().values());
 
-    var array = cache.asMap().values().toArray(new CompletableFuture<?>[0]);
+    var array = cache.asMap().values().toArray();
     var values2 = Arrays.stream(array)
-        .map(future -> requireNonNull(future.join())).collect(toImmutableList());
+        .map(element -> requireNonNull(((CompletableFuture<?>) requireNonNull(element)).join()))
+        .collect(toImmutableList());
     assertThat(values2).containsExactlyElementsIn(context.original().values());
 
     var func = cache.asMap().values().toArray(CompletableFuture<?>[]::new);
@@ -2931,15 +2957,16 @@ final class AsyncAsMapTest {
   @CheckNoStats
   @ParameterizedTest
   void values_removeIf_partial(AsyncCache<Int, Int> cache, CacheContext context) {
-    Predicate<CompletableFuture<Int>> isEven = value -> (value.join().intValue() % 2) == 0;
-    boolean hasEven = cache.asMap().values().stream().anyMatch(isEven);
+    Predicate<Int> isEvenValue = value -> (value.intValue() % 2) == 0;
+    Predicate<CompletableFuture<Int>> isEven = future -> isEvenValue.test(future.join());
+    var expected = new HashMap<>(context.original());
+    expected.values().removeIf(isEvenValue);
 
     boolean removedIfEven = cache.asMap().values().removeIf(isEven);
-    assertThat(cache.asMap().values().stream().anyMatch(isEven)).isFalse();
-    assertThat(removedIfEven).isEqualTo(hasEven);
-    if (removedIfEven) {
-      assertThat(cache).hasSizeLessThan(context.original().size());
-    }
+    assertThat(removedIfEven).isEqualTo(expected.size() < context.original().size());
+    assertThat(cache.synchronous().asMap()).isEqualTo(expected);
+    assertThat(context).removalNotifications().withCause(EXPLICIT)
+        .contains(Maps.filterValues(context.original(), isEvenValue::test)).exclusively();
   }
 
   @CacheSpec
@@ -2954,20 +2981,6 @@ final class AsyncAsMapTest {
       assertThat(cache.asMap().values().removeIf(v -> true)).isTrue();
       assertThat(cache).isEmpty();
       assertThat(context).removalNotifications().withCause(EXPLICIT).contains(context.original());
-    }
-  }
-
-  @CacheSpec
-  @CheckNoStats
-  @ParameterizedTest
-  void values_removeIf(AsyncCache<Int, Int> cache, CacheContext context) {
-    Predicate<CompletableFuture<Int>> isEven = value -> (value.join().intValue() % 2) == 0;
-    boolean hasEven = cache.asMap().values().stream().anyMatch(isEven);
-    boolean removedIfEven = cache.asMap().values().removeIf(isEven);
-    assertThat(cache.asMap().values().stream().anyMatch(isEven)).isFalse();
-    assertThat(removedIfEven).isEqualTo(hasEven);
-    if (removedIfEven) {
-      assertThat(cache).hasSizeLessThan(context.initialSize());
     }
   }
 
@@ -3156,13 +3169,13 @@ final class AsyncAsMapTest {
   @ParameterizedTest
   void valuesSpliterator_tryAdvance_incomplete(
       AsyncCache<Int, Int> cache, CacheContext context) {
-    var spliterator = cache.synchronous().asMap().values().spliterator();
     var future = new CompletableFuture<Int>();
     var consumed = new LinkedHashSet<Int>();
     @Var int advanced = 0;
     for (var key : context.absentKeys()) {
       cache.put(key, future);
     }
+    var spliterator = cache.synchronous().asMap().values().spliterator();
     for (;;) {
       boolean remaining = spliterator.tryAdvance(value -> {
         assertThat(cache).containsValue(value);
@@ -3182,14 +3195,14 @@ final class AsyncAsMapTest {
   @CacheSpec
   @CheckNoStats
   @ParameterizedTest
-  void valueSpliterator_trySplit(AsyncCache<Int, Int> cache, CacheContext context) {
+  void valueSpliterator_trySplit(AsyncCache<Int, Int> cache) {
     var spliterator = cache.asMap().values().spliterator();
     var other = firstNonNull(spliterator.trySplit(), Spliterators.emptySpliterator());
 
-    int[] count = new int[1];
-    spliterator.forEachRemaining(value -> count[0]++);
-    other.forEachRemaining(value -> count[0]++);
-    assertThat(count[0]).isEqualTo(context.initialSize());
+    var consumed = new ArrayList<Object>();
+    spliterator.forEachRemaining(consumed::add);
+    other.forEachRemaining(consumed::add);
+    assertThat(consumed).containsExactlyElementsIn(ImmutableList.copyOf(cache.asMap().values()));
   }
 
   @CacheSpec
@@ -3267,7 +3280,7 @@ final class AsyncAsMapTest {
     var func = (Map.Entry<Int, CompletableFuture<Int>>[])
         cache.asMap().entrySet().toArray(Map.Entry<?, ?>[]::new);
     assertThat(func).hasLength(context.original().size());
-    for (var entry : entries) {
+    for (var entry : func) {
       assertThat(entry.getValue()).succeedsWith(context.original().get(entry.getKey()));
     }
 
@@ -3574,15 +3587,17 @@ final class AsyncAsMapTest {
   @CheckNoStats
   @ParameterizedTest
   void entrySet_removeIf_partial(AsyncCache<Int, Int> cache, CacheContext context) {
+    Predicate<Int> isEvenValue = value -> (value.intValue() % 2) == 0;
     Predicate<Map.Entry<Int, CompletableFuture<Int>>> isEven =
-        entry -> (entry.getValue().join().intValue() % 2) == 0;
-    boolean hasEven = cache.asMap().entrySet().stream().anyMatch(isEven);
+        entry -> isEvenValue.test(entry.getValue().join());
+    var expected = new HashMap<>(context.original());
+    expected.values().removeIf(isEvenValue);
+
     boolean removedIfEven = cache.asMap().entrySet().removeIf(isEven);
-    assertThat(cache.asMap().entrySet().stream().anyMatch(isEven)).isFalse();
-    assertThat(removedIfEven).isEqualTo(hasEven);
-    if (removedIfEven) {
-      assertThat(cache).hasSizeLessThan(context.initialSize());
-    }
+    assertThat(removedIfEven).isEqualTo(expected.size() < context.original().size());
+    assertThat(cache.synchronous().asMap()).isEqualTo(expected);
+    assertThat(context).removalNotifications().withCause(EXPLICIT)
+        .contains(Maps.filterValues(context.original(), isEvenValue::test)).exclusively();
   }
 
   @CacheSpec
@@ -3808,13 +3823,13 @@ final class AsyncAsMapTest {
   @ParameterizedTest
   void entrySpliterator_tryAdvance_incomplete(
       AsyncCache<Int, Int> cache, CacheContext context) {
-    var spliterator = cache.synchronous().asMap().entrySet().spliterator();
     var consumed = new LinkedHashMap<Int, Int>();
     var future = new CompletableFuture<Int>();
     @Var int advanced = 0;
     for (var key : context.absentKeys()) {
       cache.put(key, future);
     }
+    var spliterator = cache.synchronous().asMap().entrySet().spliterator();
     for (;;) {
       boolean remaining = spliterator.tryAdvance(entry -> {
         if (context.isCaffeine()) {
@@ -3837,14 +3852,14 @@ final class AsyncAsMapTest {
   @CacheSpec
   @CheckNoStats
   @ParameterizedTest
-  void entrySpliterator_trySplit(AsyncCache<Int, Int> cache, CacheContext context) {
+  void entrySpliterator_trySplit(AsyncCache<Int, Int> cache) {
     var spliterator = cache.asMap().entrySet().spliterator();
     var other = firstNonNull(spliterator.trySplit(), Spliterators.emptySpliterator());
 
-    int[] count = new int[1];
-    spliterator.forEachRemaining(entry -> count[0]++);
-    other.forEachRemaining(entry -> count[0]++);
-    assertThat(count[0]).isEqualTo(context.initialSize());
+    var consumed = new ArrayList<Object>();
+    spliterator.forEachRemaining(consumed::add);
+    other.forEachRemaining(consumed::add);
+    assertThat(consumed).containsExactlyElementsIn(ImmutableList.copyOf(cache.asMap().entrySet()));
   }
 
   @CacheSpec
@@ -3914,7 +3929,8 @@ final class AsyncAsMapTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(population = Population.SINGLETON, removalListener = Listener.DISABLED)
+  @CacheSpec(population = Population.SINGLETON, removalListener = Listener.DISABLED,
+      stats = Stats.ENABLED)
   void writeThroughEntry_incompleteFuture(
       AsyncCache<Int, Int> cache, CacheContext context) {
     var entry = cache.asMap().entrySet().iterator().next();

@@ -47,6 +47,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.slf4j.event.Level.ERROR;
 import static org.slf4j.event.Level.TRACE;
@@ -171,7 +172,7 @@ final class AsyncCacheTest {
     var valueFuture = cache.get(key, k -> null);
     assertThat(context).stats().hits(0).misses(1).success(0).failures(1);
 
-    assertThat(valueFuture).isDone();
+    assertThat(valueFuture).succeedsWithNull();
     assertThat(cache).doesNotContainKey(key);
   }
 
@@ -194,7 +195,7 @@ final class AsyncCacheTest {
     assertThat(context).stats().hits(0).misses(1).success(0).failures(1);
 
     assertThat(completed).isDone();
-    assertThat(valueFuture).isDone();
+    assertThat(valueFuture).succeedsWithNull();
     assertThat(cache).doesNotContainKey(key);
   }
 
@@ -260,6 +261,7 @@ final class AsyncCacheTest {
     Int key = context.absentKey();
     var value = cache.get(key, k -> context.absentValue());
     assertThat(value).succeedsWith(context.absentValue());
+    assertThat(cache).containsEntry(key, context.absentValue());
     assertThat(context).stats().hits(0).misses(1).success(1).failures(0);
   }
 
@@ -398,6 +400,7 @@ final class AsyncCacheTest {
     Int key = context.absentKey();
     var value = cache.get(key, (k, executor) -> context.absentValue().toFuture());
     assertThat(value).succeedsWith(context.absentValue());
+    assertThat(cache).containsEntry(key, context.absentValue());
     assertThat(context).stats().hits(0).misses(1).success(1).failures(0);
   }
 
@@ -1482,7 +1485,7 @@ final class AsyncCacheTest {
     var future3 = new CompletableFuture<Int>();
     cache.put(Iterables.get(context.absentKeys(), 0), future1);
     cache.put(Iterables.get(context.absentKeys(), 1), future2);
-    cache.put(Iterables.get(context.absentKeys(), 3), future3);
+    cache.put(Iterables.get(context.absentKeys(), 2), future3);
     future1.complete(null);
     future2.completeExceptionally(new TimeoutException());
     future3.completeExceptionally(new CancellationException());
@@ -1521,7 +1524,7 @@ final class AsyncCacheTest {
 
   @ParameterizedTest
   @CacheSpec(removalListener = { Listener.DISABLED, Listener.REJECTING })
-  void put_insert_incomplete(AsyncCache<Int, Int> cache, CacheContext context) {
+  void put_insert_completed(AsyncCache<Int, Int> cache, CacheContext context) {
     var value = context.absentValue().toFuture();
     cache.put(context.absentKey(), value);
     assertThat(cache).hasSize(context.initialSize() + 1);
@@ -1848,6 +1851,93 @@ final class AsyncCacheTest {
     assertThat(cache).containsEntry(context.firstKey(), context.absentValue());
   }
 
+  @ParameterizedTest
+  @CacheSpec(population = { Population.SINGLETON, Population.PARTIAL, Population.FULL })
+  void remove_incomplete_loaded(AsyncCache<Int, Int> cache, CacheContext context) {
+    checkWaitsWhenIncomplete(cache, context, map ->
+        map.remove(context.firstKey(), context.absentValue()));
+    assertThat(cache).containsEntry(context.firstKey(), context.absentKey());
+  }
+
+  @ParameterizedTest
+  @CacheSpec(population = { Population.SINGLETON, Population.PARTIAL, Population.FULL })
+  void replace_incomplete_loaded(AsyncCache<Int, Int> cache, CacheContext context) {
+    checkWaitsWhenIncomplete(cache, context, map ->
+        map.replace(context.firstKey(), context.absentValue()));
+    assertThat(cache).containsEntry(context.firstKey(), context.absentValue());
+  }
+
+  @ParameterizedTest
+  @CacheSpec(population = { Population.SINGLETON, Population.PARTIAL, Population.FULL })
+  void replaceConditionally_incomplete_loaded(AsyncCache<Int, Int> cache, CacheContext context) {
+    checkWaitsWhenIncomplete(cache, context, map ->
+        map.replace(context.firstKey(), context.absentKey(), context.absentValue()));
+    assertThat(cache).containsEntry(context.firstKey(), context.absentValue());
+  }
+
+  @ParameterizedTest
+  @CacheSpec(population = { Population.SINGLETON, Population.PARTIAL, Population.FULL })
+  void computeIfPresent_incomplete_loaded(AsyncCache<Int, Int> cache, CacheContext context) {
+    checkWaitsWhenIncomplete(cache, context, map ->
+        map.computeIfPresent(context.firstKey(), (k, v) -> context.absentValue()));
+    assertThat(cache).containsEntry(context.firstKey(), context.absentValue());
+  }
+
+  @ParameterizedTest
+  @CacheSpec(population = { Population.SINGLETON, Population.PARTIAL, Population.FULL })
+  void compute_incomplete_loaded(AsyncCache<Int, Int> cache, CacheContext context) {
+    checkWaitsWhenIncomplete(cache, context, map -> map.compute(context.firstKey(),
+        (k, v) -> (v == null) ? context.absentKey() : context.absentValue()));
+    assertThat(cache).containsEntry(context.firstKey(), context.absentValue());
+  }
+
+  @ParameterizedTest
+  @CacheSpec(population = { Population.SINGLETON, Population.PARTIAL, Population.FULL })
+  void merge_incomplete_loaded(AsyncCache<Int, Int> cache, CacheContext context) {
+    checkWaitsWhenIncomplete(cache, context, map ->
+        map.merge(context.firstKey(), context.absentValue(), (v1, v2) -> null));
+    assertThat(cache).doesNotContainKey(context.firstKey());
+  }
+
+  /**
+   * Runs the write while a load of the entry is in flight and completes the load with a value once
+   * the writer waits on it, so only a write that waited reaches the state that the caller asserts.
+   */
+  private static void checkWaitsWhenIncomplete(AsyncCache<Int, Int> cache,
+      CacheContext context, Consumer<Map<Int, Int>> write) {
+    var done = new AtomicBoolean();
+    var started = new AtomicBoolean();
+    var writer = new AtomicReference<@Nullable Thread>();
+    var writeTask = new AtomicReference<@Nullable CompletableFuture<?>>();
+    var future = new CompletableFuture<Int>();
+    cache.asMap().compute(context.firstKey(), (k, v) -> {
+      writeTask.set(CompletableFuture.runAsync(() -> {
+        writer.set(Thread.currentThread());
+        started.set(true);
+        write.accept(cache.synchronous().asMap());
+        done.set(true);
+      }, executor));
+      await().untilTrue(started);
+      var threadState = EnumSet.of(BLOCKED, WAITING);
+      await().until(() -> {
+        var thread = writer.get();
+        return (thread != null) && threadState.contains(thread.getState());
+      });
+      return future;
+    });
+    await().until(() -> done.get() || isJoining(requireNonNull(writer.get())));
+    future.complete(context.absentKey());
+    var task = requireNonNull(writeTask.get());
+    await().until(task::isDone);
+    assertThat(task).succeedsWithNull();
+  }
+
+  private static boolean isJoining(Thread thread) {
+    return (thread.getState() == WAITING) && Arrays.stream(thread.getStackTrace()).anyMatch(frame ->
+        frame.getClassName().equals(CompletableFuture.class.getName())
+            && frame.getMethodName().equals("join"));
+  }
+
   private static void checkRetryWhenIncomplete(AsyncCache<Int, Int> cache,
       CacheContext context, Consumer<Map<Int, Int>> write) {
     var done = new AtomicBoolean();
@@ -1887,8 +1977,8 @@ final class AsyncCacheTest {
     cache.put(context.absentKey(), future);
     future.complete(null);
 
-    verify(context.removalListener(), never()).onRemoval(
-        any(Int.class), any(Int.class), any(RemovalCause.class));
+    // A typed any() matches only non-null arguments, so it could not see a null value delivered
+    verifyNoInteractions(context.removalListener());
   }
 
   @ParameterizedTest

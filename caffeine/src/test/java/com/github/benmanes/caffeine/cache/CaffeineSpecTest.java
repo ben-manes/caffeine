@@ -40,11 +40,13 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 
+import com.github.benmanes.caffeine.cache.CacheSpec.CacheExpiry;
 import com.github.benmanes.caffeine.cache.CacheSpec.Compute;
 import com.github.benmanes.caffeine.cache.CacheSpec.Expire;
 import com.github.benmanes.caffeine.cache.CacheSpec.Implementation;
 import com.github.benmanes.caffeine.cache.CacheSpec.InitialCapacity;
 import com.github.benmanes.caffeine.cache.CacheSpec.Listener;
+import com.github.benmanes.caffeine.cache.CacheSpec.Loader;
 import com.github.benmanes.caffeine.cache.CacheSpec.Maximum;
 import com.github.benmanes.caffeine.cache.CacheSpec.Population;
 import com.github.benmanes.caffeine.cache.Caffeine.Strength;
@@ -105,7 +107,8 @@ final class CaffeineSpecTest {
     }
     var valid = List.of("5_2", "5_______2", "52", "-52", "+52", "052", "0_52");
     for (var value : valid) {
-      assertThat(CaffeineSpec.parseInt("key", value)).isEqualTo(value.startsWith("-") ? -52 : 52);
+      assertThat(requireNonNull(parser.apply("key", value)).longValue())
+          .isEqualTo(value.startsWith("-") ? -52L : 52L);
     }
   }
 
@@ -280,7 +283,8 @@ final class CaffeineSpecTest {
   @ParameterizedTest
   @CacheSpec(implementation = Implementation.Caffeine, population = Population.EMPTY,
       initialCapacity = {InitialCapacity.DEFAULT, InitialCapacity.FULL},
-      compute = Compute.SYNC, removalListener = Listener.DISABLED)
+      compute = Compute.SYNC, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED, expiry = CacheExpiry.DISABLED, loader = Loader.NEGATIVE)
   void seconds(CacheContext context) {
     runScenarios(context, new Epoch(TimeUnit.SECONDS, "s"));
   }
@@ -288,7 +292,8 @@ final class CaffeineSpecTest {
   @ParameterizedTest
   @CacheSpec(implementation = Implementation.Caffeine, population = Population.EMPTY,
       initialCapacity = {InitialCapacity.DEFAULT, InitialCapacity.FULL},
-      compute = Compute.SYNC, removalListener = Listener.DISABLED)
+      compute = Compute.SYNC, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED, expiry = CacheExpiry.DISABLED, loader = Loader.NEGATIVE)
   void minutes(CacheContext context) {
     runScenarios(context, new Epoch(TimeUnit.MINUTES, "m"));
   }
@@ -296,7 +301,8 @@ final class CaffeineSpecTest {
   @ParameterizedTest
   @CacheSpec(implementation = Implementation.Caffeine, population = Population.EMPTY,
       initialCapacity = {InitialCapacity.DEFAULT, InitialCapacity.FULL},
-      compute = Compute.SYNC, removalListener = Listener.DISABLED)
+      compute = Compute.SYNC, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED, expiry = CacheExpiry.DISABLED, loader = Loader.NEGATIVE)
   void hours(CacheContext context) {
     runScenarios(context, new Epoch(TimeUnit.HOURS, "h"));
   }
@@ -304,7 +310,8 @@ final class CaffeineSpecTest {
   @ParameterizedTest
   @CacheSpec(implementation = Implementation.Caffeine, population = Population.EMPTY,
       initialCapacity = {InitialCapacity.DEFAULT, InitialCapacity.FULL},
-      compute = Compute.SYNC, removalListener = Listener.DISABLED)
+      compute = Compute.SYNC, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED, expiry = CacheExpiry.DISABLED, loader = Loader.NEGATIVE)
   void days(CacheContext context) {
     runScenarios(context, new Epoch(TimeUnit.DAYS, "d"));
   }

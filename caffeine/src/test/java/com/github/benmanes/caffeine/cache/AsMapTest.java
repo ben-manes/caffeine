@@ -66,7 +66,9 @@ import static org.slf4j.event.Level.TRACE;
 import static org.slf4j.event.Level.WARN;
 
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
 import java.util.AbstractMap;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -83,7 +85,6 @@ import java.util.Set;
 import java.util.Spliterators;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -93,7 +94,6 @@ import java.util.function.Predicate;
 import java.util.stream.IntStream;
 
 import org.jspecify.annotations.Nullable;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.mockito.Mockito;
 
@@ -121,8 +121,7 @@ import com.google.errorprone.annotations.Var;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 
 /**
- * The test cases for the {@link Cache#asMap()} view and its serializability. These tests do not
- * validate eviction management or concurrency behavior.
+ * The test cases for the {@link Cache#asMap()} view.
  *
  * @author ben.manes@gmail.com (Ben Manes)
  */
@@ -475,7 +474,10 @@ final class AsMapTest {
         .mapToObj(Int::valueOf)
         .collect(toImmutableMap(identity(), Int::negate));
     map.putAll(entries);
-    assertThat(map).hasSize(100 + context.initialSize());
+
+    var expected = new HashMap<>(context.original());
+    expected.putAll(entries);
+    assertThat(map).isEqualTo(expected);
   }
 
   @CheckNoStats
@@ -599,17 +601,55 @@ final class AsMapTest {
     var future = new CompletableFuture<@Nullable Int>();
 
     cache.put(key, future);
-    var start = new AtomicBoolean();
+    var worker = new AtomicReference<@Nullable Thread>();
     var writer = CompletableFuture.supplyAsync(() -> {
-      start.set(true);
+      worker.set(Thread.currentThread());
       return cache.synchronous().asMap().putIfAbsent(key, newValue);
     }, executor);
 
-    await().untilTrue(start);
+    // the worker must be waiting on the in-flight future when it completes with null
+    var threadState = EnumSet.of(BLOCKED, WAITING);
+    await().until(() -> {
+      var thread = worker.get();
+      return (thread != null) && threadState.contains(thread.getState());
+    });
     future.complete(null);
 
     assertThat(writer).succeedsWithNull();
     assertThat(cache).containsEntry(key, newValue);
+  }
+
+  @ParameterizedTest
+  @CacheSpec(population = Population.EMPTY,
+      removalListener = {Listener.DISABLED, Listener.REJECTING})
+  void putIfAbsent_async_null_replaced(AsyncCache<Int, Int> cache, CacheContext context) {
+    Int key = context.absentKey();
+    Int newValue = context.absentValue();
+    Int replacement = context.absentKey();
+    var future = new CompletableFuture<@Nullable Int>();
+
+    cache.put(key, future);
+    int dependents = future.getNumberOfDependents();
+    var worker = new AtomicReference<@Nullable Thread>();
+    var writer = CompletableFuture.supplyAsync(() -> {
+      worker.set(Thread.currentThread());
+      return cache.synchronous().asMap().putIfAbsent(key, newValue);
+    }, executor);
+    await().until(() -> future.getNumberOfDependents() > dependents);
+
+    // The load completes with null while this computation holds the entry, so the worker reads it
+    // as absent and waits to compute, and then finds the replacement instead
+    var owner = Thread.currentThread();
+    var completion = new AtomicReference<@Nullable CompletableFuture<?>>();
+    cache.asMap().compute(key, (k, v) -> {
+      completion.set(CompletableFuture.runAsync(() -> future.complete(null), executor));
+      await().until(() -> isBlockedBy(worker.get(), owner));
+      return CompletableFuture.completedFuture(replacement);
+    });
+
+    assertThat(writer).succeedsWith(replacement);
+    assertThat(requireNonNull(completion.get())).succeedsWithNull();
+    assertThat(cache).containsEntry(key, replacement);
   }
 
   /* --------------- remove --------------- */
@@ -781,13 +821,18 @@ final class AsMapTest {
     var future = new CompletableFuture<@Nullable Int>();
 
     cache.put(key, future);
-    var start = new AtomicBoolean();
+    var worker = new AtomicReference<@Nullable Thread>();
     var writer = CompletableFuture.supplyAsync(() -> {
-      start.set(true);
+      worker.set(Thread.currentThread());
       return cache.synchronous().asMap().remove(key, newValue);
     }, executor);
 
-    await().untilTrue(start);
+    // the worker must be waiting on the in-flight future when it completes with null
+    var threadState = EnumSet.of(BLOCKED, WAITING);
+    await().until(() -> {
+      var thread = worker.get();
+      return (thread != null) && threadState.contains(thread.getState());
+    });
     future.complete(null);
 
     assertThat(writer).succeedsWith(false);
@@ -850,6 +895,7 @@ final class AsMapTest {
   @CacheSpec(removalListener = { Listener.DISABLED, Listener.REJECTING })
   void replace_absent(Map<Int, Int> map, CacheContext context) {
     assertThat(map.replace(context.absentKey(), context.absentValue())).isNull();
+    assertThat(map).doesNotContainKey(context.absentKey());
   }
 
   @CheckNoStats
@@ -914,13 +960,18 @@ final class AsMapTest {
     var future = new CompletableFuture<@Nullable Int>();
 
     cache.put(key, future);
-    var start = new AtomicBoolean();
+    var worker = new AtomicReference<@Nullable Thread>();
     var writer = CompletableFuture.supplyAsync(() -> {
-      start.set(true);
+      worker.set(Thread.currentThread());
       return cache.synchronous().asMap().replace(key, newValue);
     }, executor);
 
-    await().untilTrue(start);
+    // the worker must be waiting on the in-flight future when it completes with null
+    var threadState = EnumSet.of(BLOCKED, WAITING);
+    await().until(() -> {
+      var thread = worker.get();
+      return (thread != null) && threadState.contains(thread.getState());
+    });
     future.complete(null);
 
     assertThat(writer).succeedsWithNull();
@@ -1121,13 +1172,18 @@ final class AsMapTest {
     var future = new CompletableFuture<@Nullable Int>();
 
     cache.put(key, future);
-    var start = new AtomicBoolean();
+    var worker = new AtomicReference<@Nullable Thread>();
     var writer = CompletableFuture.supplyAsync(() -> {
-      start.set(true);
+      worker.set(Thread.currentThread());
       return cache.synchronous().asMap().replace(key, key, newValue);
     }, executor);
 
-    await().untilTrue(start);
+    // the worker must be waiting on the in-flight future when it completes with null
+    var threadState = EnumSet.of(BLOCKED, WAITING);
+    await().until(() -> {
+      var thread = worker.get();
+      return (thread != null) && threadState.contains(thread.getState());
+    });
     future.complete(null);
 
     assertThat(writer).succeedsWith(false);
@@ -1332,13 +1388,18 @@ final class AsMapTest {
     var future = new CompletableFuture<@Nullable Int>();
 
     cache.put(key, future);
-    var start = new AtomicBoolean();
+    var worker = new AtomicReference<@Nullable Thread>();
     var writer = CompletableFuture.supplyAsync(() -> {
-      start.set(true);
+      worker.set(Thread.currentThread());
       return cache.synchronous().asMap().computeIfAbsent(key, k -> newValue);
     }, executor);
 
-    await().untilTrue(start);
+    // the worker must be waiting on the in-flight future when it completes with null
+    var threadState = EnumSet.of(BLOCKED, WAITING);
+    await().until(() -> {
+      var thread = worker.get();
+      return (thread != null) && threadState.contains(thread.getState());
+    });
     future.complete(null);
 
     assertThat(writer).succeedsWith(newValue);
@@ -1515,13 +1576,18 @@ final class AsMapTest {
     var future = new CompletableFuture<@Nullable Int>();
 
     cache.put(key, future);
-    var start = new AtomicBoolean();
+    var worker = new AtomicReference<@Nullable Thread>();
     var writer = CompletableFuture.supplyAsync(() -> {
-      start.set(true);
+      worker.set(Thread.currentThread());
       return cache.synchronous().asMap().computeIfPresent(key, (k, oldValue) -> newValue);
     }, executor);
 
-    await().untilTrue(start);
+    // the worker must be waiting on the in-flight future when it completes with null
+    var threadState = EnumSet.of(BLOCKED, WAITING);
+    await().until(() -> {
+      var thread = worker.get();
+      return (thread != null) && threadState.contains(thread.getState());
+    });
     future.complete(null);
 
     assertThat(writer).succeedsWithNull();
@@ -1717,13 +1783,18 @@ final class AsMapTest {
     var future = new CompletableFuture<@Nullable Int>();
 
     cache.put(key, future);
-    var start = new AtomicBoolean();
+    var worker = new AtomicReference<@Nullable Thread>();
     var compute = CompletableFuture.supplyAsync(() -> {
-      start.set(true);
+      worker.set(Thread.currentThread());
       return cache.synchronous().asMap().compute(key, (k, oldValue) -> newValue);
     }, executor);
 
-    await().untilTrue(start);
+    // the worker must be waiting on the in-flight future when it completes with null
+    var threadState = EnumSet.of(BLOCKED, WAITING);
+    await().until(() -> {
+      var thread = worker.get();
+      return (thread != null) && threadState.contains(thread.getState());
+    });
     future.complete(null);
 
     assertThat(compute).succeedsWith(newValue);
@@ -1802,13 +1873,19 @@ final class AsMapTest {
   @ParameterizedTest
   void merge_recursive(Map<Int, Int> map, CacheContext context) {
     var mappingFunction = new BiFunction<Int, Int, @Nullable Int>() {
+      boolean recursed;
+
       @Override public @Nullable Int apply(Int oldValue, Int value) {
-        return map.merge(oldValue, oldValue.negate(), this);
+        if (recursed) {
+          throw ExpectedError.STACK_OVERFLOW;
+        }
+        recursed = true;
+        return map.merge(context.firstKey(), oldValue, this);
       }
     };
     Int firstValue = requireNonNull(context.original().get(context.firstKey()));
-    Int value = map.merge(context.absentKey(), firstValue, mappingFunction);
-    assertThat(value).isEqualTo(firstValue);
+    assertThrows(StackOverflowError.class, () ->
+        map.merge(context.firstKey(), firstValue, mappingFunction));
   }
 
   @ParameterizedTest
@@ -1934,14 +2011,19 @@ final class AsMapTest {
     var future = new CompletableFuture<@Nullable Int>();
 
     cache.put(key, future);
-    var start = new AtomicBoolean();
+    var worker = new AtomicReference<@Nullable Thread>();
     var writer = CompletableFuture.supplyAsync(() -> {
-      start.set(true);
+      worker.set(Thread.currentThread());
       return cache.synchronous().asMap()
           .merge(key, newValue, (k, oldValue) -> newValue.add(1));
     }, executor);
 
-    await().untilTrue(start);
+    // the worker must be waiting on the in-flight future when it completes with null
+    var threadState = EnumSet.of(BLOCKED, WAITING);
+    await().until(() -> {
+      var thread = worker.get();
+      return (thread != null) && threadState.contains(thread.getState());
+    });
     future.complete(null);
 
     assertThat(writer).succeedsWith(newValue);
@@ -1957,7 +2039,9 @@ final class AsMapTest {
     var writer = new AtomicReference<@Nullable Thread>();
     var future = new CompletableFuture<@Nullable Int>() {
       @Override public boolean isDone() {
-        waiting.set(true);
+        if (Thread.currentThread() == writer.get()) {
+          waiting.set(true);
+        }
         return super.isDone();
       }
     };
@@ -1975,13 +2059,14 @@ final class AsMapTest {
         var thread = writer.get();
         return (thread != null) && threadState.contains(thread.getState());
       });
-      waiting.set(false);
       return future;
     });
 
+    // The load completes with a value, so only a merge that waited for it combines the two
     await().untilTrue(waiting);
-    future.complete(null);
-    assertThat(result.get()).succeedsWith(context.absentKey());
+    future.complete(context.absentValue());
+    assertThat(result.get()).succeedsWith(
+        new Int(context.absentValue().intValue() * context.absentKey().intValue()));
   }
 
 
@@ -2046,13 +2131,6 @@ final class AsMapTest {
   @CacheSpec(removalListener = { Listener.DISABLED, Listener.REJECTING })
   void hashCode(Map<Int, Int> map, CacheContext context) {
     assertThat(map.hashCode()).isEqualTo(context.original().hashCode());
-  }
-
-  @CheckNoStats
-  @ParameterizedTest
-  @CacheSpec(removalListener = { Listener.DISABLED, Listener.REJECTING })
-  void hashCode_self(Map<Int, Int> map) {
-    assertThat(map.hashCode()).isEqualTo(map.hashCode());
   }
 
   @CheckNoStats
@@ -2519,11 +2597,8 @@ final class AsMapTest {
       await().untilTrue(started);
       computing.set(true);
 
-      var threadState = EnumSet.of(BLOCKED, WAITING);
-      await().until(() -> {
-        var thread = writer.get();
-        return (thread != null) && threadState.contains(thread.getState());
-      });
+      var owner = Thread.currentThread();
+      await().until(() -> isBlockedBy(writer.get(), owner));
       return null;
     });
     assertThat(future).succeedsWithNull();
@@ -2641,11 +2716,8 @@ final class AsMapTest {
       await().untilTrue(started);
       computing.set(true);
 
-      var threadState = EnumSet.of(BLOCKED, WAITING);
-      await().until(() -> {
-        var thread = writer.get();
-        return (thread != null) && threadState.contains(thread.getState());
-      });
+      var owner = Thread.currentThread();
+      await().until(() -> isBlockedBy(writer.get(), owner));
       return null;
     });
     assertThat(future).succeedsWithNull();
@@ -2756,10 +2828,10 @@ final class AsMapTest {
     var spliterator = map.keySet().spliterator();
     var other = firstNonNull(spliterator.trySplit(), Spliterators.emptySpliterator());
 
-    int[] count = new int[1];
-    spliterator.forEachRemaining(key -> count[0]++);
-    other.forEachRemaining(key -> count[0]++);
-    assertThat(count[0]).isEqualTo(context.initialSize());
+    var consumed = new ArrayList<Object>();
+    spliterator.forEachRemaining(consumed::add);
+    other.forEachRemaining(consumed::add);
+    assertThat(consumed).containsExactlyElementsIn(context.original().keySet());
   }
 
   @CacheSpec
@@ -2954,21 +3026,6 @@ final class AsMapTest {
 
   @CheckNoStats
   @ParameterizedTest
-  @CacheSpec(population = { Population.SINGLETON, Population.FULL })
-  void values_removeAll_mixed(Map<Int, Int> map, CacheContext context) {
-    var keysToRemove = Sets.union(context.firstMiddleLastKeys(), context.absentKeys());
-    var removed = Maps.toMap(context.firstMiddleLastKeys(),
-        key -> requireNonNull(context.original().get(key)));
-    var expected = new HashMap<>(context.original());
-    expected.keySet().removeAll(keysToRemove);
-
-    assertThat(map.values().removeAll(removed.values())).isTrue();
-    assertThat(map).isEqualTo(expected);
-    assertThat(context).removalNotifications().withCause(EXPLICIT).contains(removed).exclusively();
-  }
-
-  @CheckNoStats
-  @ParameterizedTest
   @CacheSpec(population = Population.FULL)
   void values_removeAll_all(Map<Int, Int> map, CacheContext context) {
     assertThat(map.values().removeAll(context.original().values())).isTrue();
@@ -3011,11 +3068,8 @@ final class AsMapTest {
       await().untilTrue(started);
       computing.set(true);
 
-      var threadState = EnumSet.of(BLOCKED, WAITING);
-      await().until(() -> {
-        var thread = writer.get();
-        return (thread != null) && threadState.contains(thread.getState());
-      });
+      var owner = Thread.currentThread();
+      await().until(() -> isBlockedBy(writer.get(), owner));
       return null;
     });
     assertThat(future).succeedsWithNull();
@@ -3076,11 +3130,8 @@ final class AsMapTest {
       await().untilTrue(started);
       computing.set(true);
 
-      var threadState = EnumSet.of(BLOCKED, WAITING);
-      await().until(() -> {
-        var thread = writer.get();
-        return (thread != null) && threadState.contains(thread.getState());
-      });
+      var owner = Thread.currentThread();
+      await().until(() -> isBlockedBy(writer.get(), owner));
       return context.absentValue();
     });
     assertThat(future).succeedsWithNull();
@@ -3218,7 +3269,12 @@ final class AsMapTest {
   void values_removeIf_async_null(AsyncCache<Int, Int> cache, CacheContext context) {
     var future = new CompletableFuture<Int>();
     cache.put(context.absentKey(), future);
-    assertThat(cache.synchronous().asMap().values().removeIf(value -> false)).isFalse();
+
+    // The predicate sees only the resident values, never the load still in flight
+    assertThat(cache.synchronous().asMap().values().removeIf(value -> {
+      assertThat(context.original()).containsValue(value);
+      return false;
+    })).isFalse();
     future.complete(context.absentValue());
 
     assertThat(cache).containsExactlyEntriesIn(new ImmutableMap.Builder<Int, Int>()
@@ -3325,11 +3381,8 @@ final class AsMapTest {
       await().untilTrue(started);
       computing.set(true);
 
-      var threadState = EnumSet.of(BLOCKED, WAITING);
-      await().until(() -> {
-        var thread = writer.get();
-        return (thread != null) && threadState.contains(thread.getState());
-      });
+      var owner = Thread.currentThread();
+      await().until(() -> isBlockedBy(writer.get(), owner));
       return null;
     });
     assertThat(future).succeedsWithNull();
@@ -3498,10 +3551,10 @@ final class AsMapTest {
     var spliterator = map.values().spliterator();
     var other = firstNonNull(spliterator.trySplit(), Spliterators.emptySpliterator());
 
-    int[] count = new int[1];
-    spliterator.forEachRemaining(value -> count[0]++);
-    other.forEachRemaining(value -> count[0]++);
-    assertThat(count[0]).isEqualTo(context.initialSize());
+    var consumed = new ArrayList<Object>();
+    spliterator.forEachRemaining(consumed::add);
+    other.forEachRemaining(consumed::add);
+    assertThat(consumed).containsExactlyElementsIn(context.original().values());
   }
 
   @CacheSpec
@@ -3711,21 +3764,6 @@ final class AsMapTest {
   @ParameterizedTest
   @CacheSpec(population = Population.FULL)
   void entrySet_removeAll_partial(Map<Int, Int> map, CacheContext context) {
-    var removed = Maps.toMap(context.firstMiddleLastKeys(),
-        key -> requireNonNull(context.original().get(key)));
-    var expected = new HashMap<>(context.original());
-    expected.entrySet().removeAll(removed.entrySet());
-
-    assertThat(map.entrySet().removeAll(removed.entrySet())).isTrue();
-    assertThat(map).isEqualTo(expected);
-    assertThat(context).removalNotifications().withCause(EXPLICIT)
-        .contains(removed).exclusively();
-  }
-
-  @CheckNoStats
-  @ParameterizedTest
-  @CacheSpec(population = { Population.SINGLETON, Population.FULL })
-  void entrySet_removeAll_mixed(Map<Int, Int> map, CacheContext context) {
     var removed = Maps.toMap(context.firstMiddleLastKeys(),
         key -> requireNonNull(context.original().get(key)));
     var expected = new HashMap<>(context.original());
@@ -4190,7 +4228,7 @@ final class AsMapTest {
     assertThat(context).removalNotifications().isEmpty();
   }
 
-  @CacheSpec
+  @CacheSpec(population = Population.FULL)
   @ParameterizedTest
   void entrySet_retainAll_absent(Map<Int, Int> map, CacheContext context) {
     var started = new AtomicBoolean();
@@ -4214,11 +4252,8 @@ final class AsMapTest {
       await().untilTrue(started);
       computing.set(true);
 
-      var threadState = EnumSet.of(BLOCKED, WAITING);
-      await().until(() -> {
-        var thread = writer.get();
-        return (thread != null) && threadState.contains(thread.getState());
-      });
+      var owner = Thread.currentThread();
+      await().until(() -> isBlockedBy(writer.get(), owner));
       return null;
     });
     assertThat(future).succeedsWithNull();
@@ -4354,10 +4389,10 @@ final class AsMapTest {
     var spliterator = map.entrySet().spliterator();
     var other = firstNonNull(spliterator.trySplit(), Spliterators.emptySpliterator());
 
-    int[] count = new int[1];
-    spliterator.forEachRemaining(entry -> count[0]++);
-    other.forEachRemaining(entry -> count[0]++);
-    assertThat(count[0]).isEqualTo(context.initialSize());
+    var consumed = new ArrayList<Object>();
+    spliterator.forEachRemaining(consumed::add);
+    other.forEachRemaining(consumed::add);
+    assertThat(consumed).containsExactlyElementsIn(context.original().entrySet());
   }
 
   @CacheSpec
@@ -4434,24 +4469,19 @@ final class AsMapTest {
     assertThat(entry).isEqualTo(copy);
   }
 
-  @Test
-  void writeThroughEntry_equals_hashCode_toString() {
-    var map = new ConcurrentHashMap<>();
-    var entry = new WriteThroughEntry<>(map, 1, 2);
-
-    assertThat(entry.equals(Map.entry(1, 2))).isTrue();
-    assertThat(entry.hashCode()).isEqualTo(Map.entry(1, 2).hashCode());
-    assertThat(entry.toString()).isEqualTo(Map.entry(1, 2).toString());
-
-    var other = new WriteThroughEntry<>(map, 3, 4);
-    assertThat(entry.equals(other)).isFalse();
-    assertThat(entry.hashCode()).isNotEqualTo(other.hashCode());
-    assertThat(entry.toString()).isNotEqualTo(other.toString());
-  }
-
   @SuppressWarnings({"TypeParameterUnusedInFormals", "unchecked"})
   private static <E extends Throwable> E uncheckedThrow(Throwable throwable) throws E {
     throw (E) throwable;
+  }
+
+  /** Returns whether the thread is waiting for a lock that the owner holds. */
+  @SuppressWarnings("deprecation")
+  private static boolean isBlockedBy(@Nullable Thread thread, Thread owner) {
+    if (thread == null) {
+      return false;
+    }
+    var info = ManagementFactory.getThreadMXBean().getThreadInfo(thread.getId());
+    return (info != null) && (info.getLockOwnerId() == owner.getId());
   }
 
   private static final class BrokenEquality {

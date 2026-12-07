@@ -73,6 +73,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -238,6 +239,7 @@ final class CacheTest {
     Int key = context.absentKey();
     Int value = cache.get(key, k -> context.absentValue());
     assertThat(value).isEqualTo(context.absentValue());
+    assertThat(cache).containsEntry(key, context.absentValue());
     assertThat(context).stats().hits(0).misses(1).success(1).failures(0);
   }
 
@@ -563,7 +565,9 @@ final class CacheTest {
     var result = cache.getAll(context.absentKeys(), CacheTest::bulkMapping);
 
     int count = context.absentKeys().size();
-    assertThat(result).hasSize(count);
+    var expected = Maps.toMap(context.absentKeys(), Int::negate);
+    assertThat(result).containsExactlyEntriesIn(expected);
+    assertThat(cache.asMap()).containsAtLeastEntriesIn(expected);
     assertThat(context).stats().hits(0).misses(count).success(1).failures(0);
   }
 
@@ -696,8 +700,14 @@ final class CacheTest {
     keys.addAll(context.absentKeys());
     Collections.shuffle(keys);
 
-    var result = List.copyOf(cache.getAll(keys, CacheTest::bulkMapping).keySet());
-    assertThat(result.subList(0, keys.size())).containsExactlyElementsIn(keys).inOrder();
+    var result = cache.getAll(keys, keysToLoad -> {
+      var moreKeys = new ArrayList<Int>(keysToLoad);
+      for (int i = 0; i < 10; i++) {
+        moreKeys.add(Int.valueOf(ThreadLocalRandom.current().nextInt()));
+      }
+      return intern(Maps.toMap(moreKeys, Int::negate));
+    });
+    assertThat(result).containsExactlyKeys(keys).inOrder();
   }
 
   @ParameterizedTest
@@ -842,6 +852,10 @@ final class CacheTest {
         .collect(toImmutableMap(identity(), Int::negate));
     cache.putAll(entries);
     assertThat(cache).hasSize(100 + context.initialSize());
+
+    var expected = new HashMap<>(context.original());
+    expected.putAll(entries);
+    assertThat(cache).containsExactlyEntriesIn(expected);
   }
 
   @ParameterizedTest

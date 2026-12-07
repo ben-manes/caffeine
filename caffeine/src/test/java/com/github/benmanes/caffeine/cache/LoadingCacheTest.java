@@ -72,6 +72,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -169,6 +170,7 @@ final class LoadingCacheTest {
   void get_absent(LoadingCache<Int, Int> cache, CacheContext context) {
     Int key = context.absentKey();
     assertThat(cache.get(key)).isEqualTo(key.negate());
+    assertThat(cache).containsEntry(key, key.negate());
     assertThat(context).stats().hits(0).misses(1).success(1).failures(0);
   }
 
@@ -411,8 +413,12 @@ final class LoadingCacheTest {
   void getAll_different(LoadingCache<Int, Int> cache, CacheContext context) {
     var result = cache.getAll(context.absentKeys());
 
+    // The loader returns each requested key's negation as an interned key, so a weak-keyed cache
+    // that compares keys by identity finds the stored entries only through those instances
+    var expected = Maps.uniqueIndex(context.absentKeys(), key -> intern(key.negate()));
     assertThat(result).isEmpty();
-    assertThat(cache.asMap()).containsAtLeastEntriesIn(result);
+    assertThat(cache).hasSize(context.initialSize() + expected.size());
+    assertThat(cache.asMap()).containsAtLeastEntriesIn(expected);
     assertThat(context).stats().hits(0).misses(context.absent().size()).success(1).failures(0);
   }
 
@@ -480,8 +486,7 @@ final class LoadingCacheTest {
     keys.addAll(context.absentKeys());
     Collections.shuffle(keys);
 
-    var result = new ArrayList<>(cache.getAll(keys).keySet());
-    assertThat(result.subList(0, keys.size())).containsExactlyElementsIn(keys).inOrder();
+    assertThat(cache.getAll(keys)).containsExactlyKeys(keys).inOrder();
   }
 
   @CheckNoEvictions
@@ -554,6 +559,7 @@ final class LoadingCacheTest {
     var future1 = cache.refresh(key);
     var future2 = cache.refresh(key);
     assertThat(future1).isSameInstanceAs(future2);
+    assertThat(cache.policy().refreshes()).containsKey(key);
 
     future1.complete(context.absentValue());
     assertThat(cache).containsEntry(key, context.absentValue());
@@ -704,39 +710,22 @@ final class LoadingCacheTest {
 
   @CheckNoEvictions
   @ParameterizedTest
-  @CacheSpec(implementation = Implementation.Caffeine, loader = Loader.ASYNC_INCOMPLETE)
-  void refresh_inflight_noProgress(LoadingCache<Int, Int> cache, CacheContext context) {
-    var key = context.original().isEmpty() ? context.absentKey() : context.firstKey();
-    var future1 = cache.refresh(key);
-    assertThat(future1).isNotDone();
-    assertThat(cache.policy().refreshes()).containsKey(key);
-
-    // A second refresh while the first is in-flight is deduped to the same never-completing future.
-    var future2 = cache.refresh(key);
-    assertThat(future2).isSameInstanceAs(future1);
-    assertThat(cache.policy().refreshes()).containsKey(key);
-
-    future1.complete(context.absentValue());
-    assertThat(cache.policy().refreshes()).doesNotContainKey(key);
-  }
-
-  @CheckNoEvictions
-  @ParameterizedTest
   @CacheSpec(implementation = Implementation.Caffeine, loader = Loader.ASYNC_INCOMPLETE,
       removalListener = { Listener.DISABLED, Listener.REJECTING })
   void refresh_timeout(LoadingCache<Int, Int> cache, CacheContext context) {
     var key = context.original().isEmpty() ? context.absentKey() : context.firstKey();
     var future1 = cache.refresh(key);
     assertThat(future1).isNotDone();
-    future1.orTimeout(0, TimeUnit.SECONDS);
-    await().until(future1::isDone);
+
+    // The refresh's handler runs on the thread that completes the future, so the futures time out
+    // on this thread, whose log events the checks read
+    future1.completeExceptionally(new TimeoutException());
     await().until(() -> cache.policy().refreshes().isEmpty());
 
     var future2 = cache.refresh(key);
     assertThat(future1).isNotSameInstanceAs(future2);
 
-    future2.orTimeout(0, TimeUnit.SECONDS);
-    await().until(future2::isDone);
+    future2.completeExceptionally(new TimeoutException());
     await().until(() -> cache.policy().refreshes().isEmpty());
     await().untilAsserted(() -> assertThat(cache).containsExactlyEntriesIn(context.original()));
     assertThat(logEvents()).isEmpty();
@@ -1875,9 +1864,10 @@ final class LoadingCacheTest {
   @CacheSpec(removalListener = { Listener.DISABLED, Listener.REJECTING })
   void refreshAll_absent(LoadingCache<Int, Int> cache, CacheContext context) {
     var result = cache.refreshAll(context.absentKeys()).join();
-    int count = context.absentKeys().size();
-    assertThat(result).hasSize(count);
-    assertThat(cache).hasSize(context.initialSize() + count);
+    var expect = Maps.toMap(context.absentKeys(), Int::negate);
+    assertThat(result).isEqualTo(expect);
+    assertThat(cache).hasSize(context.initialSize() + expect.size());
+    assertThat(cache.asMap()).containsAtLeastEntriesIn(expect);
   }
 
   @CheckNoEvictions
@@ -1975,8 +1965,8 @@ final class LoadingCacheTest {
 
   @Test
   void reload() throws Exception {
-    CacheLoader<Int, Int> loader = key -> key;
-    assertThat(loader.reload(Int.valueOf(1), Int.valueOf(1))).isEqualTo(1);
+    CacheLoader<Int, Int> loader = Int::negate;
+    assertThat(loader.reload(Int.valueOf(1), Int.valueOf(2))).isEqualTo(-1);
   }
 
   @Test

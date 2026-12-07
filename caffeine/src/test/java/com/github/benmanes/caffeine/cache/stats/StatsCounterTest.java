@@ -74,15 +74,20 @@ final class StatsCounterTest {
 
   @Test
   void concurrent() {
+    // enough increments per thread that a counter which loses updates under contention is caught
+    int iterations = 10_000;
     var counter = new ConcurrentStatsCounter();
     Threads.runConcurrently(5, () -> {
-      counter.recordHits(1);
-      counter.recordMisses(1);
-      counter.recordEviction(10, RemovalCause.SIZE);
-      counter.recordLoadSuccess(1);
-      counter.recordLoadFailure(1);
+      for (int i = 0; i < iterations; i++) {
+        counter.recordHits(1);
+        counter.recordMisses(1);
+        counter.recordEviction(10, RemovalCause.SIZE);
+        counter.recordLoadSuccess(1);
+        counter.recordLoadFailure(1);
+      }
     });
-    assertThat(counter.snapshot()).isEqualTo(CacheStats.of(5, 5, 5, 5, 10, 5, 50));
+    long n = 5L * iterations;
+    assertThat(counter.snapshot()).isEqualTo(CacheStats.of(n, n, n, n, 2 * n, n, 10 * n));
   }
 
   @Test

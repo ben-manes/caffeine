@@ -50,8 +50,10 @@ import com.github.benmanes.caffeine.cache.CacheSpec.Expire;
 import com.github.benmanes.caffeine.cache.CacheSpec.Implementation;
 import com.github.benmanes.caffeine.cache.CacheSpec.InitialCapacity;
 import com.github.benmanes.caffeine.cache.CacheSpec.Listener;
+import com.github.benmanes.caffeine.cache.CacheSpec.Loader;
 import com.github.benmanes.caffeine.cache.CacheSpec.Maximum;
 import com.github.benmanes.caffeine.cache.CacheSpec.Population;
+import com.github.benmanes.caffeine.cache.CacheSpec.Stats;
 import com.github.benmanes.caffeine.cache.stats.StatsCounter;
 import com.google.common.testing.FakeTicker;
 import com.google.common.testing.NullPointerTester;
@@ -144,7 +146,8 @@ final class CaffeineTest {
 
   @ParameterizedTest
   @CacheSpec(implementation = Implementation.Caffeine, population = Population.EMPTY,
-      initialCapacity = {InitialCapacity.DEFAULT, InitialCapacity.FULL}, compute = Compute.SYNC)
+      initialCapacity = {InitialCapacity.DEFAULT, InitialCapacity.FULL}, compute = Compute.SYNC,
+      stats = Stats.DISABLED, loader = Loader.NEGATIVE)
   void string(CacheContext context) {
     var description = context.caffeine().toString();
     if (context.initialCapacity() != InitialCapacity.DEFAULT) {
@@ -445,6 +448,8 @@ final class CaffeineTest {
   void weigher_noMaximumWeight() {
     assertThrows(IllegalStateException.class, () ->
         Caffeine.newBuilder().weigher(Weigher.singletonWeigher()).build());
+    assertThrows(IllegalStateException.class, () ->
+        Caffeine.newBuilder().weigher(Weigher.singletonWeigher()).buildAsync(loader));
   }
 
   @Test
@@ -1156,13 +1161,15 @@ final class CaffeineTest {
   @Test
   void build_withMaximumWeight_requiresWeigher() {
     assertThrows(IllegalStateException.class,
-        () -> Caffeine.newBuilder().maximumWeight(10).build());
+        () -> Caffeine.newBuilder().maximumWeight(10).build(loader));
   }
 
   @Test
   void buildAsync_withMaximumWeight_requiresWeigher() {
     assertThrows(IllegalStateException.class,
         () -> Caffeine.newBuilder().maximumWeight(10).buildAsync());
+    assertThrows(IllegalStateException.class,
+        () -> Caffeine.newBuilder().maximumWeight(10).buildAsync(loader));
   }
 
   @Test

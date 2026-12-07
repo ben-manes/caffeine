@@ -50,6 +50,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.FutureTask;
@@ -281,14 +282,15 @@ final class RefreshAfterWriteTest {
     var future = requireNonNull(cache.policy().refreshes().get(context.firstKey()));
 
     cache.put(context.firstKey(), context.absentValue());
-    future.complete(context.absentKey().negate());
+    // the reload completes with a value the write did not install, so an overwrite would show
+    future.complete(context.absentKey());
 
     assertThat(cache).containsEntry(context.firstKey(), context.absentValue());
     assertThat(context).removalNotifications().withCause(REPLACED)
         .contains(
             Map.entry(context.firstKey(),
                 requireNonNull(context.original().get(context.firstKey()))),
-            Map.entry(context.firstKey(), context.absentKey().negate()))
+            Map.entry(context.firstKey(), context.absentKey()))
         .exclusively();
   }
 
@@ -306,7 +308,8 @@ final class RefreshAfterWriteTest {
     var future = requireNonNull(cache.policy().refreshes().get(context.firstKey()));
 
     cache.asMap().compute(context.firstKey(), (k, v) -> context.absentValue());
-    future.complete(context.absentKey().negate());
+    // the reload completes with a value the write did not install, so an overwrite would show
+    future.complete(context.absentKey());
 
     assertThat(cache).containsEntry(context.firstKey(), context.absentValue());
     assertThat(cache.policy().refreshes()).doesNotContainKey(context.firstKey());
@@ -314,7 +317,7 @@ final class RefreshAfterWriteTest {
         .contains(
             Map.entry(context.firstKey(),
                 requireNonNull(context.original().get(context.firstKey()))),
-            Map.entry(context.firstKey(), context.absentKey().negate()))
+            Map.entry(context.firstKey(), context.absentKey()))
         .exclusively();
   }
 
@@ -665,34 +668,80 @@ final class RefreshAfterWriteTest {
   @CacheSpec(implementation = Implementation.Caffeine, population = Population.EMPTY,
       refreshAfterWrite = Expire.ONE_MINUTE, loader = Loader.ASYNC_INCOMPLETE,
       maximumSize = Maximum.FULL, weigher = CacheWeigher.MOCKITO)
-  void refresh_committingCompletion_discardsStaleSuccessor(
+  void refresh_committingCompletion_coalescesWhileWeighing(
       LoadingCache<Int, Int> cache, CacheContext context) {
-    // A successor that replaces a completed refresh while its commit is weighing the new value
-    // loads from the value being replaced, so it can never install. The commit is a write and
-    // discards that registration; if it were kept, a later refresh would join the doomed load and
-    // be discarded with it. Exercises LocalLoadingCache.refresh (sync) and
-    // LocalAsyncLoadingCache.tryComputeRefresh (async) per the parameterized compute mode.
+    // A refresh issued while a completed refresh's commit weighs the new value joins that refresh,
+    // since a refresh coalesces with a completed registration unless the entry is pending
+    // eviction, rather than waiting on the entry or loading the value being replaced. Exercises
+    // LocalLoadingCache.refresh (sync) and LocalAsyncLoadingCache.tryComputeRefresh (async) per
+    // the parameterized compute mode.
     Int key = context.absentKey();
     Int original = context.absentValue();
     Int first = intern(original.add(1));
     Int second = intern(original.add(2));
-    Int third = intern(original.add(3));
     cache.put(key, original);
 
-    // R2 registers while R1's commit weighs R1's value
+    // R2, issued while R1's commit weighs R1's value, joins R1
     var r1 = cache.refresh(key);
     var successor = refreshWhileWeighing(cache, context, key, first);
     r1.complete(first);
     var r2 = requireNonNull(successor.get());
+    assertThat(r2).isSameInstanceAs(r1);
+    assertThat(cache.policy().getIfPresentQuietly(key)).isSameInstanceAs(first);
+    assertThat(cache.policy().refreshes()).doesNotContainKey(key);
+
+    // R3 starts a new load from the committed value
+    var r3 = cache.refresh(key);
+    assertThat(r3).isNotSameInstanceAs(r1);
+    r3.complete(second);
+    assertThat(cache).containsEntry(key, second);
+  }
+
+  @CheckNoEvictions
+  @ParameterizedTest
+  @CacheSpec(implementation = Implementation.Caffeine, population = Population.EMPTY,
+      expireAfterWrite = Expire.ONE_MINUTE, loader = Loader.ASYNC_INCOMPLETE,
+      maximumSize = Maximum.FULL, weigher = CacheWeigher.MOCKITO, compute = Compute.SYNC)
+  void refresh_expiredWhileCommitting_discardsSuccessor(
+      LoadingCache<Int, Int> cache, CacheContext context) {
+    // A refresh issued while a commit weighs the value of an entry whose write lifetime has since
+    // ended finds the entry pending eviction, so it registers a new load instead of joining the
+    // completed refresh, and then waits on the entry until the commit finishes. The commit is a
+    // write that discards this registration: the load started from an absent entry and can never
+    // install, so a later refresh must not join it. Sync only: the async view's refresh of an
+    // entry pending eviction loads through the cache, so it registers once the commit is done.
+    Int key = context.absentKey();
+    Int original = context.absentValue();
+    Int first = intern(original.add(1));
+    Int second = intern(original.add(2));
+    cache.put(key, original);
+
+    var successor = new AtomicReference<CompletableFuture<Int>>();
+    var refreshing = new AtomicReference<CompletableFuture<@Nullable Void>>();
+    when(context.weigher().weigh(any(), any())).thenAnswer(invocation -> {
+      if (first.equals(invocation.getArgument(1)) && (refreshing.get() == null)) {
+        context.ticker().advance(Duration.ofMinutes(2));
+        refreshing.set(CompletableFuture.runAsync(
+            () -> successor.set(cache.refresh(key)), executor));
+        await().until(() -> !cache.policy().refreshes().containsKey(key));
+      }
+      return 1;
+    });
+
+    // R2, issued while R1's commit weighs R1's value, registers its own load
+    var r1 = cache.refresh(key);
+    r1.complete(first);
+    requireNonNull(refreshing.get()).orTimeout(10, TimeUnit.SECONDS).join();
+    var r2 = requireNonNull(successor.get());
+    assertThat(r2).isNotSameInstanceAs(r1);
     assertThat(cache.policy().getIfPresentQuietly(key)).isSameInstanceAs(first);
     assertThat(cache.policy().refreshes()).doesNotContainKey(key);
 
     // R3 starts a new load from the committed value rather than joining R2
     var r3 = cache.refresh(key);
     assertThat(r3).isNotSameInstanceAs(r2);
-    r2.complete(second);
-    r3.complete(third);
-    assertThat(cache).containsEntry(key, third);
+    r3.complete(second);
+    assertThat(cache).containsEntry(key, second);
   }
 
   @CheckNoEvictions
@@ -700,36 +749,34 @@ final class RefreshAfterWriteTest {
   @CacheSpec(implementation = Implementation.Caffeine, population = Population.EMPTY,
       refreshAfterWrite = Expire.ONE_MINUTE, loader = Loader.ASYNC_INCOMPLETE,
       maximumSize = Maximum.FULL, weigher = CacheWeigher.MOCKITO)
-  void refreshIfNeeded_committingCompletion_discardsStaleSuccessor(
+  void refreshIfNeeded_committingCompletion_coalescesWhileWeighing(
       LoadingCache<Int, Int> cache, CacheContext context) {
-    // Same stale successor, but R1 is the automatic refreshAfterWrite reload
-    // (BoundedLocalCache.refreshIfNeeded). A kept registration would also stop the next eligible
-    // read from starting a reload until the doomed load finished.
+    // Same coalescing, but R1 is the automatic refreshAfterWrite reload
+    // (BoundedLocalCache.refreshIfNeeded)
     Int key = context.absentKey();
     Int original = context.absentValue();
     Int first = intern(original.add(1));
     Int second = intern(original.add(2));
-    Int third = intern(original.add(3));
     cache.put(key, original);
 
-    // R1 auto-refresh registers, then R2 registers while R1's commit weighs R1's value
+    // R1 auto-refresh registers, then R2, issued while R1's commit weighs R1's value, joins R1
     context.ticker().advance(Duration.ofMinutes(2));
     assertThat(cache.get(key)).isEqualTo(original);
     var r1 = requireNonNull(cache.policy().refreshes().get(key));
     var successor = refreshWhileWeighing(cache, context, key, first);
     r1.complete(first);
     var r2 = requireNonNull(successor.get());
+    assertThat(r2).isSameInstanceAs(r1);
     assertThat(cache.policy().getIfPresentQuietly(key)).isSameInstanceAs(first);
     assertThat(cache.policy().refreshes()).doesNotContainKey(key);
 
-    // R3, the next eligible read's reload, starts from the committed value rather than waiting
+    // R3, the next eligible read's reload, starts a new load from the committed value
     context.ticker().advance(Duration.ofMinutes(2));
     assertThat(cache.get(key)).isEqualTo(first);
     var r3 = requireNonNull(cache.policy().refreshes().get(key));
-    assertThat(r3).isNotSameInstanceAs(r2);
-    r2.complete(second);
-    r3.complete(third);
-    assertThat(cache).containsEntry(key, third);
+    assertThat(r3).isNotSameInstanceAs(r1);
+    r3.complete(second);
+    assertThat(cache).containsEntry(key, second);
   }
 
   @CheckNoEvictions
@@ -737,30 +784,28 @@ final class RefreshAfterWriteTest {
   @CacheSpec(implementation = Implementation.Caffeine, population = Population.EMPTY,
       refreshAfterWrite = Expire.ONE_MINUTE, loader = Loader.ASYNC_INCOMPLETE,
       maximumSize = Maximum.FULL, weigher = CacheWeigher.MOCKITO, compute = Compute.SYNC)
-  void refresh_committingAbsentCompletion_discardsStaleSuccessor(
+  void refresh_committingAbsentCompletion_coalescesWhileWeighing(
       LoadingCache<Int, Int> cache, CacheContext context) {
-    // Same stale successor on the absent-create exit, which releases registrations before the
-    // created entry is published, so the successor loads the key as absent. Sync only: the async
-    // view refreshes an absent key by loading it through the cache instead.
+    // Same coalescing on the absent-create exit. Sync only: the async view refreshes an absent key
+    // by loading it through the cache instead.
     Int key = context.absentKey();
     Int first = context.absentValue();
     Int second = intern(first.add(1));
-    Int third = intern(first.add(2));
 
-    // R2 registers while R1's commit weighs the value it creates
+    // R2, issued while R1's commit weighs the value it creates, joins R1
     var r1 = cache.refresh(key);
     var successor = refreshWhileWeighing(cache, context, key, first);
     r1.complete(first);
     var r2 = requireNonNull(successor.get());
+    assertThat(r2).isSameInstanceAs(r1);
     assertThat(cache.policy().getIfPresentQuietly(key)).isSameInstanceAs(first);
     assertThat(cache.policy().refreshes()).doesNotContainKey(key);
 
-    // R3 reloads the created entry rather than joining R2
+    // R3 reloads the created entry
     var r3 = cache.refresh(key);
-    assertThat(r3).isNotSameInstanceAs(r2);
-    r2.complete(second);
-    r3.complete(third);
-    assertThat(cache).containsEntry(key, third);
+    assertThat(r3).isNotSameInstanceAs(r1);
+    r3.complete(second);
+    assertThat(cache).containsEntry(key, second);
   }
 
   /**
@@ -826,8 +871,7 @@ final class RefreshAfterWriteTest {
     assertThat(cache.policy().refreshes()).isNotEmpty();
     var future = requireNonNull(cache.policy().refreshes().get(context.firstKey()));
 
-    // No mutation races the reload: the completion must apply it (the marker-aware write-time check
-    // must not mistake a transient soft-lock for a write) and clear the token once the swap is done
+    // No mutation races the reload: the completion applies it and clears the token after the swap
     future.complete(context.absentKey().negate());
 
     assertThat(cache).containsEntry(context.firstKey(), context.absentKey().negate());
@@ -1273,6 +1317,7 @@ final class RefreshAfterWriteTest {
     var inLoad2 = new CountDownLatch(1);
     var armed = new AtomicBoolean();
     var cacheRef = new AtomicReference<LoadingCache<Integer, Integer>>();
+    var nested = ConcurrentHashMap.<Integer>newKeySet();
     LoadingCache<Integer, Integer> cache = Caffeine.newBuilder()
         .refreshAfterWrite(Duration.ofMinutes(1))
         .executor(Runnable::run)
@@ -1281,11 +1326,11 @@ final class RefreshAfterWriteTest {
           if (armed.get() && (key == 1)) {
             inLoad1.countDown();
             inLoad2.await();
-            requireNonNull(cacheRef.get()).get(18);
+            nested.add(requireNonNull(cacheRef.get()).get(18));
           } else if (armed.get() && (key == 2)) {
             inLoad2.countDown();
             inLoad1.await();
-            requireNonNull(cacheRef.get()).get(17);
+            nested.add(requireNonNull(cacheRef.get()).get(17));
           }
           return -key;
         });
@@ -1301,6 +1346,7 @@ final class RefreshAfterWriteTest {
     reader1.start();
     reader2.start();
     await().until(() -> (reader1.getState() == TERMINATED) && (reader2.getState() == TERMINATED));
+    assertThat(nested).containsExactly(-17, -18);
     assertThat(cache).isValid();
   }
 

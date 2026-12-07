@@ -28,6 +28,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -80,14 +81,14 @@ final class AsyncTest {
     assertThat(Async.getIfReady(future)).isNull();
   }
 
-  @Test
-  void getIfReady_obtrudedAfterCheck() {
+  @ParameterizedTest @MethodSource("obtruded")
+  void getIfReady_obtrudedAfterCheck(RuntimeException obtruded) {
     // Obtruding from the readiness check schedules the race where another thread obtrudes an
     // exception onto a successful future after it was observed as ready
     var future = new CompletableFuture<Integer>() {
       @Override public boolean isCompletedExceptionally() {
         boolean completedExceptionally = super.isCompletedExceptionally();
-        obtrudeException(new IllegalStateException());
+        obtrudeException(obtruded);
         return completedExceptionally;
       }
     };
@@ -212,12 +213,20 @@ final class AsyncTest {
   }
 
   static Stream<@Nullable CompletableFuture<Integer>> unsuccessful() {
+    var cancelled = new CompletableFuture<Integer>();
+    cancelled.cancel(/* mayInterruptIfRunning= */ false);
     return Stream.of(
         null,
         new CompletableFuture<>(),
         CompletableFuture.completedFuture(nullRef()),
+        cancelled,
         newFailedFuture(new InterruptedException()),
         newFailedFuture(new IllegalStateException()));
+  }
+
+  /** Returns exceptions to obtrude: one that join() wraps and one that it throws as is. */
+  static Stream<RuntimeException> obtruded() {
+    return Stream.of(new IllegalStateException(), new CancellationException());
   }
 
   private static AsyncExpiry<Integer, Integer> makeAsyncExpiry(

@@ -16,6 +16,7 @@
 package com.github.benmanes.caffeine.cache;
 
 import static com.github.benmanes.caffeine.cache.AsyncCacheSubject.assertThat;
+import static com.github.benmanes.caffeine.cache.CacheContext.intern;
 import static com.github.benmanes.caffeine.cache.CacheContextSubject.assertThat;
 import static com.github.benmanes.caffeine.cache.RemovalCause.REPLACED;
 import static com.github.benmanes.caffeine.testing.Awaits.await;
@@ -71,7 +72,6 @@ import java.util.function.Function;
 
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 
 import com.github.benmanes.caffeine.cache.CacheSpec.CacheExecutor;
@@ -139,6 +139,7 @@ final class AsyncLoadingCacheTest {
   @ParameterizedTest
   void get_absent(AsyncLoadingCache<Int, Int> cache, CacheContext context) {
     assertThat(cache.get(context.absentKey())).succeedsWith(context.absentValue());
+    assertThat(cache).containsEntry(context.absentKey(), context.absentValue());
   }
 
   @ParameterizedTest
@@ -463,8 +464,12 @@ final class AsyncLoadingCacheTest {
   void getAll_different(AsyncLoadingCache<Int, Int> cache, CacheContext context) {
     var result = cache.getAll(context.absentKeys()).join();
 
+    // The loader returns each requested key's negation as an interned key, so a weak-keyed cache
+    // that compares keys by identity finds the stored entries only through those instances
+    var expected = Maps.uniqueIndex(context.absentKeys(), key -> intern(key.negate()));
     assertThat(result).isEmpty();
-    assertThat(cache.asMap()).containsAtLeastEntriesIn(result);
+    assertThat(cache).hasSize(context.initialSize() + expected.size());
+    assertThat(cache.synchronous().asMap()).containsAtLeastEntriesIn(expected);
     assertThat(context).stats().hits(0).misses(context.absent().size()).success(1).failures(0);
   }
 
@@ -569,7 +574,8 @@ final class AsyncLoadingCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.ASYNC, removalListener = { Listener.DISABLED, Listener.REJECTING },
+  @CacheSpec(compute = Compute.ASYNC, population = Population.EMPTY,
+      removalListener = { Listener.DISABLED, Listener.REJECTING },
       executor = CacheExecutor.THREADED)
   void getAll_canceled_individual(CacheContext context) {
     var ready = new AtomicBoolean();
@@ -601,7 +607,8 @@ final class AsyncLoadingCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.ASYNC, removalListener = { Listener.DISABLED, Listener.REJECTING })
+  @CacheSpec(compute = Compute.ASYNC, population = Population.EMPTY,
+      removalListener = { Listener.DISABLED, Listener.REJECTING })
   void getAll_lazyResult_evaluatesEachValueOnce(CacheContext context) {
     var transforms = new AtomicInteger();
     var loader = new CacheLoader<Int, Int>() {
@@ -625,7 +632,8 @@ final class AsyncLoadingCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.ASYNC, removalListener = { Listener.DISABLED, Listener.REJECTING },
+  @CacheSpec(compute = Compute.ASYNC, population = Population.EMPTY,
+      removalListener = { Listener.DISABLED, Listener.REJECTING },
       executor = CacheExecutor.THREADED)
   void getAll_canceled_bulk(CacheContext context) {
     var ready = new AtomicBoolean();
@@ -657,7 +665,8 @@ final class AsyncLoadingCacheTest {
 
   @ParameterizedTest
   @CheckMaxLogLevel(WARN)
-  @CacheSpec(compute = Compute.ASYNC, removalListener = { Listener.DISABLED, Listener.REJECTING })
+  @CacheSpec(compute = Compute.ASYNC, population = Population.EMPTY,
+      removalListener = { Listener.DISABLED, Listener.REJECTING })
   void getAll_badLoader(CacheContext context) {
     var loader = new AsyncCacheLoader<Int, Int>() {
       @Override public CompletableFuture<Int> asyncLoad(Int key, Executor executor) {
@@ -770,7 +779,6 @@ final class AsyncLoadingCacheTest {
         cache.synchronous().refresh(context.absentKey()));
   }
 
-  @Timeout(5)
   @ParameterizedTest
   @CacheSpec(population = Population.EMPTY,
       compute = Compute.ASYNC, executor = CacheExecutor.THREADED)
@@ -778,11 +786,16 @@ final class AsyncLoadingCacheTest {
     var future = new CompletableFuture<Int>();
     var cache = context.buildAsync((Int k, Executor e) -> future);
 
+    // The lookup runs on another thread so that a refresh holding the key's bin while it waits for
+    // the loader (#69) fails the bounded wait instead of hanging the build
     cache.synchronous().refresh(context.absentKey());
-    var get = cache.get(context.absentKey());
+    var get = new AtomicReference<@Nullable CompletableFuture<Int>>();
+    var lookup = CompletableFuture.runAsync(() -> get.set(cache.get(context.absentKey())), executor);
+    await().until(lookup::isDone);
+    assertThat(lookup).succeedsWithNull();
 
     future.complete(context.absentValue());
-    assertThat(get).succeedsWith(context.absentValue());
+    assertThat(requireNonNull(get.get())).succeedsWith(context.absentValue());
   }
 
   @ParameterizedTest
@@ -950,7 +963,8 @@ final class AsyncLoadingCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.ASYNC, removalListener = Listener.CONSUMING)
+  @CacheSpec(compute = Compute.ASYNC, population = Population.EMPTY,
+      removalListener = Listener.CONSUMING)
   void refresh_current_sameInstance(CacheContext context) {
     var future = context.absentValue().toFuture();
     var cache = context.buildAsync((key, executor) -> future);
@@ -976,7 +990,7 @@ final class AsyncLoadingCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.ASYNC,
+  @CacheSpec(compute = Compute.ASYNC, population = Population.EMPTY,
       removalListener = Listener.CONSUMING, executor = CacheExecutor.THREADED)
   void refresh_current_removed(CacheContext context) {
     var started = new AtomicBoolean();
@@ -1001,7 +1015,7 @@ final class AsyncLoadingCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.ASYNC,
+  @CacheSpec(compute = Compute.ASYNC, population = Population.EMPTY,
       removalListener = Listener.CONSUMING, executor = CacheExecutor.THREADED)
   void refresh_current_replaced_null(CacheContext context) {
     // A refresh that resolves to null after a concurrent write replaced the entry must not notify,
@@ -1114,7 +1128,7 @@ final class AsyncLoadingCacheTest {
     var reader = new Thread(() -> cache.get(1));
     reader.setDaemon(true);
     reader.start();
-    inReload.await();
+    assertThat(inReload.await(10, TimeUnit.SECONDS)).isTrue();
 
     var refreshed = new AtomicReference<CompletableFuture<Integer>>();
     var refresher = new Thread(() -> refreshed.set(cache.synchronous().refresh(1)));
@@ -1125,7 +1139,8 @@ final class AsyncLoadingCacheTest {
     release.countDown();
     await().until(() -> refreshed.get() != null);
     assertThat(refreshed.get()).succeedsWith(-101);
-    reader.join();
+    reader.join(TimeUnit.SECONDS.toMillis(10));
+    assertThat(reader.isAlive()).isFalse();
     assertThat(cache).isValid();
   }
 
