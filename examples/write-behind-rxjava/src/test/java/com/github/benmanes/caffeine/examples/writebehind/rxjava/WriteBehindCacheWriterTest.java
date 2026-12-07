@@ -22,10 +22,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.time.Duration;
 import java.time.ZonedDateTime;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BinaryOperator;
 
 import org.junit.jupiter.api.Test;
@@ -90,35 +91,29 @@ final class WriteBehindCacheWriterTest {
 
   @Test
   void singleKey_mostRecent() {
-    var timeInWriteBehind = new AtomicReference<ZonedDateTime>();
-    var numberOfEntries = new AtomicInteger();
+    var batches = new ConcurrentLinkedQueue<Map<Long, ZonedDateTime>>();
 
     // Given this cache...
     var writer = new WriteBehindCacheWriter.Builder<Long, ZonedDateTime>()
         .coalesce(BinaryOperator.maxBy(ZonedDateTime::compareTo))
         .bufferTime(Duration.ofSeconds(1))
-        .writeAction(entries -> {
-          var zonedDateTime = entries.values().iterator().next();
-          timeInWriteBehind.set(zonedDateTime);
-          numberOfEntries.set(entries.size());
-        }).build();
+        .writeAction(batches::add)
+        .build();
     Cache<Long, ZonedDateTime> cache = Caffeine.newBuilder().build();
 
-    // When these cache updates happen...
-    var latest = ZonedDateTime.now().truncatedTo(DAYS);
-    for (int i = 0; i < 4; i++) {
-      latest = latest.plusNanos(200);
-
-      var value = latest;
+    // When these cache updates happen, with the most recent time neither first nor last...
+    var base = ZonedDateTime.now().truncatedTo(DAYS);
+    var latest = base.plusNanos(800);
+    var values = List.of(base.plusNanos(400), latest, base.plusNanos(200), base.plusNanos(600));
+    for (var value : values) {
       cache.asMap().compute(1L, (key, _) -> {
         writer.accept(key, value);
         return value;
       });
     }
 
-    // Then the write behind action gets 1 entry to write with the most recent time
-    await().untilAtomic(numberOfEntries, is(1));
-    await().untilAtomic(timeInWriteBehind, is(latest));
+    // Then the first write behind batch has 1 entry, with the most recent time
+    await().until(batches::peek, is(Map.of(1L, latest)));
   }
 
   @Test

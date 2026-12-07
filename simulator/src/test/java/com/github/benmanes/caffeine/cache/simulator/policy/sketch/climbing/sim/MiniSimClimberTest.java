@@ -38,13 +38,17 @@ final class MiniSimClimberTest {
   @Test
   void epochClockStartsAtFill() {
     var climber = climber();
-    for (long key = 0; key < 500; key++) {
-      climber.onMiss(key, /* isFull= */ false);
+    replayLoop(climber, 3, /* isFull= */ false);
+    @Var int replayed = 0;
+    for (long key = 0; replayed < 100; key++) {
+      if (isSampled(key)) {
+        climber.onMiss(key, /* isFull= */ true);
+        replayed++;
+      }
     }
-    climber.onMiss(500, /* isFull= */ true);
 
-    // The 500 unfilled requests did not advance the epoch clock, so a full period must still
-    // elapse before the first adaptation.
+    // The unfilled loop did not advance the epoch clock, so the 100 full requests have not closed
+    // the first period, although their sampled keys separate the arms.
     assertThat(climber.adapt(51, 198, 751, /* isFull= */ true)).isEqualTo(adaptBy(0));
   }
 
@@ -75,6 +79,18 @@ final class MiniSimClimberTest {
     replayLoop(climber, 3, /* isFull= */ false);
     replayLoop(climber, 2, /* isFull= */ true);
 
+    assertThat(climber.adapt(51, 198, 751, /* isFull= */ true)).isNotEqualTo(adaptBy(0));
+  }
+
+  @Test
+  void holdsWhileUnderfilled() {
+    var climber = climber();
+    replayLoop(climber, 3, /* isFull= */ false);
+    replayLoop(climber, 2, /* isFull= */ true);
+
+    // The full requests closed a period whose sampled keys separate the arms, so only the host's
+    // fullness can make the climber hold
+    assertThat(climber.adapt(51, 198, 751, /* isFull= */ false)).isEqualTo(adaptBy(0));
     assertThat(climber.adapt(51, 198, 751, /* isFull= */ true)).isNotEqualTo(adaptBy(0));
   }
 

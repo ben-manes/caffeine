@@ -55,7 +55,6 @@ import com.github.benmanes.caffeine.guava.CaffeinatedGuavaLoadingCache.ExternalS
 import com.github.benmanes.caffeine.guava.CaffeinatedGuavaLoadingCache.InternalBulkLoader;
 import com.github.benmanes.caffeine.guava.CaffeinatedGuavaLoadingCache.InternalSingleLoader;
 import com.google.common.base.Function;
-import com.google.common.base.Throwables;
 import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
 import com.google.common.cache.CacheLoader;
@@ -109,6 +108,8 @@ final class CaffeinatedGuavaTest {
     var ticker = new FakeTicker();
     var inLoad1 = new CountDownLatch(1);
     var inLoad2 = new CountDownLatch(1);
+    var collidingRead1 = new CountDownLatch(1);
+    var collidingRead2 = new CountDownLatch(1);
     var armed = new AtomicBoolean();
     var cacheRef = new AtomicReference<LoadingCache<Integer, Integer>>();
     LoadingCache<Integer, Integer> cache = CaffeinatedGuava.build(Caffeine.newBuilder()
@@ -118,10 +119,12 @@ final class CaffeinatedGuavaTest {
               inLoad1.countDown();
               inLoad2.await();
               requireNonNull(cacheRef.get()).getUnchecked(18);
+              collidingRead1.countDown();
             } else if (armed.get() && (key == 2)) {
               inLoad2.countDown();
               inLoad1.await();
               requireNonNull(cacheRef.get()).getUnchecked(17);
+              collidingRead2.countDown();
             }
             return -key;
           }
@@ -143,6 +146,13 @@ final class CaffeinatedGuavaTest {
     reader2.join(5_000);
     assertThat(reader1.isAlive()).isFalse();
     assertThat(reader2.isAlive()).isFalse();
+
+    // A reader also finishes at once if its refresh never reloads or a colliding read throws, so
+    // both reloads must have run and their colliding reads returned
+    assertThat(inLoad1.getCount()).isEqualTo(0);
+    assertThat(inLoad2.getCount()).isEqualTo(0);
+    assertThat(collidingRead1.getCount()).isEqualTo(0);
+    assertThat(collidingRead2.getCount()).isEqualTo(0);
   }
 
   @Test
@@ -289,10 +299,12 @@ final class CaffeinatedGuavaTest {
         throw new IllegalStateException();
       }
       @Override public Map<Integer, Integer> loadAll(Iterable<? extends Integer> keys) {
+        // Every requested key is loaded, so only the null-valued extra can fail the load
         var result = new HashMap<Integer, Integer>();
         for (var key : keys) {
-          result.put(key, nullRef());
+          result.put(key, -key);
         }
+        result.put(4, nullRef());
         return result;
       }
     });
@@ -643,7 +655,9 @@ final class CaffeinatedGuavaTest {
     var e = assertThrows(UncheckedExecutionException.class, () -> cache.apply(1));
     // The caffeinate(loader) path adds a CompletionException wrap from Caffeine's mapping
     // function; pure Guava and the Caffeine wrapper with a Guava loader unwrap to the cause.
-    assertThat(Throwables.getRootCause(e)).isSameInstanceAs(error);
+    var cause = requireNonNull(e.getCause());
+    assertThat((cause instanceof CompletionException) ? cause.getCause() : cause)
+        .isSameInstanceAs(error);
   }
 
   @ParameterizedTest
@@ -703,10 +717,12 @@ final class CaffeinatedGuavaTest {
         throw new UnsupportedOperationException();
       }
       @Override public Map<Integer, Integer> loadAll(Iterable<? extends Integer> keys) {
+        // Every requested key is loaded, so only the null-valued extra can fail the load
         var result = new HashMap<Integer, Integer>();
         for (var key : keys) {
-          result.put(key, nullRef());
+          result.put(key, -key);
         }
+        result.put(4, nullRef());
         return result;
       }
     });

@@ -21,6 +21,7 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
+import com.google.common.collect.Range;
 import com.typesafe.config.Config;
 import com.typesafe.config.ConfigFactory;
 
@@ -36,7 +37,7 @@ final class CountMin64TinyLfuTest {
     for (int i = 0; i <= sampleSize; i++) {
       tinyLfu.increment(i);
     }
-    assertThat(tinyLfu.size).isAtLeast(0);
+    assertThat(tinyLfu.size).isIn(Range.closed(0, sampleSize / 2));
   }
 
   private static Config config(int maximumSize) {

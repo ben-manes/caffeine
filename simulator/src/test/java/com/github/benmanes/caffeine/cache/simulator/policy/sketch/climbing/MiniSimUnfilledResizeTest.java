@@ -17,10 +17,13 @@ package com.github.benmanes.caffeine.cache.simulator.policy.sketch.climbing;
 
 import static com.google.common.truth.Truth.assertThat;
 
+import java.util.stream.LongStream;
+
 import org.junit.jupiter.api.Test;
 
 import com.github.benmanes.caffeine.cache.simulator.policy.AccessEvent;
 import com.github.benmanes.caffeine.cache.simulator.policy.Policy;
+import com.google.common.hash.Hashing;
 import com.typesafe.config.ConfigFactory;
 
 /**
@@ -33,11 +36,22 @@ final class MiniSimUnfilledResizeTest {
   @Test
   void unfilledWindowResize() {
     var policy = policy();
-    // Replay past the shortened period; the fullness gate must still prevent adaptation.
-    for (int i = 0; i < 200; i++) {
-      policy.record(AccessEvent.forKey(i % 3));
+    // Replay past the shortened period, with more sampled keys than a miniature holds so that the
+    // arms differ; the climber must still stay dormant until the host fills.
+    long[] keys = LongStream.iterate(0, key -> key + 1)
+        .filter(MiniSimUnfilledResizeTest::isSampled).limit(150).toArray();
+    for (int pass = 0; pass < 20; pass++) {
+      for (long key : keys) {
+        policy.record(AccessEvent.forKey(key));
+      }
     }
-    assertThat(policy.stats().requestCount()).isEqualTo(200L);
+    policy.finished();
+    assertThat(policy.stats().percentAdaption()).isEqualTo(0.0);
+  }
+
+  /** Mirrors the climber's sampling hash at the test configuration's sampling rate of 10. */
+  private static boolean isSampled(long key) {
+    return Math.floorMod(Hashing.murmur3_32_fixed(0x7f3a2142).hashLong(key).asInt(), 10) < 1;
   }
 
   private static Policy policy() {

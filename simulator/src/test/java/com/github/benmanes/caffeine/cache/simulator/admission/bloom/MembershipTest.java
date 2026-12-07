@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -62,7 +63,8 @@ final class MembershipTest {
       capacities.add(capacity);
     }
 
-    var random = new Random();
+    long seed = ThreadLocalRandom.current().nextLong();
+    var random = new Random(seed);
     var rows = new ArrayList<String[]>();
     for (int capacity : capacities) {
       long[] input = random.longs(capacity).distinct().toArray();
@@ -75,7 +77,8 @@ final class MembershipTest {
       double falsePositiveRate = ((double) falsePositives / expectedInsertions);
 
       if (!Double.isNaN(falsePositiveRate)) {
-        assertWithMessage(filterType.toString()).that(falsePositiveRate).isLessThan(FPP + 0.2);
+        assertWithMessage("%s (seed %s)", filterType, seed)
+            .that(falsePositiveRate).isLessThan(2 * FPP);
       }
       rows.add(row(filterType, capacity, expectedInsertions, falsePositives, falsePositiveRate));
     }

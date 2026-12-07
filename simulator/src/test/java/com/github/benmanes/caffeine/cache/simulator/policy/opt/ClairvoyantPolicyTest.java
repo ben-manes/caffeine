@@ -36,7 +36,8 @@ import com.github.benmanes.caffeine.cache.simulator.parser.TraceReader.KeyOnlyTr
 import com.github.benmanes.caffeine.cache.simulator.policy.AccessEvent;
 import com.github.benmanes.caffeine.cache.simulator.policy.Policy.Characteristic;
 import com.github.benmanes.caffeine.cache.simulator.policy.PolicyStats;
-import com.google.common.collect.Iterables;
+import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.Sets;
 import com.google.errorprone.annotations.MustBeClosed;
 import com.typesafe.config.Config;
 import com.typesafe.config.ConfigFactory;
@@ -104,11 +105,17 @@ final class ClairvoyantPolicyTest {
   }
 
   @Test
-  @SuppressWarnings("CheckReturnValue")
   void oracleFileIsDeleted() throws IOException {
-    int before = oracleFiles();
-    run(2, /* penalties= */ false, 1, 2, 3, 1, 2);
-    assertThat(oracleFiles()).isAtMost(before);
+    var before = oracleFiles();
+    ImmutableSet<Path> created;
+    try (var reader = new ClairvoyantTraceReader(
+            trace(/* penalties= */ false, new long[] {1, 2, 3, 1, 2}), 0, Long.MAX_VALUE);
+        var events = reader.events()) {
+      assertThat(events.count()).isEqualTo(5);
+      created = Sets.difference(oracleFiles(), before).immutableCopy();
+    }
+    assertThat(created).isNotEmpty();
+    assertThat(created.stream().filter(Files::exists).toList()).isEmpty();
   }
 
   private static PolicyStats run(int maximumSize, boolean penalties, long... keys) {
@@ -172,10 +179,10 @@ final class ClairvoyantPolicyTest {
     };
   }
 
-  private static int oracleFiles() throws IOException {
+  private static ImmutableSet<Path> oracleFiles() throws IOException {
     var directory = Path.of(requireNonNull(System.getProperty("java.io.tmpdir")));
     try (var stream = Files.newDirectoryStream(directory, "clairvoyant*.oracle")) {
-      return Iterables.size(stream);
+      return ImmutableSet.copyOf(stream);
     }
   }
 

@@ -52,27 +52,26 @@ final class SimpleClimberTest {
       climber.onHit(i, QueueType.WINDOW, /* isFull= */ true);
       climber.adapt(/* windowSize= */ 5, 0, 0, /* isFull= */ true);
     }
-    // a workload shift must still be adapted to; a frozen sampler would hold forever
-    @Var boolean adapted = false;
-    for (int i = 0; i < 1_000; i++) {
+    // a workload shift must still be adapted to by at least one entry; a frozen sampler would hold
+    // forever, and a decayed step would move a fraction of one
+    @Var Adaptation adaptation = Adaptation.hold();
+    for (int i = 0; (i < 1_000) && (adaptation.type() == Adaptation.Type.HOLD); i++) {
       climber.onMiss(i, /* isFull= */ true);
-      if (climber.adapt(5, 0, 0, /* isFull= */ true).type() != Adaptation.Type.HOLD) {
-        adapted = true;
-        break;
-      }
+      adaptation = climber.adapt(5, 0, 0, /* isFull= */ true);
     }
-    assertThat(adapted).isTrue();
+    assertThat(adaptation.amount()).isAtLeast(1.0);
   }
 
-  /** Feeds hit samples until the first non-hold adaptation and returns it. */
+  /** Feeds hit samples until the first non-hold adaptation and returns it, or fails. */
   private static Adaptation firstStep(HillClimber climber) {
-    for (int i = 0; ; i++) {
+    for (int i = 0; i < 100_000; i++) {
       climber.onHit(i, QueueType.WINDOW, /* isFull= */ true);
       var adaptation = climber.adapt(/* windowSize= */ 5, 0, 0, /* isFull= */ true);
       if (adaptation.type() != Adaptation.Type.HOLD) {
         return adaptation;
       }
     }
+    throw new AssertionError("never adapted");
   }
 
   private static SimpleClimber climber(int maximumSize, String... simpleOverrides) {

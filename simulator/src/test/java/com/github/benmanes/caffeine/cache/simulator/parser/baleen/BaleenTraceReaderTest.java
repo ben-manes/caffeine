@@ -37,12 +37,16 @@ final class BaleenTraceReaderTest {
   @Test
   void unalignedRequestSpansTrailingSegment(@TempDir Path dir) throws IOException {
     // Bytes [100 KiB, 228 KiB) touch segment 0 and segment 1
-    assertThat(read(dir, "10 " + (100 * 1024) + " " + SEGMENT + " 1000 2 0 0 0\n")).hasLength(2);
+    long[] keys = read(dir, "10 " + (100 * 1024) + " " + SEGMENT + " 1000 2 0 0 0\n");
+    assertThat(keys).hasLength(2);
+    assertThat(Arrays.stream(keys).distinct().count()).isEqualTo(2);
   }
 
   @Test
   void alignedRequestSpansExactSegments(@TempDir Path dir) throws IOException {
-    assertThat(read(dir, "10 0 " + (2 * SEGMENT) + " 1000 2 0 0 0\n")).hasLength(2);
+    long[] keys = read(dir, "10 0 " + (2 * SEGMENT) + " 1000 2 0 0 0\n");
+    assertThat(keys).hasLength(2);
+    assertThat(Arrays.stream(keys).distinct().count()).isEqualTo(2);
   }
 
   @Test

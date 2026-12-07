@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -41,7 +42,7 @@ import com.google.common.collect.Range;
 final class CoalescingBulkLoaderTest {
 
   @Test
-  void maxTime() {
+  void maxTime() throws Exception {
     var maxTime = Duration.ofMillis(50);
     var end = new AtomicReference<Long>();
     var loader = new CoalescingBulkLoader.Builder<Integer, Integer>()
@@ -56,14 +57,14 @@ final class CoalescingBulkLoaderTest {
     var cache = Caffeine.newBuilder().buildAsync(loader);
 
     var start = System.nanoTime();
-    assertThat(cache.get(1).join()).isEqualTo(-1);
+    assertThat(cache.get(1).get(5, TimeUnit.SECONDS)).isEqualTo(-1);
 
     long delay = TimeUnit.NANOSECONDS.toMillis(end.get() - start);
     assertThat(delay).isIn(Range.closed(maxTime.toMillis(), (long) (1.5 * maxTime.toMillis())));
   }
 
   @Test
-  void maxSize() {
+  void maxSize() throws Exception {
     int maxSize = 5;
     int requests = 5 * maxSize;
     var maxTime = Duration.ofSeconds(1);
@@ -87,7 +88,9 @@ final class CoalescingBulkLoaderTest {
       results.put(i, cache.get(i));
     }
 
-    results.forEach((key, future) -> assertThat(future.join()).isEqualTo(-key));
+    for (var result : results.entrySet()) {
+      assertThat(result.getValue().get(5, TimeUnit.SECONDS)).isEqualTo(-result.getKey());
+    }
     batchSizes.forEach(batchSize -> assertThat(batchSize).isAtMost(maxSize));
     assertThat(batchSizes).hasSize(requests / maxSize);
 
@@ -99,21 +102,22 @@ final class CoalescingBulkLoaderTest {
   void duplicateKeysInBatch() throws Exception {
     var loader = new CoalescingBulkLoader.Builder<Integer, Integer>()
         .mappingFunction(keys -> keys.stream().collect(toMap(key -> key, key -> -key)))
-        .maxTime(Duration.ofMillis(100))
+        .maxTime(Duration.ofMinutes(1))
         .parallelism(1)
         .maxSize(2)
         .build();
     var cache = Caffeine.newBuilder().buildAsync(loader);
 
-    // Two loads of the same key land in one batch (invalidating the in-flight entry re-triggers a
-    // load) so a duplicate key must complete both futures
+    // Two loads of the same key fill one batch (invalidating the in-flight entry re-triggers a
+    // load) so a duplicate key must complete both futures; size is the only trigger that can fire
     var first = cache.get(1);
     cache.synchronous().invalidate(1);
     var second = cache.get(1);
 
     assertThat(first.get(5, TimeUnit.SECONDS)).isEqualTo(-1);
     assertThat(second.get(5, TimeUnit.SECONDS)).isEqualTo(-1);
-    assertThat(cache.get(2).get(5, TimeUnit.SECONDS)).isEqualTo(-2);
+    assertThat(cache.getAll(List.of(2, 3)).get(5, TimeUnit.SECONDS))
+        .containsExactly(2, -2, 3, -3);
   }
 
   @Test
@@ -141,7 +145,7 @@ final class CoalescingBulkLoaderTest {
           }
           return keys.stream().collect(toMap(key -> key, key -> -key));
         })
-        .maxTime(Duration.ofMillis(100))
+        .maxTime(Duration.ofMinutes(1))
         .parallelism(1)
         .maxSize(2)
         .build();
@@ -154,7 +158,8 @@ final class CoalescingBulkLoaderTest {
     var secondError = assertThrows(ExecutionException.class, () -> second.get(5, TimeUnit.SECONDS));
     assertThat(firstError).hasCauseThat().isInstanceOf(IllegalStateException.class);
     assertThat(secondError).hasCauseThat().isInstanceOf(IllegalStateException.class);
-    assertThat(cache.get(3).get(5, TimeUnit.SECONDS)).isEqualTo(-3);
+    assertThat(cache.getAll(List.of(3, 4)).get(5, TimeUnit.SECONDS))
+        .containsExactly(3, -3, 4, -4);
   }
 
   @Test

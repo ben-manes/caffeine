@@ -19,6 +19,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.time.Duration;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
@@ -99,15 +100,16 @@ final class IndexedCacheTest {
 
     cache.put(new User(1, "john.doe", "+1 (555) 555-5555"));
     cache.put(new User(2, "jane.doe", "+1 (777) 777-7777"));
+    var storeBefore = Map.copyOf(cache.store.asMap());
+    var indexesBefore = Map.copyOf(cache.indexes);
 
     // Re-putting user 1 with user 2's login must fail fast; because the guard runs before any
     // mutation, the rejected replace leaves both entries and every index key intact
     assertThrows(IllegalStateException.class,
         () -> cache.put(new User(1, "jane.doe", "+1 (555) 555-5555")));
 
-    assertThat(cache.store.asMap()).hasSize(2);
-    assertThat(cache.indexes).hasSize(6);
-    assertThat(cache.indexes).containsKey(new UserByLogin("john.doe"));
+    assertThat(cache.store.asMap()).isEqualTo(storeBefore);
+    assertThat(cache.indexes).isEqualTo(indexesBefore);
   }
 
   @Test

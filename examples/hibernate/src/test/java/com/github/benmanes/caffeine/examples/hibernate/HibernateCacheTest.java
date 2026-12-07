@@ -34,7 +34,7 @@ final class HibernateCacheTest {
       long projectId = sessionFactory.fromTransaction(session ->
           createData(session, "Ben", "Caffeine", "Hibernate"));
 
-      // db hit
+      // cache hit, as the commit cached the new entities
       var project = sessionFactory.fromSession(session -> Queries_.getProject(session, projectId));
 
       // cache hit
