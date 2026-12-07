@@ -74,8 +74,10 @@ final class TimerWheelFuzzer {
     when(cache.evictEntry(any(), any(), anyLong())).then(invocation -> {
       Node<Object, Object> node = invocation.getArgument(0);
       long now = invocation.getArgument(2);
-      assertWithMessage("Expired entry should not be in the future (time=%s, clock=%s)",
-          node.getVariableTime(), now).that(node.getVariableTime() - now).isAtMost(0L);
+      if (node.getVariableTime() - now > 0) {
+        throw new AssertionError("Expired entry should not be in the future (time="
+            + node.getVariableTime() + ", clock=" + now + ")");
+      }
 
       inWheel.remove(node);
 
@@ -113,8 +115,11 @@ final class TimerWheelFuzzer {
       checkLinkedListIntegrity(timerWheel);
 
       // Validate that the number of nodes in the wheel matches the reference model
-      assertWithMessage("Wheel node count should match reference model")
-          .that(countNodes(timerWheel)).isEqualTo(inWheel.size());
+      int nodes = countNodes(timerWheel);
+      if (nodes != inWheel.size()) {
+        throw new AssertionError("Wheel node count should match reference model (wheel="
+            + nodes + ", model=" + inWheel.size() + ")");
+      }
     }
 
     // Final advance: move clock far enough to expire all remaining entries. Only assert
@@ -208,7 +213,10 @@ final class TimerWheelFuzzer {
     return (clock >= 0) ? Math.min(MAX_SPAN, Long.MAX_VALUE - clock) : MAX_SPAN;
   }
 
-  /** Validates the doubly linked list integrity in every bucket of the timer wheel. */
+  /**
+   * Validates the doubly linked list integrity in every bucket of the timer wheel. It runs after
+   * every operation, so a check builds its message only when it fails.
+   */
   private static void checkLinkedListIntegrity(TimerWheel<?, ?> timerWheel) {
     for (int i = 0; i < timerWheel.wheel.length; i++) {
       for (int j = 0; j < timerWheel.wheel[i].length; j++) {
@@ -220,21 +228,24 @@ final class TimerWheelFuzzer {
         @Var int count = 0;
         int maxSize = 1_000_000; // safety bound
         while (node != sentinel) {
-          assertWithMessage("Forward link at wheel[%s][%s], position %s: "
-              + "node.prev should point to the previous node", i, j, count)
-              .that(node.getPreviousInVariableOrder()).isSameInstanceAs(prev);
+          if (node.getPreviousInVariableOrder() != prev) {
+            throw new AssertionError("Forward link at wheel[" + i + "][" + j + "], position "
+                + count + ": node.prev should point to the previous node");
+          }
           prev = node;
           node = node.getNextInVariableOrder();
           count++;
-          assertWithMessage(
-              "Linked list at wheel[%s][%s] exceeds safety bound; possible cycle detected", i, j)
-                  .that(count).isAtMost(maxSize);
+          if (count > maxSize) {
+            throw new AssertionError("Linked list at wheel[" + i + "][" + j
+                + "] exceeds safety bound; possible cycle detected");
+          }
         }
 
         // The sentinel's prev should be the last node in the chain
-        assertWithMessage("Sentinel.prev at wheel[%s][%s] should point to "
-            + "the tail of the list", i, j)
-            .that(sentinel.getPreviousInVariableOrder()).isSameInstanceAs(prev);
+        if (sentinel.getPreviousInVariableOrder() != prev) {
+          throw new AssertionError("Sentinel.prev at wheel[" + i + "][" + j
+              + "] should point to the tail of the list");
+        }
       }
     }
   }
