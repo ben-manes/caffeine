@@ -1298,10 +1298,13 @@ lifecycle handling, incomplete READMEs, extreme inputs, and unused configuration
 ## build and CI
 
 - `tests-latest` (`LATEST_JDK`) gated to default-branch push only.
-- `build.yml`'s `attempt-limit` retries through `run-gradle`. The weekly canaries (`build-arm.yml`,
-  `build-ea.yml`) run their suites once: the intermittent failure a retry absorbs is what they are
-  scheduled to catch. Their retry was for flaky network calls, and from June to October 2026 it
-  absorbed five test failures and no network failure; bring it back if that noise returns.
+- `build.yml` and the weekly canaries (`build-arm.yml`, `build-ea.yml`) running each suite once;
+  only the snapshot publish keeps a `run-gradle` retry. A retry absorbs the intermittent failure
+  that CI is there to surface. The retries were for flaky network calls and Maven Central's rate
+  limits, which the Google mirror ended: from June to October 2026 the canaries' retry absorbed
+  five test failures and no network failure, and from 2026-11-17 to 12-07 `build.yml`'s absorbed
+  nine test failures and no network failure across 1,495 job logs. Bring a retry back if that noise
+  returns.
 - `rerun-cancelled` re-running a Build job that hit its `timeout-minutes`. Every timeout it has
   re-run was the Fray leg stalling after its tests finished, on a remote build-cache store that
   hung (gradle/gradle#39064, a temporary network problem), and a re-run recovers it. A test hang
