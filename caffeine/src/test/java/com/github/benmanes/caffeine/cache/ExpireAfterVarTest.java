@@ -27,6 +27,7 @@ import static com.github.benmanes.caffeine.cache.RemovalCause.EXPIRED;
 import static com.github.benmanes.caffeine.cache.RemovalCause.EXPLICIT;
 import static com.github.benmanes.caffeine.cache.RemovalCause.REPLACED;
 import static com.github.benmanes.caffeine.testing.Awaits.await;
+import static com.github.benmanes.caffeine.testing.CollectionSubject.assertThat;
 import static com.github.benmanes.caffeine.testing.FutureSubject.assertThat;
 import static com.github.benmanes.caffeine.testing.IntSubject.assertThat;
 import static com.github.benmanes.caffeine.testing.LoggingEvents.logEvents;
@@ -969,6 +970,7 @@ final class ExpireAfterVarTest {
     var currentDuration = expireVariably.getExpiresAfter(
         context.firstKey(), TimeUnit.NANOSECONDS);
     assertThat(currentDuration).isEqualTo(expectedDuration);
+    assertThat(context).notifications().isEmpty();
   }
 
   @ParameterizedTest
@@ -1452,7 +1454,8 @@ final class ExpireAfterVarTest {
   @ParameterizedTest
   @CacheSpec(population = Population.FULL, expiry = CacheExpiry.MOCKITO)
   void merge_present_sameInstance(Map<Int, Int> map, CacheContext context) {
-    map.merge(context.firstKey(), context.absentKey(), (key, value) -> value);
+    var value = map.merge(context.firstKey(), context.absentKey(), (oldValue, v) -> oldValue);
+    assertThat(value).isSameInstanceAs(context.original().get(context.firstKey()));
     verify(context.expiry()).expireAfterUpdate(any(), any(), anyLong(), anyLong());
     verifyNoMoreInteractions(context.expiry());
   }
@@ -1630,7 +1633,7 @@ final class ExpireAfterVarTest {
       expiryTime = Expire.ONE_MINUTE, expiry = CacheExpiry.CREATE,
       startTime = StartTime.ONE_MINUTE_BEFORE_ZERO)
   void expire_acrossZeroBoundary(Cache<Int, Int> cache, CacheContext context) {
-    context.ticker().advance(Duration.ofMinutes(2));
+    context.ticker().advance(Duration.ofMinutes(1));
     context.cleanUp();
 
     assertThat(cache).isEmpty();
@@ -2378,8 +2381,12 @@ final class ExpireAfterVarTest {
     assertThat(cache).containsEntry(key, value);
     assertThat(expireAfterVar.getExpiresAfter(key)).hasValue(Duration.ofMinutes(2));
 
+    // Cleanup runs on another thread so a timer wheel walk that never ends fails the bounded await
+    // instead of hanging the build
     context.ticker().advance(Duration.ofSeconds(90));
-    cache.cleanUp();
+    var cleanUp = CompletableFuture.runAsync(cache::cleanUp, executor);
+    await().until(cleanUp::isDone);
+    assertThat(cleanUp).succeedsWithNull();
     assertThat(cache).hasSize(1);
   }
 
@@ -2754,13 +2761,18 @@ final class ExpireAfterVarTest {
     var future = new CompletableFuture<@Nullable Int>();
 
     cache.put(key, future);
-    var start = new AtomicBoolean();
+    var worker = new AtomicReference<@Nullable Thread>();
     var writer = CompletableFuture.supplyAsync(() -> {
-      start.set(true);
+      worker.set(Thread.currentThread());
       return expireAfterVar.compute(key, (k, oldValue) -> newValue, Duration.ofDays(1));
     }, executor);
 
-    await().untilTrue(start);
+    // the worker must be waiting on the in-flight future when it completes with null
+    var threadState = EnumSet.of(BLOCKED, WAITING);
+    await().until(() -> {
+      var thread = worker.get();
+      return (thread != null) && threadState.contains(thread.getState());
+    });
     future.complete(null);
 
     assertThat(writer).succeedsWith(newValue);
@@ -3010,8 +3022,9 @@ final class ExpireAfterVarTest {
   @CacheSpec(population = {Population.PARTIAL, Population.FULL}, expiry = CacheExpiry.ACCESS,
       removalListener = { Listener.DISABLED, Listener.REJECTING })
   void oldest_order(CacheContext context, VarExpiration<Int, Int> expireAfterVar) {
+    var keys = expireInReverseInsertionOrder(context, expireAfterVar);
     var oldest = expireAfterVar.oldest(Integer.MAX_VALUE);
-    assertThat(oldest.keySet()).containsExactlyElementsIn(context.original().keySet()).inOrder();
+    assertThat(oldest.keySet()).containsExactlyElementsIn(keys.reverse()).inOrder();
   }
 
   @ParameterizedTest
@@ -3085,6 +3098,7 @@ final class ExpireAfterVarTest {
     var result = expireAfterVar.oldest(stream -> stream
         .limit(context.initialSize() / 2)
         .collect(toImmutableMap(Map.Entry::getKey, Map.Entry::getValue)));
+    assertThat(result).hasSize(context.initialSize() / 2);
     assertThat(cache.asMap()).containsAtLeastEntriesIn(result);
     assertThat(cache).containsExactlyEntriesIn(context.original());
   }
@@ -3102,15 +3116,17 @@ final class ExpireAfterVarTest {
       removalListener = { Listener.DISABLED, Listener.REJECTING },
       expiry = CacheExpiry.ACCESS)
   void oldestFunc_order(CacheContext context, VarExpiration<Int, Int> expireAfterVar) {
+    var keys = expireInReverseInsertionOrder(context, expireAfterVar);
     var oldest = expireAfterVar.oldest(stream -> stream.map(Map.Entry::getKey)
         .collect(toImmutableList()));
-    assertThat(oldest).containsExactlyElementsIn(context.original().keySet()).inOrder();
+    assertThat(oldest).containsExactlyElementsIn(keys.reverse()).inOrder();
   }
 
   @ParameterizedTest
   @CacheSpec(mustExpireWithAnyOf = VARIABLE, population = {Population.PARTIAL, Population.FULL})
   void oldestFunc_metadata(CacheContext context, VarExpiration<Int, Int> expireAfterVar) {
     var entries = expireAfterVar.oldest(stream -> stream.collect(toImmutableList()));
+    assertThat(entries).hasSize(context.initialSize());
     for (var entry : entries) {
       assertThat(context).containsEntry(entry);
     }
@@ -3159,9 +3175,9 @@ final class ExpireAfterVarTest {
   @CacheSpec(population = {Population.PARTIAL, Population.FULL}, expiry = CacheExpiry.ACCESS,
       removalListener = { Listener.DISABLED, Listener.REJECTING })
   void youngest_order(CacheContext context, VarExpiration<Int, Int> expireAfterVar) {
+    var keys = expireInReverseInsertionOrder(context, expireAfterVar);
     var youngest = expireAfterVar.youngest(Integer.MAX_VALUE);
-    var expected = ImmutableList.copyOf(context.original().keySet()).reverse();
-    assertThat(youngest.keySet()).containsExactlyElementsIn(expected).inOrder();
+    assertThat(youngest.keySet()).containsExactlyElementsIn(keys).inOrder();
   }
 
   @ParameterizedTest
@@ -3235,6 +3251,7 @@ final class ExpireAfterVarTest {
     var result = expireAfterVar.youngest(stream -> stream
         .limit(context.initialSize() / 2)
         .collect(toImmutableMap(Map.Entry::getKey, Map.Entry::getValue)));
+    assertThat(result).hasSize(context.initialSize() / 2);
     assertThat(cache.asMap()).containsAtLeastEntriesIn(result);
     assertThat(cache).containsExactlyEntriesIn(context.original());
   }
@@ -3251,16 +3268,31 @@ final class ExpireAfterVarTest {
   @CacheSpec(population = {Population.PARTIAL, Population.FULL},
       removalListener = { Listener.DISABLED, Listener.REJECTING }, expiry = CacheExpiry.ACCESS)
   void youngestFunc_order(CacheContext context, VarExpiration<Int, Int> expireAfterVar) {
+    var keys = expireInReverseInsertionOrder(context, expireAfterVar);
     var youngest = expireAfterVar.youngest(
         stream -> stream.map(Map.Entry::getKey).collect(toImmutableList()));
-    var expected = ImmutableList.copyOf(context.original().keySet()).reverse();
-    assertThat(youngest).containsExactlyElementsIn(expected).inOrder();
+    assertThat(youngest).containsExactlyElementsIn(keys).inOrder();
+  }
+
+  /**
+   * Gives each entry its own timer wheel bucket, the first inserted expiring last, and returns the
+   * keys in insertion order. Deadlines 72 seconds apart exceed a second-level bucket's span, and
+   * the latest stays within that level's range.
+   */
+  private static ImmutableList<Int> expireInReverseInsertionOrder(
+      CacheContext context, VarExpiration<Int, Int> expireAfterVar) {
+    var keys = ImmutableList.copyOf(context.original().keySet());
+    for (int i = 0; i < keys.size(); i++) {
+      expireAfterVar.setExpiresAfter(keys.get(i), Duration.ofSeconds(72L * (keys.size() - i)));
+    }
+    return keys;
   }
 
   @ParameterizedTest
   @CacheSpec(mustExpireWithAnyOf = VARIABLE, population = Population.FULL)
   void youngestFunc_metadata(CacheContext context, VarExpiration<Int, Int> expireAfterVar) {
     var entries = expireAfterVar.youngest(stream -> stream.collect(toImmutableList()));
+    assertThat(entries).hasSize(context.initialSize());
     for (var entry : entries) {
       assertThat(context).containsEntry(entry);
     }
@@ -3297,7 +3329,7 @@ final class ExpireAfterVarTest {
 
   @Test
   void expiry_creating_saturating() {
-    var expiry = Expiry.creating((Long key, Long value) -> Duration.ofNanos(key));
+    var expiry = Expiry.creating((Long key, Long value) -> Duration.ofSeconds(key));
     assertThat(expiry.expireAfterCreate(Long.MIN_VALUE, 2L, 3)).isEqualTo(Long.MIN_VALUE);
     assertThat(expiry.expireAfterCreate(Long.MAX_VALUE, 2L, 3)).isEqualTo(Long.MAX_VALUE);
   }
@@ -3309,8 +3341,8 @@ final class ExpireAfterVarTest {
     var expiry = Expiry.creating(creator);
     var reserialized = SerializableTester.reserialize(expiry);
     assertThat(reserialized.expireAfterCreate(1, 2, 3)).isEqualTo(1L);
-    assertThat(expiry.expireAfterUpdate(1, 2, 3, 99)).isEqualTo(99);
-    assertThat(expiry.expireAfterRead(1, 2, 3, 99)).isEqualTo(99);
+    assertThat(reserialized.expireAfterUpdate(1, 2, 3, 99)).isEqualTo(99);
+    assertThat(reserialized.expireAfterRead(1, 2, 3, 99)).isEqualTo(99);
   }
 
   @Test
@@ -3331,7 +3363,7 @@ final class ExpireAfterVarTest {
 
   @Test
   void expiry_writing_saturating() {
-    var expiry = Expiry.writing((Long key, Long value) -> Duration.ofNanos(key));
+    var expiry = Expiry.writing((Long key, Long value) -> Duration.ofSeconds(key));
     assertThat(expiry.expireAfterCreate(Long.MIN_VALUE, 2L, 3)).isEqualTo(Long.MIN_VALUE);
     assertThat(expiry.expireAfterCreate(Long.MAX_VALUE, 2L, 3)).isEqualTo(Long.MAX_VALUE);
     assertThat(expiry.expireAfterUpdate(Long.MIN_VALUE, 2L, 3, 4)).isEqualTo(Long.MIN_VALUE);
@@ -3368,7 +3400,7 @@ final class ExpireAfterVarTest {
 
   @Test
   void expiry_accessing_saturating() {
-    var expiry = Expiry.accessing((Long key, Long value) -> Duration.ofNanos(key));
+    var expiry = Expiry.accessing((Long key, Long value) -> Duration.ofSeconds(key));
     assertThat(expiry.expireAfterCreate(Long.MIN_VALUE, 2L, 3)).isEqualTo(Long.MIN_VALUE);
     assertThat(expiry.expireAfterCreate(Long.MAX_VALUE, 2L, 3)).isEqualTo(Long.MAX_VALUE);
     assertThat(expiry.expireAfterUpdate(Long.MIN_VALUE, 2L, 3, 4)).isEqualTo(Long.MIN_VALUE);

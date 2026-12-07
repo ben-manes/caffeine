@@ -104,47 +104,49 @@ final class ExpirationTest {
 
   @ParameterizedTest
   @CacheSpec(population = Population.EMPTY, implementation = Implementation.Caffeine,
-      compute = Compute.SYNC, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      compute = Compute.ASYNC, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
       stats = Stats.DISABLED, maximumSize = Maximum.DISABLED, weigher = CacheWeigher.DISABLED,
       loader = Loader.DISABLED, executor = CacheExecutor.DIRECT,
       removalListener = Listener.MOCKITO, evictionListener = Listener.DISABLED,
       expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.ONE_MINUTE,
       expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED)
   void expireAfterAccess_removalListener_removesScanTail(
-      Cache<Int, Int> cache, CacheContext context) {
+      AsyncCache<Int, Int> cache, CacheContext context) {
     var keys = context.absentKeys().iterator();
     Int a = keys.next();
     Int b = keys.next();
     Int c = keys.next();
     Int d = keys.next();
+
+    // In-flight loads are the entries that the scan moves behind its tail rather than stopping at
+    var loadB = new CompletableFuture<Int>();
+    var loadC = new CompletableFuture<Int>();
     doAnswer(invocation -> {
       Int key = invocation.getArgument(0);
       RemovalCause cause = invocation.getArgument(2);
       if (a.equals(key) && (cause == EXPIRED)) {
-        assertThat(cache.getIfPresent(b)).isEqualTo(b);
-        assertThat(cache.getIfPresent(c)).isEqualTo(c);
-        cache.invalidate(d);
-        cache.cleanUp();
+        cache.synchronous().invalidate(d);
+        cache.synchronous().cleanUp();
       }
       return null;
     }).when(context.removalListener()).onRemoval(any(), any(), any());
 
-    cache.put(a, a);
+    cache.put(a, a.toFuture());
     context.ticker().advance(Duration.ofSeconds(30));
-    cache.put(b, b);
-    cache.put(c, c);
+    cache.put(b, loadB);
+    cache.put(c, loadC);
     context.ticker().advance(Duration.ofSeconds(15));
-    cache.put(d, d);
+    cache.put(d, d.toFuture());
     context.ticker().advance(Duration.ofSeconds(16));
-    var cleanup = CompletableFuture.runAsync(cache::cleanUp, executor);
+    var cleanup = CompletableFuture.runAsync(cache.synchronous()::cleanUp, executor);
     try {
       await().until(cleanup::isDone);
     } catch (RuntimeException | Error failure) {
       if (!cleanup.isDone()) {
         try {
-          // Release a scan stuck reordering renewed entries, retaining its original timeout.
-          context.ticker().advance(Duration.ofNanos(Long.MAX_VALUE));
-          cache.put(b, b);
+          // Release a scan stuck reordering the in-flight entries by completing them
+          loadB.complete(b);
+          loadC.complete(c);
           await().until(cleanup::isDone);
         } catch (RuntimeException | Error recoveryFailure) {
           failure.addSuppressed(recoveryFailure);
@@ -153,6 +155,8 @@ final class ExpirationTest {
       throw failure;
     }
     cleanup.join();
+    loadB.complete(b);
+    loadC.complete(c);
 
     assertThat(cache).containsExactlyEntriesIn(Map.of(b, b, c, c));
     verify(context.removalListener()).onRemoval(a, a, EXPIRED);
@@ -160,7 +164,7 @@ final class ExpirationTest {
     verifyNoMoreInteractions(context.removalListener());
 
     context.ticker().advance(Duration.ofSeconds(61));
-    cache.cleanUp();
+    cache.synchronous().cleanUp();
     assertThat(cache).isEmpty();
     verify(context.removalListener()).onRemoval(b, b, EXPIRED);
     verify(context.removalListener()).onRemoval(c, c, EXPIRED);
@@ -169,7 +173,7 @@ final class ExpirationTest {
 
   @ParameterizedTest
   @CacheSpec(population = Population.EMPTY, implementation = Implementation.Caffeine,
-      compute = Compute.SYNC, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      compute = Compute.ASYNC, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
       stats = Stats.DISABLED, maximumSize = Maximum.DISABLED, weigher = CacheWeigher.DISABLED,
       loader = Loader.DISABLED, executor = CacheExecutor.DIRECT,
       removalListener = Listener.MOCKITO, evictionListener = Listener.DISABLED,
@@ -177,40 +181,45 @@ final class ExpirationTest {
       expireAfterAccess = { Expire.DISABLED, Expire.ONE_MINUTE },
       expireAfterWrite = { Expire.DISABLED, Expire.ONE_MINUTE },
       refreshAfterWrite = Expire.DISABLED)
-  void expire_removalListener_renewsScanSuccessors(Cache<Int, Int> cache, CacheContext context) {
+  void expire_removalListener_renewsScanSuccessors(
+      AsyncCache<Int, Int> cache, CacheContext context) {
     var keys = context.absentKeys().iterator();
     Int a = keys.next();
     Int b = keys.next();
     Int c = keys.next();
     Int d = keys.next();
+
+    // The listener renews the scan's successors as in-flight loads, which the scan moves behind its
+    // tail rather than stopping at
+    var loadB = new CompletableFuture<Int>();
+    var loadC = new CompletableFuture<Int>();
     doAnswer(invocation -> {
       Int key = invocation.getArgument(0);
       RemovalCause cause = invocation.getArgument(2);
       if (a.equals(key) && (cause == EXPIRED)) {
-        cache.put(b, b);
-        cache.put(c, c);
-        cache.cleanUp();
+        cache.put(b, loadB);
+        cache.put(c, loadC);
+        cache.synchronous().cleanUp();
       }
       return null;
     }).when(context.removalListener()).onRemoval(any(), any(), any());
 
-    cache.put(a, a);
+    cache.put(a, a.toFuture());
     context.ticker().advance(Duration.ofSeconds(30));
-    cache.put(b, b);
-    cache.put(c, c);
+    cache.put(b, b.toFuture());
+    cache.put(c, c.toFuture());
     context.ticker().advance(Duration.ofSeconds(15));
-    cache.put(d, d);
+    cache.put(d, d.toFuture());
     context.ticker().advance(Duration.ofSeconds(16));
-    var cleanup = CompletableFuture.runAsync(cache::cleanUp, executor);
+    var cleanup = CompletableFuture.runAsync(cache.synchronous()::cleanUp, executor);
     try {
       await().until(cleanup::isDone);
     } catch (RuntimeException | Error failure) {
       if (!cleanup.isDone()) {
         try {
-          // Release a scan stuck reordering renewed entries by renewing its captured tail, so that
-          // they are no longer out of order, retaining its original timeout.
-          context.ticker().advance(Duration.ofSeconds(1));
-          cache.put(d, d);
+          // Release a scan stuck reordering the renewed entries by completing their loads
+          loadB.complete(b);
+          loadC.complete(c);
           await().until(cleanup::isDone);
         } catch (RuntimeException | Error recoveryFailure) {
           failure.addSuppressed(recoveryFailure);
@@ -219,13 +228,15 @@ final class ExpirationTest {
       throw failure;
     }
     cleanup.join();
+    loadB.complete(b);
+    loadC.complete(c);
 
     assertThat(cache).containsExactlyEntriesIn(Map.of(b, b, c, c, d, d));
     verify(context.removalListener()).onRemoval(a, a, EXPIRED);
     verifyNoMoreInteractions(context.removalListener());
 
     context.ticker().advance(Duration.ofSeconds(61));
-    cache.cleanUp();
+    cache.synchronous().cleanUp();
     assertThat(cache).isEmpty();
     verify(context.removalListener()).onRemoval(b, b, EXPIRED);
     verify(context.removalListener()).onRemoval(c, c, EXPIRED);
@@ -1876,7 +1887,7 @@ final class ExpirationTest {
       expiry = { CacheExpiry.DISABLED, CacheExpiry.ACCESS, CacheExpiry.WRITE },
       startTime = {StartTime.RANDOM, StartTime.ONE_MINUTE_FROM_MAX})
   void compute_present_error(Cache<Int, Int> cache, CacheContext context) {
-    context.ticker().advance(Duration.ofMinutes(2));
+    context.ticker().advance(Duration.ofSeconds(30));
     var access = cache.policy().expireAfterAccess()
         .flatMap(policy -> policy.ageOf(context.firstKey()));
     var write = cache.policy().expireAfterWrite()

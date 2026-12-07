@@ -22,6 +22,7 @@ import static com.github.benmanes.caffeine.cache.CacheSpec.Expiration.VARIABLE;
 import static com.github.benmanes.caffeine.cache.CacheSubject.assertThat;
 import static com.github.benmanes.caffeine.cache.RemovalCause.EXPIRED;
 import static com.github.benmanes.caffeine.testing.Awaits.await;
+import static com.github.benmanes.caffeine.testing.CollectionSubject.assertThat;
 import static com.github.benmanes.caffeine.testing.FutureSubject.assertThat;
 import static com.github.benmanes.caffeine.testing.MapSubject.assertThat;
 import static com.github.benmanes.caffeine.testing.Nullness.nullFunction;
@@ -143,7 +144,8 @@ final class ExpireAfterAccessTest {
   @ParameterizedTest
   @CacheSpec(mustExpireWithAnyOf = { AFTER_ACCESS, VARIABLE },
       expiry = { CacheExpiry.DISABLED, CacheExpiry.ACCESS }, expiryTime = Expire.ONE_MINUTE,
-      expireAfterAccess = Expire.ONE_MINUTE, population = { Population.PARTIAL, Population.FULL })
+      expireAfterAccess = { Expire.DISABLED, Expire.ONE_MINUTE },
+      population = { Population.PARTIAL, Population.FULL })
   void getIfPresent(Cache<Int, Int> cache, CacheContext context) {
     context.ticker().advance(Duration.ofSeconds(30));
     var value = cache.getIfPresent(context.firstKey());
@@ -165,7 +167,8 @@ final class ExpireAfterAccessTest {
   @ParameterizedTest
   @CacheSpec(mustExpireWithAnyOf = { AFTER_ACCESS, VARIABLE },
       expiry = { CacheExpiry.DISABLED, CacheExpiry.ACCESS }, expiryTime = Expire.ONE_MINUTE,
-      expireAfterAccess = Expire.ONE_MINUTE, population = { Population.PARTIAL, Population.FULL })
+      expireAfterAccess = { Expire.DISABLED, Expire.ONE_MINUTE },
+      population = { Population.PARTIAL, Population.FULL })
   void get(Cache<Int, Int> cache, CacheContext context) {
     Function<Int, Int> mappingFunction = key -> requireNonNull(context.original().get(key));
     context.ticker().advance(Duration.ofSeconds(30));
@@ -191,14 +194,17 @@ final class ExpireAfterAccessTest {
   @ParameterizedTest
   @CacheSpec(mustExpireWithAnyOf = { AFTER_ACCESS, VARIABLE },
       expiry = { CacheExpiry.DISABLED, CacheExpiry.ACCESS }, expiryTime = Expire.ONE_MINUTE,
-      expireAfterAccess = Expire.ONE_MINUTE, population = { Population.PARTIAL, Population.FULL })
+      expireAfterAccess = { Expire.DISABLED, Expire.ONE_MINUTE },
+      population = { Population.PARTIAL, Population.FULL })
   void getAllPresent(Cache<Int, Int> cache, CacheContext context) {
     context.ticker().advance(Duration.ofSeconds(30));
+    var present = Maps.filterKeys(context.original(), context.firstMiddleLastKeys()::contains);
     var results = cache.getAllPresent(context.firstMiddleLastKeys());
-    assertThat(results).hasSize(3);
+    assertThat(results).containsExactlyEntriesIn(present);
 
     context.ticker().advance(Duration.ofSeconds(45));
-    assertThat(cache.getAllPresent(context.firstMiddleLastKeys())).hasSize(3);
+    assertThat(cache.getAllPresent(context.firstMiddleLastKeys()))
+        .containsExactlyEntriesIn(present);
 
     cache.cleanUp();
     assertThat(cache).hasSize(3);
@@ -212,7 +218,8 @@ final class ExpireAfterAccessTest {
   @ParameterizedTest
   @CacheSpec(mustExpireWithAnyOf = { AFTER_ACCESS, VARIABLE },
       expiry = { CacheExpiry.DISABLED, CacheExpiry.ACCESS }, expiryTime = Expire.ONE_MINUTE,
-      expireAfterAccess = Expire.ONE_MINUTE, population = { Population.PARTIAL, Population.FULL })
+      expireAfterAccess = { Expire.DISABLED, Expire.ONE_MINUTE },
+      population = { Population.PARTIAL, Population.FULL })
   void getAll(Cache<Int, Int> cache, CacheContext context) {
     context.ticker().advance(Duration.ofSeconds(30));
     var result1 = cache.getAll(List.of(context.firstKey(), context.middleKey()),
@@ -244,7 +251,8 @@ final class ExpireAfterAccessTest {
   @ParameterizedTest
   @CacheSpec(mustExpireWithAnyOf = { AFTER_ACCESS, VARIABLE },
       expiry = { CacheExpiry.DISABLED, CacheExpiry.ACCESS }, expiryTime = Expire.ONE_MINUTE,
-      expireAfterAccess = Expire.ONE_MINUTE, population = { Population.PARTIAL, Population.FULL })
+      expireAfterAccess = { Expire.DISABLED, Expire.ONE_MINUTE },
+      population = { Population.PARTIAL, Population.FULL })
   void getAll_nullKey(Cache<Int, Int> cache, CacheContext context) {
     context.ticker().advance(Duration.ofSeconds(30));
     var keys = Arrays.asList(context.firstKey(), nullKey());
@@ -262,7 +270,8 @@ final class ExpireAfterAccessTest {
 
   @ParameterizedTest
   @CacheSpec(mustExpireWithAnyOf = { AFTER_ACCESS, VARIABLE }, expiryTime = Expire.ONE_MINUTE,
-      expiry = { CacheExpiry.DISABLED, CacheExpiry.ACCESS }, expireAfterAccess = Expire.ONE_MINUTE,
+      expiry = { CacheExpiry.DISABLED, CacheExpiry.ACCESS },
+      expireAfterAccess = { Expire.DISABLED, Expire.ONE_MINUTE },
       loader = Loader.IDENTITY, population = { Population.PARTIAL, Population.FULL })
   void get_loading(LoadingCache<Int, Int> cache, CacheContext context) {
     context.ticker().advance(Duration.ofSeconds(30));
@@ -285,7 +294,8 @@ final class ExpireAfterAccessTest {
   @ParameterizedTest
   @CacheSpec(mustExpireWithAnyOf = { AFTER_ACCESS, VARIABLE },
       expiry = { CacheExpiry.DISABLED, CacheExpiry.ACCESS }, expiryTime = Expire.ONE_MINUTE,
-      expireAfterAccess = Expire.ONE_MINUTE, loader = {Loader.IDENTITY, Loader.BULK_IDENTITY},
+      expireAfterAccess = { Expire.DISABLED, Expire.ONE_MINUTE },
+      loader = {Loader.IDENTITY, Loader.BULK_IDENTITY},
       population = { Population.PARTIAL, Population.FULL })
   void getAll_loading(LoadingCache<Int, Int> cache, CacheContext context) {
     context.ticker().advance(Duration.ofSeconds(30));
@@ -317,7 +327,8 @@ final class ExpireAfterAccessTest {
   @ParameterizedTest
   @CacheSpec(mustExpireWithAnyOf = { AFTER_ACCESS, VARIABLE },
       expiry = { CacheExpiry.DISABLED, CacheExpiry.ACCESS }, expiryTime = Expire.ONE_MINUTE,
-      expireAfterAccess = Expire.ONE_MINUTE, population = { Population.PARTIAL, Population.FULL })
+      expireAfterAccess = { Expire.DISABLED, Expire.ONE_MINUTE },
+      population = { Population.PARTIAL, Population.FULL })
   void getIfPresent_async(AsyncCache<Int, Int> cache, CacheContext context) {
     context.ticker().advance(Duration.ofSeconds(30));
     assertThat(cache.getIfPresent(context.firstKey()))
@@ -341,7 +352,7 @@ final class ExpireAfterAccessTest {
   @ParameterizedTest
   @CacheSpec(mustExpireWithAnyOf = { AFTER_ACCESS, VARIABLE },
       expiry = { CacheExpiry.DISABLED, CacheExpiry.ACCESS }, expiryTime = Expire.ONE_MINUTE,
-      expireAfterAccess = Expire.ONE_MINUTE, population = Population.FULL)
+      expireAfterAccess = { Expire.DISABLED, Expire.ONE_MINUTE }, population = Population.FULL)
   void putIfAbsent(Map<Int, Int> map, CacheContext context) {
     context.ticker().advance(Duration.ofSeconds(30));
     assertThat(map.putIfAbsent(context.firstKey(), context.absentValue())).isNotNull();
@@ -359,7 +370,7 @@ final class ExpireAfterAccessTest {
   @ParameterizedTest
   @CacheSpec(mustExpireWithAnyOf = { AFTER_ACCESS, VARIABLE },
       expiry = { CacheExpiry.DISABLED, CacheExpiry.ACCESS }, expiryTime = Expire.ONE_MINUTE,
-      expireAfterAccess = Expire.ONE_MINUTE, population = Population.FULL)
+      expireAfterAccess = { Expire.DISABLED, Expire.ONE_MINUTE }, population = Population.FULL)
   void replaceConditionally_wrongOldValue(Map<Int, Int> map, CacheContext context) {
     context.ticker().advance(Duration.ofSeconds(30));
     assertThat(map.replace(context.firstKey(), context.absentValue(), context.absentValue()))
@@ -381,7 +392,7 @@ final class ExpireAfterAccessTest {
   @ParameterizedTest
   @CacheSpec(mustExpireWithAnyOf = { AFTER_ACCESS, VARIABLE },
       expiry = { CacheExpiry.DISABLED, CacheExpiry.ACCESS }, expiryTime = Expire.ONE_MINUTE,
-      expireAfterAccess = Expire.ONE_MINUTE, population = Population.FULL)
+      expireAfterAccess = { Expire.DISABLED, Expire.ONE_MINUTE }, population = Population.FULL)
   void removeConditionally_wrongValue(Map<Int, Int> map, CacheContext context) {
     context.ticker().advance(Duration.ofSeconds(30));
     assertThat(map.remove(context.firstKey(), context.absentValue())).isFalse();
@@ -619,8 +630,18 @@ final class ExpireAfterAccessTest {
       cache.put(key, key.negate());
       context.ticker().advance(Duration.ofSeconds(1));
     }
+
+    // Reading the oldest entries promotes them into the protected deque as the most recent
+    var promoted = keys.subList(0, 5);
+    for (var key : promoted) {
+      assertThat(cache.getIfPresent(key)).isNotNull();
+      context.ticker().advance(Duration.ofSeconds(1));
+    }
+    var expected = new ArrayList<>(keys.subList(5, keys.size()));
+    expected.addAll(promoted);
+
     var oldest = expireAfterAccess.oldest(Integer.MAX_VALUE);
-    assertThat(oldest.keySet()).containsExactlyElementsIn(keys).inOrder();
+    assertThat(oldest.keySet()).containsExactlyElementsIn(expected).inOrder();
   }
 
   @ParameterizedTest
@@ -696,6 +717,7 @@ final class ExpireAfterAccessTest {
     var result = expireAfterAccess.oldest(stream -> stream
         .limit(context.initialSize() / 2)
         .collect(toImmutableMap(Map.Entry::getKey, Map.Entry::getValue)));
+    assertThat(result).hasSize(context.initialSize() / 2);
     assertThat(cache.asMap()).containsAtLeastEntriesIn(result);
     assertThat(cache).containsExactlyEntriesIn(context.original());
   }
@@ -728,6 +750,7 @@ final class ExpireAfterAccessTest {
       @ExpireAfterAccess FixedExpiration<Int, Int> expireAfterAccess) {
     context.ticker().advance(Duration.ofSeconds(30));
     var entries = expireAfterAccess.oldest(stream -> stream.collect(toImmutableList()));
+    assertThat(entries).hasSize(context.initialSize());
     for (var entry : entries) {
       assertThat(context).containsEntry(entry);
     }
@@ -797,9 +820,19 @@ final class ExpireAfterAccessTest {
       cache.put(key, key.negate());
       context.ticker().advance(Duration.ofSeconds(1));
     }
+
+    // Reading the oldest entries promotes them into the protected deque as the most recent
+    var promoted = keys.subList(0, 5);
+    for (var key : promoted) {
+      assertThat(cache.getIfPresent(key)).isNotNull();
+      context.ticker().advance(Duration.ofSeconds(1));
+    }
+    var expected = new ArrayList<>(keys.subList(5, keys.size()));
+    expected.addAll(promoted);
+
     var youngest = expireAfterAccess.youngest(Integer.MAX_VALUE);
-    var expected = ImmutableList.copyOf(keys).reverse();
-    assertThat(youngest.keySet()).containsExactlyElementsIn(expected).inOrder();
+    assertThat(youngest.keySet())
+        .containsExactlyElementsIn(ImmutableList.copyOf(expected).reverse()).inOrder();
   }
 
   @ParameterizedTest
@@ -875,6 +908,7 @@ final class ExpireAfterAccessTest {
     var result = expireAfterAccess.youngest(stream -> stream
         .limit(context.initialSize() / 2)
         .collect(toImmutableMap(Map.Entry::getKey, Map.Entry::getValue)));
+    assertThat(result).hasSize(context.initialSize() / 2);
     assertThat(cache.asMap()).containsAtLeastEntriesIn(result);
     assertThat(cache).containsExactlyEntriesIn(context.original());
   }
@@ -908,6 +942,7 @@ final class ExpireAfterAccessTest {
       @ExpireAfterAccess FixedExpiration<Int, Int> expireAfterAccess) {
     context.ticker().advance(Duration.ofSeconds(30));
     var entries = expireAfterAccess.youngest(stream -> stream.collect(toImmutableList()));
+    assertThat(entries).hasSize(context.initialSize());
     for (var entry : entries) {
       assertThat(context).containsEntry(entry);
     }

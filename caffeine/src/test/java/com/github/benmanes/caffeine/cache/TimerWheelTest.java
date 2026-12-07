@@ -71,7 +71,9 @@ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 @SuppressWarnings({"ClassEscapesDefinedScope", "GuardedBy"})
 final class TimerWheelTest {
   private static final long[] CLOCKS = {Long.MIN_VALUE, -SPANS[0] + 1, 0L, 0xfffffffc0000000L,
-      Long.MAX_VALUE - SPANS[0] + 1, Long.MAX_VALUE, ThreadLocalRandom.current().nextLong()};
+      Long.MAX_VALUE - SPANS[0] + 1, Long.MAX_VALUE, 5 * SPANS[1],
+      ThreadLocalRandom.current().nextLong()};
+  private static final long FUZZY_SPAN = TimeUnit.DAYS.toNanos(1) + SPANS[SPANS.length - 1];
 
   // Use printTimerWheel(timerWheel) to debug
 
@@ -506,8 +508,9 @@ final class TimerWheelTest {
   void getExpirationDelay_occupiedCurrentBucket_higherWheel() {
     var timerWheel = new TimerWheel<Int, Int>();
 
-    // just shy of a wheel[1] tick
-    long clock = 2 * SPANS[1] - SPANS[0];
+    // just shy of a wheel[1] tick, in a bucket other than 0 or 1 so that peeking at fixed buckets
+    // cannot pass for peeking at the current and next ones
+    long clock = 6 * SPANS[1] - SPANS[0];
     timerWheel.nanos = clock;
 
     // a timer a full wheel[1] revolution out wraps onto the current bucket
@@ -597,14 +600,23 @@ final class TimerWheelTest {
   }
 
   private static Stream<Arguments> fuzzySchedule() {
-    long[] times = new long[5_000];
-    long clock = ThreadLocalRandom.current().nextLong();
-    long bound = clock + TimeUnit.DAYS.toNanos(1) + SPANS[SPANS.length - 1];
-    for (int i = 0; i < times.length; i++) {
-      times[i] = ThreadLocalRandom.current().nextLong(clock + 1, bound);
-    }
-    long duration = ThreadLocalRandom.current().nextLong(clock + 1, bound);
+    long clock = fuzzyClock();
+    long[] times = fuzzyTimes(clock);
+    long duration = ThreadLocalRandom.current().nextLong(clock + 1, clock + FUZZY_SPAN);
     return Stream.of(arguments(clock, duration, times));
+  }
+
+  private static long fuzzyClock() {
+    // a clock this close to the maximum would wrap the bound, so the draws could not be made
+    return ThreadLocalRandom.current().nextLong(Long.MIN_VALUE, Long.MAX_VALUE - FUZZY_SPAN);
+  }
+
+  private static long[] fuzzyTimes(long clock) {
+    long[] times = new long[5_000];
+    for (int i = 0; i < times.length; i++) {
+      times[i] = ThreadLocalRandom.current().nextLong(clock + 1, clock + FUZZY_SPAN);
+    }
+    return times;
   }
 
   private static void checkTimerWheel(TimerWheel<?, ?> timerWheel, long duration) {
@@ -643,9 +655,11 @@ final class TimerWheelTest {
 
     timer.setVariableTime(clock + TimeUnit.HOURS.toNanos(2));
     timerWheel.reschedule(timer);
+    assertList(startBucket);
     assertThat(timer.getNextInVariableOrder()).isNotSameInstanceAs(startBucket);
 
     timerWheel.advance(cache, clock + TimeUnit.DAYS.toNanos(1), Integer.MAX_VALUE);
+    verify(cache).evictEntry(any(), any(), anyLong());
     checkEmpty(timerWheel);
   }
 
@@ -694,8 +708,8 @@ final class TimerWheelTest {
     assertThat(timer.next).isNull();
   }
 
-  @ParameterizedTest @MethodSource("fuzzySchedule")
-  void deschedule_fuzzy(long clock, long nanos, long[] times) {
+  @ParameterizedTest @MethodSource("fuzzyDeschedule")
+  void deschedule_fuzzy(long clock, long[] times) {
     var timerWheel = new TimerWheel<Int, Int>();
     var timers = new ArrayList<Timer>();
     timerWheel.nanos = clock;
@@ -708,7 +722,12 @@ final class TimerWheelTest {
     for (Timer timer : timers) {
       timerWheel.deschedule(timer);
     }
-    checkTimerWheel(timerWheel, nanos);
+    checkEmpty(timerWheel);
+  }
+
+  private static Stream<Arguments> fuzzyDeschedule() {
+    long clock = fuzzyClock();
+    return Stream.of(arguments(clock, fuzzyTimes(clock)));
   }
 
   @ParameterizedTest @MethodSource("clock")

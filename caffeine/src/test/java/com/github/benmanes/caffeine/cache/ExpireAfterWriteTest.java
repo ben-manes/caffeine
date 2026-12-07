@@ -22,6 +22,7 @@ import static com.github.benmanes.caffeine.cache.CacheSpec.Expiration.VARIABLE;
 import static com.github.benmanes.caffeine.cache.CacheSubject.assertThat;
 import static com.github.benmanes.caffeine.cache.RemovalCause.EXPIRED;
 import static com.github.benmanes.caffeine.testing.Awaits.await;
+import static com.github.benmanes.caffeine.testing.CollectionSubject.assertThat;
 import static com.github.benmanes.caffeine.testing.FutureSubject.assertThat;
 import static com.github.benmanes.caffeine.testing.MapSubject.assertThat;
 import static com.github.benmanes.caffeine.testing.Nullness.nullFunction;
@@ -92,7 +93,8 @@ final class ExpireAfterWriteTest {
 
   @ParameterizedTest
   @CacheSpec(population = { Population.PARTIAL, Population.FULL },
-      mustExpireWithAnyOf = { AFTER_WRITE, VARIABLE }, expireAfterWrite = Expire.ONE_MINUTE,
+      mustExpireWithAnyOf = { AFTER_WRITE, VARIABLE },
+      expireAfterWrite = { Expire.DISABLED, Expire.ONE_MINUTE },
       expiry = { CacheExpiry.DISABLED, CacheExpiry.WRITE }, expiryTime = Expire.ONE_MINUTE)
   void get(Cache<Int, Int> cache, CacheContext context) {
     Function<Int, Int> mappingFunction = key -> requireNonNull(context.original().get(key));
@@ -112,7 +114,8 @@ final class ExpireAfterWriteTest {
 
   @ParameterizedTest
   @CacheSpec(population = { Population.PARTIAL, Population.FULL },
-      mustExpireWithAnyOf = { AFTER_WRITE, VARIABLE }, expireAfterWrite = Expire.ONE_MINUTE,
+      mustExpireWithAnyOf = { AFTER_WRITE, VARIABLE },
+      expireAfterWrite = { Expire.DISABLED, Expire.ONE_MINUTE },
       expiry = { CacheExpiry.DISABLED, CacheExpiry.WRITE }, expiryTime = Expire.ONE_MINUTE)
   void getAllPresent(Cache<Int, Int> cache, CacheContext context) {
     context.ticker().advance(Duration.ofSeconds(30));
@@ -131,7 +134,8 @@ final class ExpireAfterWriteTest {
 
   @ParameterizedTest
   @CacheSpec(population = { Population.PARTIAL, Population.FULL },
-      mustExpireWithAnyOf = { AFTER_WRITE, VARIABLE }, expireAfterWrite = Expire.ONE_MINUTE,
+      mustExpireWithAnyOf = { AFTER_WRITE, VARIABLE },
+      expireAfterWrite = { Expire.DISABLED, Expire.ONE_MINUTE },
       expiry = { CacheExpiry.DISABLED, CacheExpiry.WRITE }, expiryTime = Expire.ONE_MINUTE)
   void getAll(Cache<Int, Int> cache, CacheContext context) {
     context.ticker().advance(Duration.ofSeconds(30));
@@ -156,7 +160,8 @@ final class ExpireAfterWriteTest {
 
   @ParameterizedTest
   @CacheSpec(population = { Population.PARTIAL, Population.FULL },
-      mustExpireWithAnyOf = { AFTER_WRITE, VARIABLE }, expireAfterWrite = Expire.ONE_MINUTE,
+      mustExpireWithAnyOf = { AFTER_WRITE, VARIABLE },
+      expireAfterWrite = { Expire.DISABLED, Expire.ONE_MINUTE },
       expiry = { CacheExpiry.DISABLED, CacheExpiry.WRITE }, expiryTime = Expire.ONE_MINUTE)
   void get_loading(LoadingCache<Int, Int> cache, CacheContext context) {
     context.ticker().advance(Duration.ofSeconds(30));
@@ -173,7 +178,8 @@ final class ExpireAfterWriteTest {
 
   @ParameterizedTest
   @CacheSpec(population = { Population.PARTIAL, Population.FULL },
-      mustExpireWithAnyOf = { AFTER_WRITE, VARIABLE }, expireAfterWrite = Expire.ONE_MINUTE,
+      mustExpireWithAnyOf = { AFTER_WRITE, VARIABLE },
+      expireAfterWrite = { Expire.DISABLED, Expire.ONE_MINUTE },
       expiry = { CacheExpiry.DISABLED, CacheExpiry.WRITE }, expiryTime = Expire.ONE_MINUTE,
       loader = {Loader.IDENTITY, Loader.BULK_IDENTITY})
   void getAll_loading(LoadingCache<Int, Int> cache, CacheContext context) {
@@ -197,7 +203,8 @@ final class ExpireAfterWriteTest {
 
   @ParameterizedTest
   @CacheSpec(population = { Population.PARTIAL, Population.FULL },
-      mustExpireWithAnyOf = { AFTER_WRITE, VARIABLE }, expireAfterWrite = Expire.ONE_MINUTE,
+      mustExpireWithAnyOf = { AFTER_WRITE, VARIABLE },
+      expireAfterWrite = { Expire.DISABLED, Expire.ONE_MINUTE },
       expiry = { CacheExpiry.DISABLED, CacheExpiry.WRITE }, expiryTime = Expire.ONE_MINUTE)
   void getIfPresent(AsyncCache<Int, Int> cache, CacheContext context) {
     context.ticker().advance(Duration.ofSeconds(30));
@@ -239,7 +246,8 @@ final class ExpireAfterWriteTest {
 
   @ParameterizedTest
   @CacheSpec(population = Population.FULL,
-      mustExpireWithAnyOf = { AFTER_WRITE, VARIABLE }, expireAfterWrite = Expire.ONE_MINUTE,
+      mustExpireWithAnyOf = { AFTER_WRITE, VARIABLE },
+      expireAfterWrite = { Expire.DISABLED, Expire.ONE_MINUTE },
       expiry = { CacheExpiry.DISABLED, CacheExpiry.WRITE }, expiryTime = Expire.ONE_MINUTE,
       startTime = {StartTime.RANDOM, StartTime.ONE_MINUTE_FROM_MAX})
   void putIfAbsent(Map<Int, Int> map, CacheContext context) {
@@ -274,7 +282,8 @@ final class ExpireAfterWriteTest {
 
   @ParameterizedTest
   @CacheSpec(population = Population.SINGLETON, compute = Compute.SYNC,
-      mustExpireWithAnyOf = { AFTER_WRITE, VARIABLE }, expireAfterWrite = Expire.ONE_MINUTE,
+      mustExpireWithAnyOf = { AFTER_WRITE, VARIABLE },
+      expireAfterWrite = { Expire.DISABLED, Expire.ONE_MINUTE },
       expiry = { CacheExpiry.DISABLED, CacheExpiry.WRITE }, expiryTime = Expire.ONE_MINUTE)
   void compute_sameInstance(Map<Int, Int> map, CacheContext context) {
     Int value = context.original().get(context.firstKey());
@@ -290,7 +299,8 @@ final class ExpireAfterWriteTest {
 
   @ParameterizedTest
   @CacheSpec(population = Population.SINGLETON,
-      mustExpireWithAnyOf = { AFTER_WRITE, VARIABLE }, expireAfterWrite = Expire.ONE_MINUTE,
+      mustExpireWithAnyOf = { AFTER_WRITE, VARIABLE },
+      expireAfterWrite = { Expire.DISABLED, Expire.ONE_MINUTE },
       expiry = { CacheExpiry.DISABLED, CacheExpiry.WRITE }, expiryTime = Expire.ONE_MINUTE)
   void merge_sameInstance(Map<Int, Int> map, CacheContext context) {
     Int value = context.original().get(context.firstKey());
@@ -584,6 +594,7 @@ final class ExpireAfterWriteTest {
     var result = expireAfterWrite.oldest(stream -> stream
         .limit(context.initialSize() / 2)
         .collect(toImmutableMap(Map.Entry::getKey, Map.Entry::getValue)));
+    assertThat(result).hasSize(context.initialSize() / 2);
     assertThat(cache.asMap()).containsAtLeastEntriesIn(result);
     assertThat(cache).containsExactlyEntriesIn(context.original());
   }
@@ -616,6 +627,7 @@ final class ExpireAfterWriteTest {
       @ExpireAfterWrite FixedExpiration<Int, Int> expireAfterWrite) {
     context.ticker().advance(Duration.ofSeconds(30));
     var entries = expireAfterWrite.oldest(stream -> stream.collect(toImmutableList()));
+    assertThat(entries).hasSize(context.initialSize());
     for (var entry : entries) {
       assertThat(context).containsEntry(entry);
     }
@@ -744,6 +756,7 @@ final class ExpireAfterWriteTest {
     var result = expireAfterWrite.youngest(stream -> stream
         .limit(context.initialSize() / 2)
         .collect(toImmutableMap(Map.Entry::getKey, Map.Entry::getValue)));
+    assertThat(result).hasSize(context.initialSize() / 2);
     assertThat(cache.asMap()).containsAtLeastEntriesIn(result);
     assertThat(cache).containsExactlyEntriesIn(context.original());
   }
@@ -777,6 +790,7 @@ final class ExpireAfterWriteTest {
       @ExpireAfterWrite FixedExpiration<Int, Int> expireAfterWrite) {
     context.ticker().advance(Duration.ofSeconds(30));
     var entries = expireAfterWrite.youngest(stream -> stream.collect(toImmutableList()));
+    assertThat(entries).hasSize(context.initialSize());
     for (var entry : entries) {
       assertThat(context).containsEntry(entry);
     }
