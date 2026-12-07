@@ -63,6 +63,8 @@ final class TimerWheelFuzzer {
     var allTimers = new ArrayList<Timer>();
     var inWheel = new HashSet<Timer>();
 
+    // The previous input's mock is reachable from its own stubbing, so Mockito never releases it
+    Mockito.framework().clearInlineMocks();
     BoundedLocalCache<Object, Object> cache = Mockito.mock();
 
     // An eviction notifies a removal listener, which may run on the caller's thread and re-enter

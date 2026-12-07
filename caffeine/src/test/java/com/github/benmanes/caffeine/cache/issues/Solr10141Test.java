@@ -21,7 +21,6 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
 import static java.util.Locale.US;
 
-import java.time.Duration;
 import java.util.Random;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -75,10 +74,12 @@ final class Solr10141Test {
       try {
         assertThat(v).isNotNull();
         assertThat(v.key).isEqualTo(k);
-        boolean first = v.live.compareAndSet(/* expectedValue= */ true, /* newValue= */ false);
-        assertWithMessage("listener called more than once! k=%s, v=%s, removalCause=%s",
-            k, v, removalCause).that(first).isTrue();
-        removals.incrementAndGet();
+        if (v.live.compareAndSet(/* expectedValue= */ true, /* newValue= */ false)) {
+          removals.incrementAndGet();
+        } else {
+          failed.add(new IllegalStateException(String.format(US,
+              "listener called more than once! k=%s, v=%s, removalCause=%s", k, v, removalCause)));
+        }
       } catch (Throwable t) {
         failed.add(t);
       }
@@ -149,15 +150,19 @@ final class Solr10141Test {
     var failed = new ConcurrentLinkedQueue<Throwable>();
 
     // The cache logs and swallows a listener's exception, so the listener records its own
-    // failures where the test checks them
+    // failures where the test checks them. It runs for each of about 10M removals, and a message
+    // assertion for the duplicate check slows it enough to leave millions of them queued on the
+    // common pool when the load ends
     RemovalListener<Long, Val> listener = (k, v, removalCause) -> {
       try {
         assertThat(v).isNotNull();
         assertThat(v.key).isEqualTo(k);
-        boolean first = v.live.compareAndSet(/* expectedValue= */ true, /* newValue= */ false);
-        assertWithMessage("listener called more than once! k=%s, v=%s, removalCause=%s",
-            k, v, removalCause).that(first).isTrue();
-        removals.incrementAndGet();
+        if (v.live.compareAndSet(/* expectedValue= */ true, /* newValue= */ false)) {
+          removals.incrementAndGet();
+        } else {
+          failed.add(new IllegalStateException(String.format(US,
+              "listener called more than once! k=%s, v=%s, removalCause=%s", k, v, removalCause)));
+        }
       } catch (Throwable t) {
         failed.add(t);
       }
@@ -198,10 +203,7 @@ final class Solr10141Test {
     });
 
     cache.asMap().clear();
-
-    // Millions of notifications are still queued on the common pool, and a small CI runner can
-    // take longer than the default bound to deliver them
-    await().atMost(Duration.ofMinutes(1)).until(() -> inserts.get() == removals.get());
+    await().until(() -> inserts.get() == removals.get());
     assertThat(failed).isEmpty();
   }
 

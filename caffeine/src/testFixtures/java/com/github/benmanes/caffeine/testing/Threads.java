@@ -20,6 +20,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static java.util.Locale.US;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import java.lang.management.ManagementFactory;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -70,7 +71,7 @@ public final class Threads {
 
   private static final int ITERATIONS = 40_000;
   private static final int NTHREADS = 20;
-  private static final int TIMEOUT = 60;
+  private static final int TIMEOUT = 300;
 
   private Threads() {}
 
@@ -106,6 +107,16 @@ public final class Threads {
       Throwables.throwIfUnchecked(error);
       throw new IllegalStateException(error);
     }
+  }
+
+  /** Returns whether the thread is waiting for a lock that the owner holds. */
+  @SuppressWarnings("deprecation")
+  public static boolean isBlockedBy(@Nullable Thread thread, Thread owner) {
+    if (thread == null) {
+      return false;
+    }
+    var info = ManagementFactory.getThreadMXBean().getThreadInfo(thread.getId());
+    return (info != null) && (info.getLockOwnerId() == owner.getId());
   }
 
   /**

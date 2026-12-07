@@ -38,6 +38,7 @@ import static com.github.benmanes.caffeine.testing.Nullness.nullPredicate;
 import static com.github.benmanes.caffeine.testing.Nullness.nullRef;
 import static com.github.benmanes.caffeine.testing.Nullness.nullValue;
 import static com.github.benmanes.caffeine.testing.Threads.executor;
+import static com.github.benmanes.caffeine.testing.Threads.isBlockedBy;
 import static com.google.common.base.MoreObjects.firstNonNull;
 import static com.google.common.base.Predicates.not;
 import static com.google.common.collect.ImmutableMap.toImmutableMap;
@@ -66,7 +67,6 @@ import static org.slf4j.event.Level.TRACE;
 import static org.slf4j.event.Level.WARN;
 
 import java.io.IOException;
-import java.lang.management.ManagementFactory;
 import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -4472,16 +4472,6 @@ final class AsMapTest {
   @SuppressWarnings({"TypeParameterUnusedInFormals", "unchecked"})
   private static <E extends Throwable> E uncheckedThrow(Throwable throwable) throws E {
     throw (E) throwable;
-  }
-
-  /** Returns whether the thread is waiting for a lock that the owner holds. */
-  @SuppressWarnings("deprecation")
-  private static boolean isBlockedBy(@Nullable Thread thread, Thread owner) {
-    if (thread == null) {
-      return false;
-    }
-    var info = ManagementFactory.getThreadMXBean().getThreadInfo(thread.getId());
-    return (info != null) && (info.getLockOwnerId() == owner.getId());
   }
 
   private static final class BrokenEquality {

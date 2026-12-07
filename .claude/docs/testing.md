@@ -125,6 +125,12 @@ assertThat(listener.removed()).containsExactly(
     new RemovalNotification<>(key, value, RemovalCause.EXPIRED));
 ```
 
+The cache logs and swallows a listener's exception, so a listener that checks each notification
+records its failures where the test asserts them. Under load keep that check cheap: in
+`Solr10141Test.clear` the listener runs for about 10M removals, and an `assertWithMessage` per
+call left 4-5M of them queued on the common pool when the load ended, against 0.1-2M with a plain
+comparison, which took the drain past Awaitility's 10 s bound on a slow CI runner.
+
 ### Async coordination
 
 ```java
@@ -218,23 +224,33 @@ The answer can instead fill the slot or swap the table that the code rechecks un
 the `StripedBufferTest` lock tests do. Where the CAS's own effect does not matter, stubbing its
 result is enough (`BoundedLocalCacheTest.refreshIfNeeded_skip_casWriteTime`).
 
+#### Inline mocks slow the whole JVM
+
+The inline mock maker retransforms a mocked or spied class and its superclasses, and the change
+lasts for the rest of the JVM: every later call to their methods, on any instance and from any
+test in that shard, first looks up whether the receiver is a mock. Spying a test double such as
+`FakeBuffer` costs nothing elsewhere, but mocking `BoundedLocalCache` (as `TimerWheelTest` does)
+or spying a node instruments the cache's hot path. In the CI shard that runs
+`MultiThreadedTest.concurrent_expiryWrite` on JDK 27, that lookup took 57% of the JVM's CPU
+samples, and the test was about ten times slower there than alone.
+
 ### Thread state polling for race coordination
 
-Use Awaitility + `Thread.getState()` instead of latches:
+Use Awaitility instead of latches. When the test holds the lock that the other thread must reach,
+wait until that thread is blocked by it: `Threads.isBlockedBy` compares the lock owner that
+`ThreadMXBean` reports with the holding thread.
 
 ```java
-await().until(() -> {
-    var thread = writer.get();
-    return thread != null && EnumSet.of(BLOCKED, WAITING).contains(thread.getState());
-});
+var owner = Thread.currentThread();
+await().until(() -> isBlockedBy(writer.get(), owner));
 ```
 
-The state says only that the thread is blocked, not where. In a fresh test JVM a thread also
-blocks on the class loading lock while parallel cells load the same class. When the outcome depends
-on where the thread waits, as Guava's iterator-based `retainAll` does (it reports a change only if
-its iterator reached the entry before the compute removed it), wait until the lock that the test
-holds is the one the thread waits for: `AsMapTest.isBlockedBy` compares the lock owner that
-`ThreadMXBean` reports with the holding thread.
+A `Thread.getState()` check says only that the thread waits, not where. In a fresh test JVM a thread
+also blocks on the class loading lock while parallel cells load the same class, and an evictor that
+stalls on any other lock passes a `BLOCKED`/`WAITING` check, failing
+`evict_resurrect_expireAfterWrite` as CI did. A thread still in its own Awaitility wait is
+`TIMED_WAITING` and does not pass it. Use a state check only when the outcome does not depend on
+where the thread waits.
 
 ### State reset after intentional corruption
 
@@ -356,7 +372,12 @@ final class EvictionFrayTest {
   `runConcurrently(nThreads, task)` starts the task on every thread at once and rethrows the
   first failure after all of them finish. Run a background task as
   `CompletableFuture.runAsync(task, executor)` and assert its future: an assertion in a task
-  that nothing joins cannot fail the test
+  that nothing joins cannot fail the test. `runTest` fails a cell whose threads run past 300 s,
+  a bound for a hang rather than for speed. How long a cell takes depends on what ran before it
+  in the JVM (see [Inline mocks slow the whole JVM](#inline-mocks-slow-the-whole-jvm)): on JDK 27
+  `concurrent_expiryWrite`'s unbounded cells took at most 5.4 s alone on a CI runner but 37-78 s
+  in their shard, and a slow runner doubles that. A timed-out cell's threads keep running into
+  the next cell
 - **`FakeTicker`** (Guava) — `advance(Duration)` for time control
 - **Validation annotations**: `@CheckNoEvictions`, `@CheckMaxLogLevel(WARN)`,
   `@CheckNoStats`
@@ -484,6 +505,19 @@ fix is to delete the now-dead branch, not to test it.)
   `TimerWheelFuzzer` and the rest match bare. The bare name of a holder fuzzer matches no test and
   fails with "No tests found for given includes"
 - Fuzz tests require `JAZZER_FUZZ=1` environment variable (set by the Gradle task)
+- A fuzz target runs every input in one JVM, so whatever an input leaves reachable accumulates
+  for the whole run. Mockito's inline mock maker maps each mock weakly to a handler that holds
+  its stubbing and the invocations it recorded, each with its stack location, so a mock whose
+  answer captures the mock is never released. `TimerWheelFuzzer`'s eviction answer passes the
+  mock back into the wheel, so it calls `Mockito.framework().clearInlineMocks()` at the start of
+  each input. Without that, a five-minute JDK 26 run retained about 24 KB per input and ended
+  with its 4 GB heap full, and the faster JDK 27 job ran out of memory. Read the heap after GC
+  (`-Pjfr`, `jdk.GCHeapSummary`) before suspecting the cache of a fuzz job's memory growth
+- On JDK 27, Jazzer 0.30.0 instruments nothing: the pulse lines carry no `cov:`, the corpus stays
+  at `1/1b`, and it warns "Is the code instrumented for coverage?". The latest-JDK fuzz jobs are
+  then random mutation of inputs up to 4 KB, at two to five times the guided rate
+- `-Pjfr` passes event settings in the `event#setting` form that JDK 17 introduced, so a JDK 11
+  test JVM fails to start with it. Run the recording on a later JDK (`-PjavaVersion=26`)
 - The current `fuzzTest` JaCoCo compatibility guard checks the configured Java toolchain
   language version, not a separately selected test launcher. With `-PjavaVersion=11
   -PjavaTestVersion=25`, it leaves JaCoCo enabled despite running Jazzer on JDK 25. The frozen

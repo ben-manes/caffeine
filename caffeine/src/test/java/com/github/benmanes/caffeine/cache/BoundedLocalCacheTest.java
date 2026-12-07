@@ -71,6 +71,7 @@ import static com.github.benmanes.caffeine.testing.Nullness.nullReferenceQueue;
 import static com.github.benmanes.caffeine.testing.Nullness.nullString;
 import static com.github.benmanes.caffeine.testing.Nullness.nullValue;
 import static com.github.benmanes.caffeine.testing.Threads.executor;
+import static com.github.benmanes.caffeine.testing.Threads.isBlockedBy;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.truth.Truth.assertThat;
@@ -2957,8 +2958,8 @@ final class BoundedLocalCacheTest {
       writing.set(true);
       assertThat(v).isNull();
       await().untilTrue(started);
-      var thread = requireNonNull(evictor.get());
-      await().untilAsserted(() -> assertThat(thread.getState()).isAnyOf(BLOCKED, WAITING));
+      var owner = Thread.currentThread();
+      await().until(() -> isBlockedBy(evictor.get(), owner));
       return newValue;
     });
 
@@ -2991,8 +2992,8 @@ final class BoundedLocalCacheTest {
     cache.asMap().compute(key, (k, v) -> {
       writing.set(true);
       await().untilTrue(started);
-      var thread = requireNonNull(evictor.get());
-      await().untilAsserted(() -> assertThat(thread.getState()).isAnyOf(BLOCKED, WAITING));
+      var owner = Thread.currentThread();
+      await().until(() -> isBlockedBy(evictor.get(), owner));
       return List.of();
     });
 
@@ -3023,8 +3024,8 @@ final class BoundedLocalCacheTest {
     cache.asMap().compute(context.absentKey(), (k, v) -> {
       writing.set(true);
       await().untilTrue(started);
-      var thread = requireNonNull(evictor.get());
-      await().untilAsserted(() -> assertThat(thread.getState()).isAnyOf(BLOCKED, WAITING));
+      var owner = Thread.currentThread();
+      await().until(() -> isBlockedBy(evictor.get(), owner));
       return context.absentKey();
     });
 
@@ -3053,8 +3054,8 @@ final class BoundedLocalCacheTest {
     cache.asMap().compute(context.absentKey(), (k, v) -> {
       await().untilTrue(started);
       writing.set(true);
-      var thread = requireNonNull(evictor.get());
-      await().untilAsserted(() -> assertThat(thread.getState()).isAnyOf(BLOCKED, WAITING));
+      var owner = Thread.currentThread();
+      await().until(() -> isBlockedBy(evictor.get(), owner));
       cache.policy().expireAfterAccess().orElseThrow().setExpiresAfter(Duration.ofHours(1));
       return v;
     });
@@ -3083,8 +3084,8 @@ final class BoundedLocalCacheTest {
     cache.asMap().compute(context.absentKey(), (k, v) -> {
       writing.set(true);
       await().untilTrue(started);
-      var thread = requireNonNull(evictor.get());
-      await().untilAsserted(() -> assertThat(thread.getState()).isAnyOf(BLOCKED, WAITING));
+      var owner = Thread.currentThread();
+      await().until(() -> isBlockedBy(evictor.get(), owner));
       cache.policy().expireAfterWrite().orElseThrow().setExpiresAfter(Duration.ofHours(1));
       return v;
     });
@@ -3113,8 +3114,8 @@ final class BoundedLocalCacheTest {
     cache.asMap().compute(context.absentKey(), (k, v) -> {
       writing.set(true);
       await().untilTrue(started);
-      var thread = requireNonNull(evictor.get());
-      await().untilAsserted(() -> assertThat(thread.getState()).isAnyOf(BLOCKED, WAITING));
+      var owner = Thread.currentThread();
+      await().until(() -> isBlockedBy(evictor.get(), owner));
       return context.absentKey();
     });
 
@@ -3146,8 +3147,8 @@ final class BoundedLocalCacheTest {
     synchronized (node) {
       writing.set(true);
       await().untilTrue(started);
-      var thread = requireNonNull(evictor.get());
-      await().untilAsserted(() -> assertThat(thread.getState()).isAnyOf(BLOCKED, WAITING));
+      var owner = Thread.currentThread();
+      await().until(() -> isBlockedBy(evictor.get(), owner));
       node.setVariableTime(context.ticker().read() + TimeUnit.DAYS.toNanos(1));
     }
 
