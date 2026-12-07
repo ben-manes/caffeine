@@ -203,7 +203,9 @@ final class JavaSerializationCopierTest {
   @ParameterizedTest @MethodSource("copiers")
   void mutable(Copier copier) {
     var ints = new ArrayList<>(Arrays.asList(0, 1, 2, 3, 4));
-    assertThat(copy(copier, ints)).containsExactlyElementsIn(ints).inOrder();
+    var copied = copy(copier, ints);
+    assertThat(copied).isNotSameInstanceAs(ints);
+    assertThat(copied).containsExactlyElementsIn(ints).inOrder();
   }
 
   @Test
@@ -240,7 +242,9 @@ final class JavaSerializationCopierTest {
   @SuppressWarnings({"JavaUtilDate", "PMD.ReplaceJavaUtilDate", "UndefinedEquals"})
   void deepCopy_date(Copier copier) {
     var date = new Date();
-    assertThat(copy(copier, date)).isEqualTo(date);
+    var copied = copy(copier, date);
+    assertThat(copied).isNotSameInstanceAs(date);
+    assertThat(copied).isEqualTo(date);
   }
 
   @ParameterizedTest @MethodSource("copiers")
@@ -248,25 +252,34 @@ final class JavaSerializationCopierTest {
   void deepCopy_calendar(Copier copier) {
     var calendar = Calendar.getInstance(TimeZone.getTimeZone("UTC"), US);
     calendar.setTime(new Date());
-    assertThat(copy(copier, calendar)).isEqualTo(calendar);
+    var copied = copy(copier, calendar);
+    assertThat(copied).isNotSameInstanceAs(calendar);
+    assertThat(copied).isEqualTo(calendar);
   }
 
   @ParameterizedTest @MethodSource("copiers")
   void array_primitive(Copier copier) {
     int[] ints = { 0, 1, 2, 3, 4 };
-    assertThat(copy(copier, ints)).isEqualTo(ints);
+    var copied = copy(copier, ints);
+    assertThat(copied).isNotSameInstanceAs(ints);
+    assertThat(copied).isEqualTo(ints);
   }
 
   @ParameterizedTest @MethodSource("copiers")
   void array_immutable(Copier copier) {
     Integer[] ints = { 0, 1, 2, 3, 4 };
-    assertThat(copy(copier, ints)).asList().containsExactlyElementsIn(ints).inOrder();
+    var copied = copy(copier, ints);
+    assertThat(copied).isNotSameInstanceAs(ints);
+    assertThat(copied).asList().containsExactlyElementsIn(ints).inOrder();
   }
 
   @ParameterizedTest @MethodSource("copiers")
   void array_mutable(Copier copier) {
     Object[] array = { new ArrayList<>(List.of(0, 1, 2, 3, 4)) };
-    assertThat(copy(copier, array)).asList().containsExactlyElementsIn(array).inOrder();
+    var copied = copy(copier, array);
+    assertThat(copied).isNotSameInstanceAs(array);
+    assertThat(copied[0]).isNotSameInstanceAs(array[0]);
+    assertThat(copied).asList().containsExactlyElementsIn(array).inOrder();
   }
 
   private static <T> T copy(Copier copier, T object) {

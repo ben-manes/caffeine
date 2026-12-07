@@ -28,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import java.lang.management.ManagementFactory;
 import java.lang.ref.WeakReference;
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.OptionalLong;
@@ -450,10 +451,15 @@ final class CacheManagerTest {
           URI.create(getClass().getName() + "-throwing-close"),
           fixture.cachingProvider().getDefaultClassLoader());
 
-      CacheProxy<?, ?> bomb = Mockito.mock();
-      Mockito.doThrow(new RuntimeException("boom")).when(bomb).close();
-      Mockito.when(bomb.getName()).thenReturn("bomb");
-      manager.caches.put("bomb", bomb);
+      // Every cache throws, so whichever closes first, the other is closed after its failure
+      var bombs = new ArrayList<CacheProxy<?, ?>>();
+      for (var name : List.of("bomb1", "bomb2")) {
+        CacheProxy<?, ?> bomb = Mockito.mock();
+        Mockito.doThrow(new RuntimeException("boom")).when(bomb).close();
+        Mockito.when(bomb.getName()).thenReturn(name);
+        manager.caches.put(name, bomb);
+        bombs.add(bomb);
+      }
 
       manager.close();
 
@@ -461,6 +467,9 @@ final class CacheManagerTest {
       // will be ignored. After executing this method, the isClosed() method will
       // return true."
       assertThat(manager.isClosed()).isTrue();
+      for (var bomb : bombs) {
+        Mockito.verify(bomb).close();
+      }
     }
   }
 
@@ -722,9 +731,13 @@ final class CacheManagerTest {
     CompleteConfiguration<?, ?> configuration = cache.getConfiguration(CompleteConfiguration.class);
     assertThat(configuration.isManagementEnabled()).isTrue();
     assertThat(configuration.isStatisticsEnabled()).isTrue();
-    ManagementFactory.getPlatformMBeanServer().getObjectInstance( new ObjectName(
-        String.format(US, "javax.cache:Cache=%s,CacheManager=%s,type=CacheStatistics",
-            cache.getName(), cache.getCacheManager().getCachingProvider().getClass().getName())));
+
+    // The flags are read from the settings, so only the registered beans show that they took
+    for (var type : List.of("CacheConfiguration", "CacheStatistics")) {
+      ManagementFactory.getPlatformMBeanServer().getObjectInstance(new ObjectName(
+          String.format(US, "javax.cache:Cache=%s,CacheManager=%s,type=%s", cache.getName(),
+              cache.getCacheManager().getCachingProvider().getClass().getName(), type)));
+    }
   }
 
   private static final class TrackingExecutor implements Executor, AutoCloseable {

@@ -17,6 +17,7 @@ package com.github.benmanes.caffeine.jcache.spi;
 
 import static com.github.benmanes.caffeine.jcache.JCacheFixture.nullRef;
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
 import static java.util.Objects.requireNonNull;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -57,8 +58,14 @@ final class CaffeineCachingProviderTest {
   @Test
   void loadClass_found_context() {
     runWithClassloader(context -> {
-      var jcacheClassLoader = new JCacheClassLoader(context);
-      assertThat(jcacheClassLoader.loadClass(Object.class.getName())).isNotNull();
+      var onlyContext = new ClassLoader() {
+        @Override public Class<?> loadClass(String name) {
+          return String.class;
+        }
+      };
+      Thread.currentThread().setContextClassLoader(onlyContext);
+      var jcacheClassLoader = new JCacheClassLoader(/* parent= */ null);
+      assertThat(jcacheClassLoader.loadClass("a.b.c")).isSameInstanceAs(String.class);
     });
   }
 
@@ -202,6 +209,21 @@ final class CaffeineCachingProviderTest {
 
   @Test
   void resource_found_context() {
+    runWithClassloader(context -> {
+      var url = Mockito.mock(URL.class);
+      var onlyContext = new ClassLoader() {
+        @Override public URL getResource(String name) {
+          return url;
+        }
+      };
+      Thread.currentThread().setContextClassLoader(onlyContext);
+      var jcacheClassLoader = new JCacheClassLoader(/* parent= */ null);
+      assertThat(jcacheClassLoader.getResource("a.b.c")).isSameInstanceAs(url);
+    });
+  }
+
+  @Test
+  void resource_found_class() {
     var classLoader = Thread.currentThread().getContextClassLoader();
     Thread.currentThread().setContextClassLoader(null);
     try {
@@ -210,14 +232,6 @@ final class CaffeineCachingProviderTest {
     } finally {
       Thread.currentThread().setContextClassLoader(classLoader);
     }
-  }
-
-  @Test
-  void resource_found_class() {
-    runWithClassloader(context -> {
-      var jcacheClassLoader = new JCacheClassLoader(context);
-      assertThat(jcacheClassLoader.getResource("")).isNotNull();
-    });
   }
 
   @Test
@@ -466,34 +480,40 @@ final class CaffeineCachingProviderTest {
 
   @Test
   void close_concurrentProviderAndManager_noDeadlock() throws InterruptedException {
+    // The writer is released even if the setup fails, and the provider is closed only if nothing
+    // deadlocked, as either would otherwise hang the cleanup
     var inWriterClose = new CountDownLatch(1);
     var releaseWriterClose = new CountDownLatch(1);
-    try (var provider = new CaffeineCachingProvider();
-         var cacheManager = provider.getCacheManager(
-             provider.getDefaultURI(), provider.getDefaultClassLoader());
-         var writer = new BlockingCacheWriter<>(inWriterClose, releaseWriterClose)) {
-      cacheManager.createCache("blocking",
-          new CaffeineConfiguration<>().setCacheWriterFactory(() -> writer));
+    @SuppressWarnings("PMD.CloseResource")
+    var provider = new CaffeineCachingProvider();
+    @SuppressWarnings("PMD.CloseResource")
+    var cacheManager = provider.getCacheManager(
+        provider.getDefaultURI(), provider.getDefaultClassLoader());
+    @SuppressWarnings("PMD.CloseResource")
+    var writer = new BlockingCacheWriter<>(inWriterClose, releaseWriterClose);
+    cacheManager.createCache("blocking",
+        new CaffeineConfiguration<>().setCacheWriterFactory(() -> writer));
 
-      // Holds the manager lock (closing the cache) while parked in writer.close().
-      var managerClose = new Thread(cacheManager::close, "manager-close");
-      managerClose.setDaemon(true);
+    // Holds the manager lock (closing the cache) while parked in writer.close().
+    var managerClose = new Thread(cacheManager::close, "manager-close");
+    // Holds the registry, then blocks acquiring the manager lock held above.
+    var providerClose = new Thread(provider::close, "provider-close");
+    managerClose.setDaemon(true);
+    providerClose.setDaemon(true);
+    try {
       managerClose.start();
       assertThat(inWriterClose.await(10, TimeUnit.SECONDS)).isTrue();
-
-      // Holds the registry, then blocks acquiring the manager lock held above.
-      var providerClose = new Thread(provider::close, "provider-close");
-      providerClose.setDaemon(true);
       providerClose.start();
       await().until(() -> providerClose.getState() == Thread.State.BLOCKED);
-
+    } finally {
       releaseWriterClose.countDown();
-
-      managerClose.join(TimeUnit.SECONDS.toMillis(10));
-      providerClose.join(TimeUnit.SECONDS.toMillis(10));
-      assertThat(managerClose.isAlive()).isFalse();
-      assertThat(providerClose.isAlive()).isFalse();
     }
+
+    managerClose.join(TimeUnit.SECONDS.toMillis(10));
+    providerClose.join(TimeUnit.SECONDS.toMillis(10));
+    assertWithMessage("deadlocked")
+        .that(managerClose.isAlive() || providerClose.isAlive()).isFalse();
+    provider.close();
   }
 
   private static void runWithClassloader(ThrowingConsumer<ClassLoader> consumer) {

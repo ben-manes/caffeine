@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyIterable;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
@@ -95,14 +96,17 @@ final class EventTypeAwareListenerTest {
   @Test
   @SuppressWarnings("try")
   void closed() throws Exception {
-    CacheEntryListener<Integer, Integer> listener = Mockito.mock();
+    CacheEntryCreatedListener<Integer, Integer> listener = Mockito.mock();
     try (var forwarder = new EventTypeAwareListener<>(listener);
         Cache<Integer, Integer> cache = Mockito.mock()) {
+      var event = new JCacheEntryEvent<>(cache, EventType.CREATED,
+          /* key= */ 1, /* hasOldValue= */ false, /* oldValue= */ null, /* newValue= */ 2);
+      assertThat(forwarder.dispatch(event)).isNull();
+      verify(listener).onCreated(anyIterable());
+
       when(cache.isClosed()).thenReturn(true);
-      var thrown = forwarder.dispatch(new JCacheEntryEvent<>(cache, EventType.CREATED,
-          /* key= */ 1, /* hasOldValue= */ false, /* oldValue= */ null, /* newValue= */ 2));
-      assertThat(thrown).isNull();
-      verifyNoInteractions(listener);
+      assertThat(forwarder.dispatch(event)).isNull();
+      verifyNoMoreInteractions(listener);
     }
   }
 

@@ -827,17 +827,22 @@ final class EventDispatcherTest {
       deliveries[0]++;
       throw new IllegalStateException("boom");
     };
-    var dispatcher = new EventDispatcher<Integer, Integer>(Runnable::run);
+    var tasks = new ConcurrentLinkedQueue<Runnable>();
+    var dispatcher = new EventDispatcher<Integer, Integer>(tasks::add);
     try (Cache<Integer, Integer> cache = Mockito.mock()) {
       dispatcher.register(new MutableCacheEntryListenerConfiguration<>(
           /* listenerFactory= */ () -> listener, /* filterFactory= */ null,
           /* isOldValueRequired= */ false, /* isSynchronous= */ true));
 
+      // The second event is queued behind the first before either runs, so a throwing listener
+      // must not break the per-key dispatch chain
       dispatcher.publishCreated(cache, 1, 2);
-      assertThrows(CacheEntryListenerException.class, dispatcher::awaitSynchronous);
-      // a throwing listener must not break the per-key dispatch chain
       dispatcher.publishCreated(cache, 1, 3);
-      assertThrows(CacheEntryListenerException.class, dispatcher::awaitSynchronous);
+      while (!tasks.isEmpty()) {
+        tasks.remove().run();
+      }
+      var e = assertThrows(CacheEntryListenerException.class, dispatcher::awaitSynchronous);
+      assertThat(e.getSuppressed()).hasLength(1);
     }
     assertThat(deliveries[0]).isEqualTo(2);
   }
@@ -968,6 +973,7 @@ final class EventDispatcherTest {
           }));
       assertThat(e).hasCauseThat().isSameInstanceAs(processorFailure);
       assertThat(e.getSuppressed()).hasLength(1);
+      assertThat(e.getSuppressed()[0]).hasCauseThat().isSameInstanceAs(listenerFailure);
     }
   }
 
@@ -1033,6 +1039,7 @@ final class EventDispatcherTest {
 
       assertThat(e).hasMessageThat().isEqualTo("copy failed");
       assertThat(e.getSuppressed()).hasLength(1);
+      assertThat(e.getSuppressed()[0]).hasCauseThat().isSameInstanceAs(listenerFailure);
     }
   }
 
@@ -1061,6 +1068,7 @@ final class EventDispatcherTest {
       var e = assertThrows(IllegalStateException.class, () -> cache.putAll(entries));
       assertThat(e).hasMessageThat().isEqualTo("weigher");
       assertThat(e.getSuppressed()).hasLength(1);
+      assertThat(e.getSuppressed()[0]).hasCauseThat().isSameInstanceAs(listenerFailure);
       assertThat(JCacheFixture.getDispatcher(cache).pending.get()).isEmpty();
     }
   }

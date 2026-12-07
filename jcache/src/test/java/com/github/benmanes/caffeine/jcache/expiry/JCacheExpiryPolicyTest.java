@@ -60,11 +60,6 @@ final class JCacheExpiryPolicyTest {
   }
 
   @Test
-  void equals_wrongType() {
-    assertThat(eternal.equals(new Object())).isFalse();
-  }
-
-  @Test
   void equals_other() {
     new EqualsTester()
         .addEqualityGroup(new JCacheExpiryPolicy(

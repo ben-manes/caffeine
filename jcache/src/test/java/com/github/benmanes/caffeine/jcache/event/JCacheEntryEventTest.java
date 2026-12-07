@@ -19,6 +19,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 
 import javax.cache.Cache;
@@ -86,8 +87,10 @@ final class JCacheEntryEventTest {
     try (Cache<Integer, Integer> cache = Mockito.mock()) {
       var event = new JCacheEntryEvent<>(cache, EventType.CREATED,
           1, /* hasOldValue= */ true, 2, 3);
+      // The expected elements are built independently of the iterator under test
+      var expected = List.<CacheEntryEvent<? extends Integer, ? extends Integer>>of(event);
       var tester = new IteratorTester<>(
-          6, IteratorFeature.UNMODIFIABLE, event, IteratorTester.KnownOrder.KNOWN_ORDER) {
+          6, IteratorFeature.UNMODIFIABLE, expected, IteratorTester.KnownOrder.KNOWN_ORDER) {
         @Override protected
             Iterator<CacheEntryEvent<? extends Integer, ? extends Integer>> newTargetIterator() {
           return event.iterator();

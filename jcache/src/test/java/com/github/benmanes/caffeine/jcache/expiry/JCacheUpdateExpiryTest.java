@@ -190,6 +190,10 @@ final class JCacheUpdateExpiryTest {
   void containsKey_expired() {
     try (var fixture = jcacheFixture()) {
       fixture.jcache().put(KEY_1, VALUE_1);
+      fixture.advanceHalfExpiry();
+      fixture.jcache().put(KEY_1, VALUE_2);
+      fixture.advanceHalfExpiry();
+      assertThat(fixture.jcache().containsKey(KEY_1)).isTrue();
       fixture.ticker().setAutoIncrementStep(EXPIRY_DURATION);
 
       assertThat(fixture.jcache().containsKey(KEY_1)).isFalse();
@@ -201,6 +205,10 @@ final class JCacheUpdateExpiryTest {
   void get_expired() {
     try (var fixture = jcacheFixture()) {
       fixture.jcache().put(KEY_1, VALUE_1);
+      fixture.advanceHalfExpiry();
+      fixture.jcache().put(KEY_1, VALUE_2);
+      fixture.advanceHalfExpiry();
+      assertThat(fixture.jcache().containsKey(KEY_1)).isTrue();
       fixture.ticker().setAutoIncrementStep(EXPIRY_DURATION.dividedBy(2));
 
       assertThat(fixture.jcache().get(KEY_1)).isNull();

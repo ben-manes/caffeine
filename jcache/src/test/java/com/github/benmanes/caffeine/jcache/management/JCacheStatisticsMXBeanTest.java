@@ -100,11 +100,10 @@ final class JCacheStatisticsMXBeanTest {
     // sites also check a captured statsEnabled, but invoke records its puts unconditionally and
     // relies on this guard.
     stats.recordPuts(1);
-    stats.recordGetTime(1);
-    stats.recordPutTime(1);
-    stats.recordRemoveTime(1);
+    stats.recordGetTime(TimeUnit.MILLISECONDS.toNanos(1));
+    stats.recordPutTime(TimeUnit.MILLISECONDS.toNanos(1));
+    stats.recordRemoveTime(TimeUnit.MILLISECONDS.toNanos(1));
     assertThat(stats.getCachePuts()).isEqualTo(0L);
-    assertThat(stats.getAverageGetTime()).isEqualTo(0F);
 
     // Enabled but zero: the guard on a non-zero count or duration still skips the add
     stats.enable(true);
@@ -113,6 +112,12 @@ final class JCacheStatisticsMXBeanTest {
     stats.recordPutTime(0);
     stats.recordRemoveTime(0);
     assertThat(stats.getCachePuts()).isEqualTo(0L);
+
+    // One request of each kind gives every average a divisor, so a time recorded while disabled
+    // would show
+    stats.recordHits(1);
+    stats.recordPuts(1);
+    stats.recordRemovals(1);
     assertThat(stats.getAverageGetTime()).isEqualTo(0F);
     assertThat(stats.getAveragePutTime()).isEqualTo(0F);
     assertThat(stats.getAverageRemoveTime()).isEqualTo(0F);

@@ -19,6 +19,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import java.util.concurrent.TimeUnit;
 
@@ -62,6 +63,7 @@ final class JCacheEvictionListenerTest {
     } else {
       verify(entryListener).onRemoved(any());
     }
+    verifyNoMoreInteractions(entryListener);
     assertThat(statistics.getCacheEvictions()).isEqualTo(1L);
   }
 
@@ -84,6 +86,7 @@ final class JCacheEvictionListenerTest {
     // A vendor expiry can outlive the JCache deadline, so an eviction of an expired entry is one
     listener.onRemoval(1, new Expirable<>(2, 3), cause);
     verify(entryListener).onExpired(any());
+    verifyNoMoreInteractions(entryListener);
     assertThat(statistics.getCacheEvictions()).isEqualTo(1L);
   }
 

@@ -43,17 +43,6 @@ final class EntryProcessorEntryTest {
   }
 
   @Test
-  @SuppressWarnings("EqualsWithItself")
-  void equals() {
-    assertThat(ENTRY.equals(ENTRY)).isTrue();
-  }
-
-  @Test
-  void hash() {
-    assertThat(ENTRY.hashCode()).isEqualTo(ENTRY.hashCode());
-  }
-
-  @Test
   void string() {
     assertThat(ENTRY.toString()).isEqualTo(Map.entry(1, 2).toString());
   }

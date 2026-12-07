@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -50,7 +51,6 @@ import org.mockito.Mockito;
 
 import com.github.benmanes.caffeine.jcache.JCacheFixture;
 import com.github.benmanes.caffeine.jcache.configuration.TypesafeConfigurator.Configurator;
-import com.github.benmanes.caffeine.jcache.copy.JavaSerializationCopier;
 import com.google.common.collect.Iterables;
 import com.typesafe.config.Config;
 import com.typesafe.config.ConfigException;
@@ -214,10 +214,10 @@ final class TypesafeConfigurationTest {
   }
 
   @Test
-  void configSource_file_invalid() {
+  void configSource_file_invalid() throws URISyntaxException {
     var classloader = requireNonNull(Thread.currentThread().getContextClassLoader());
-    assertThrows(ConfigException.IO.class, () ->
-        configSource().get(URI.create("file:/invalid.conf"), classloader));
+    var file = requireNonNull(getClass().getResource("/invalid.conf")).toURI();
+    assertThrows(ConfigException.Parse.class, () -> configSource().get(file, classloader));
   }
 
   @Test
@@ -346,6 +346,7 @@ final class TypesafeConfigurationTest {
     var configurator = new Configurator<>(root, "cache");
     configurator.addExecutor();
     verify(customized).hasPathOrNull(anyString());
+    verify(merged, never()).getString("executor");
   }
 
   @Test
@@ -373,7 +374,7 @@ final class TypesafeConfigurationTest {
     var recording = new RecordingClassLoader(original);
     Thread.currentThread().setContextClassLoader(recording);
     try {
-      var configuration = TypesafeConfigurator.from(config, "test-cache").orElseThrow();
+      var configuration = TypesafeConfigurator.from(config, "test-cache-2").orElseThrow();
       assertThat(recording.loaded).contains(configuration.getKeyType().getName());
       assertThat(recording.loaded).contains(configuration.getValueType().getName());
     } finally {
@@ -385,12 +386,13 @@ final class TypesafeConfigurationTest {
   void resolvesTypesWithNullContextClassLoader() {
     // A null thread-context classloader (e.g. under the bootstrap loader) falls back to the loader
     // that defined the configurator, so the key and value types still resolve.
-    Config config = ConfigFactory.load();
+    Config config = ConfigFactory.parseString("caffeine.jcache.app-types.key-type = "
+        + TestCacheLoader.class.getName()).withFallback(ConfigFactory.load());
     var original = requireNonNull(Thread.currentThread().getContextClassLoader());
     Thread.currentThread().setContextClassLoader(null);
     try {
-      var configuration = TypesafeConfigurator.from(config, "test-cache").orElseThrow();
-      assertThat(configuration.getKeyType()).isEqualTo(Object.class);
+      var configuration = TypesafeConfigurator.from(config, "app-types").orElseThrow();
+      assertThat(configuration.getKeyType()).isEqualTo(TestCacheLoader.class);
       assertThat(configuration.getValueType()).isEqualTo(Object.class);
     } finally {
       Thread.currentThread().setContextClassLoader(original);
@@ -440,7 +442,10 @@ final class TypesafeConfigurationTest {
     var config = config3.orElseThrow();
     assertThat(config.getKeyType()).isAssignableTo(String.class);
     assertThat(config.getValueType()).isAssignableTo(Integer.class);
-    assertThat(config.getCacheEntryListenerConfigurations()).hasSize(1);
+    var listener = requireNonNull(Iterables.getOnlyElement(
+        config.getCacheEntryListenerConfigurations()));
+    assertThat(listener.isSynchronous()).isTrue();
+    assertThat(listener.isOldValueRequired()).isFalse();
     assertThat(config.getExpiryPolicyFactory().create()).isInstanceOf(EternalExpiryPolicy.class);
   }
 
@@ -454,6 +459,13 @@ final class TypesafeConfigurationTest {
     assertThat(expiry.getExpiryForCreation()).isEqualTo(Duration.ETERNAL);
     assertThat(expiry.getExpiryForUpdate()).isEqualTo(Duration.FIVE_MINUTES);
     assertThat(expiry.getExpiryForAccess()).isEqualTo(Duration.TEN_MINUTES);
+    assertThat(config.isStatisticsEnabled()).isTrue();
+    assertThat(config.isManagementEnabled()).isFalse();
+    assertThat(config.isNativeStatisticsEnabled()).isTrue();
+    var listener = requireNonNull(Iterables.getOnlyElement(
+        config.getCacheEntryListenerConfigurations()));
+    assertThat(listener.isSynchronous()).isFalse();
+    assertThat(listener.isOldValueRequired()).isTrue();
   }
 
   @Test
@@ -516,6 +528,8 @@ final class TypesafeConfigurationTest {
     assertThat(config.getCacheWriter()).isInstanceOf(TestCacheWriter.class);
     assertThat(requireNonNull(config.getCacheLoaderFactory()).create())
         .isInstanceOf(TestCacheLoader.class);
+    assertThat(config.isReadThrough()).isTrue();
+    assertThat(config.isWriteThrough()).isTrue();
     assertThat(config.isNativeStatisticsEnabled()).isTrue();
     assertThat(config.isStatisticsEnabled()).isTrue();
     assertThat(config.isManagementEnabled()).isTrue();
@@ -528,7 +542,7 @@ final class TypesafeConfigurationTest {
 
   static void checkStoreByValue(CaffeineConfiguration<?, ?> config) {
     assertThat(config.isStoreByValue()).isTrue();
-    assertThat(config.getCopierFactory().create()).isInstanceOf(JavaSerializationCopier.class);
+    assertThat(config.getCopierFactory().create()).isInstanceOf(TestCopier.class);
   }
 
   static void checkListener(CompleteConfiguration<?, ?> config) {

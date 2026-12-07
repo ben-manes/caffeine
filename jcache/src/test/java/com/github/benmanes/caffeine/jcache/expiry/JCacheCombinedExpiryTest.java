@@ -38,6 +38,7 @@ import javax.cache.configuration.MutableCacheEntryListenerConfiguration;
 import javax.cache.event.CacheEntryCreatedListener;
 import javax.cache.event.CacheEntryEvent;
 import javax.cache.event.CacheEntryExpiredListener;
+import javax.cache.event.CacheEntryRemovedListener;
 import javax.cache.event.EventType;
 import javax.cache.expiry.CreatedExpiryPolicy;
 import javax.cache.expiry.Duration;
@@ -363,9 +364,11 @@ final class JCacheCombinedExpiryTest {
 
   @Test
   void invoke_expired_processorReplaces_publishesExpiredAndCreates() {
-    try (var fixture = jcacheFixture()) {
+    var listener = new RecordingListener();
+    try (var fixture = jcacheFixture(listener)) {
       fixture.jcache().put(KEY_1, VALUE_1);
       fixture.advancePastExpiry();
+      listener.events.clear();
 
       var stats = JCacheFixture.getStatistics(fixture.jcache());
       long evictionsBefore = stats.getCacheEvictions();
@@ -381,6 +384,7 @@ final class JCacheCombinedExpiryTest {
       assertThat(expirable.get()).isEqualTo(VALUE_2);
       assertThat(stats.getCacheEvictions()).isEqualTo(evictionsBefore + 1);
       assertThat(stats.getCachePuts()).isEqualTo(putsBefore + 1);
+      assertThat(listener.events).containsExactly(EventType.EXPIRED, EventType.CREATED).inOrder();
     }
   }
 
@@ -426,9 +430,11 @@ final class JCacheCombinedExpiryTest {
 
   @Test
   void invoke_expired_processorRemoves_publishesExpiredNotRemoved() {
-    try (var fixture = jcacheFixture()) {
+    var listener = new RecordingListener();
+    try (var fixture = jcacheFixture(listener)) {
       fixture.jcache().put(KEY_1, VALUE_1);
       fixture.advancePastExpiry();
+      listener.events.clear();
 
       var stats = JCacheFixture.getStatistics(fixture.jcache());
       long evictionsBefore = stats.getCacheEvictions();
@@ -442,6 +448,7 @@ final class JCacheCombinedExpiryTest {
       assertThat(getExpirable(fixture.jcache(), KEY_1)).isNull();
       assertThat(stats.getCacheEvictions()).isEqualTo(evictionsBefore + 1);
       assertThat(stats.getCacheRemovals()).isEqualTo(removalsBefore);
+      assertThat(listener.events).containsExactly(EventType.EXPIRED);
     }
   }
 
@@ -593,7 +600,8 @@ final class JCacheCombinedExpiryTest {
   }
 
   private static final class RecordingListener implements
-      CacheEntryCreatedListener<Integer, Integer>, CacheEntryExpiredListener<Integer, Integer> {
+      CacheEntryCreatedListener<Integer, Integer>, CacheEntryExpiredListener<Integer, Integer>,
+      CacheEntryRemovedListener<Integer, Integer> {
     final List<EventType> events = new ArrayList<>();
 
     @Override public void onCreated(
@@ -601,6 +609,10 @@ final class JCacheCombinedExpiryTest {
       evts.forEach(event -> events.add(event.getEventType()));
     }
     @Override public void onExpired(
+        Iterable<CacheEntryEvent<? extends Integer, ? extends Integer>> evts) {
+      evts.forEach(event -> events.add(event.getEventType()));
+    }
+    @Override public void onRemoved(
         Iterable<CacheEntryEvent<? extends Integer, ? extends Integer>> evts) {
       evts.forEach(event -> events.add(event.getEventType()));
     }

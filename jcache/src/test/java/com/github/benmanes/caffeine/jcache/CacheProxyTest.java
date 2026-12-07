@@ -164,8 +164,19 @@ final class CacheProxyTest {
           config.setStatisticsEnabled(true);
           config.setWriteThrough(false);
           config.setReadThrough(false);
-        }).loading(config -> {
-          config.setReadThrough(true);
+        }).loading(config -> config.setReadThrough(true)).build();
+  }
+
+  /**
+   * Returns a fixture whose entries are eternal and whose clock reads below zero, where
+   * {@code Expirable.hasExpired} overflows to expired unless the eternal check comes first.
+   */
+  private static JCacheFixture eternalFixtureWithNegativeClock() {
+    return JCacheFixture.builder()
+        .configure(config -> {
+          config.setExpiryPolicyFactory(EternalExpiryPolicy.factoryOf());
+          config.setTickerFactory(() -> () -> -TimeUnit.SECONDS.toNanos(1));
+          config.setStatisticsEnabled(true);
         }).build();
   }
 
@@ -227,12 +238,14 @@ final class CacheProxyTest {
         var fixture = jcacheFixture(loader, Mockito.mock(), Mockito.mock())) {
       fixture.jcache().put(KEY_1, VALUE_1);
       when(loader.loadAll(anyIterable()))
-          .thenReturn(ImmutableMap.of(KEY_2, VALUE_2, KEY_3, VALUE_3));
+          .thenReturn(ImmutableMap.of(KEY_1, VALUE_3, KEY_2, VALUE_2, KEY_3, VALUE_3));
 
+      // Keeping the existing values loads only the absent keys and leaves the present one alone
       var completionListener = new CompletionListenerFuture();
       fixture.jcache().loadAll(KEYS, /* replaceExistingValues= */ false, completionListener);
       completionListener.get();
       assertThat(fixture.jcache()).containsExactlyElementsIn(ENTRIES.entrySet());
+      verify(loader).loadAll(List.of(KEY_2, KEY_3));
     }
   }
 
@@ -305,27 +318,6 @@ final class CacheProxyTest {
   }
 
   @Test
-  @SuppressWarnings("NullableProblems")
-  void loadAll_loading_replaceExisting_nullMapping()
-      throws IOException, InterruptedException, ExecutionException {
-    try (CloseableCacheLoader loader = Mockito.mock();
-        var fixture = jcacheFixture(loader, Mockito.mock(), Mockito.mock())) {
-      var result = new HashMap<@Nullable Integer, @Nullable Integer>();
-      result.put(KEY_1, VALUE_1);
-      result.put(KEY_2, null);
-      result.put(null, VALUE_3);
-
-      var completionListener = new CompletionListenerFuture();
-      when(loader.loadAll(anyIterable())).thenReturn(result);
-      fixture.jcacheLoading().loadAll(KEYS,
-          /* replaceExistingValues= */ true, completionListener);
-      completionListener.get();
-      assertThat(fixture.jcacheLoading())
-          .containsExactlyElementsIn(Map.of(KEY_1, VALUE_1).entrySet());
-    }
-  }
-
-  @Test
   void loadAll_doesNotRecordHitsOrMisses() throws Exception {
     // JSR-107 1.1.1 §12.4 records no puts, removals, hits, or misses for loadAll, so it must not
     // touch these counters, even on the keep-existing path that examines present entries
@@ -369,20 +361,29 @@ final class CacheProxyTest {
   }
 
   @Test
-  void get_expired_statsDisabled_doesNotRecordGetTime() {
+  void get_expired_statsDisabled_returnsNull() {
     // Covers the statsEnabled=false branch on the expired-entry early return.
     // The auto-increment pattern keeps the entry visible to cache.getIfPresent
     // (so JCache reaches its expiry check) while the subsequent ticker read
     // inside the get() flow pushes millis past the entry's expireTimeMillis.
+    CacheEntryExpiredListener<Integer, Integer> listener = Mockito.mock();
     ExpiryPolicy expiry = Mockito.mock();
     when(expiry.getExpiryForCreation()).thenReturn(Duration.ONE_MINUTE);
     try (var fixture = JCacheFixture.builder()
-        .configure(config -> config.setExpiryPolicyFactory(() -> expiry))
-        .build()) {
+        .configure(config -> {
+          config.setExecutorFactory(MoreExecutors::directExecutor);
+          config.setExpiryPolicyFactory(() -> expiry);
+          config.addCacheEntryListenerConfiguration(new MutableCacheEntryListenerConfiguration<>(
+              /* listenerFactory= */ () -> listener, /* filterFactory= */ null,
+              /* isOldValueRequired= */ false, /* isSynchronous= */ true));
+        }).build()) {
       fixture.jcache().put(KEY_1, VALUE_1);
       fixture.ticker().setAutoIncrementStep(EXPIRY_DURATION.dividedBy(2));
       assertThat(fixture.jcache().get(KEY_1)).isNull();
-      assertThat(getExpirable(fixture.jcache(), KEY_1)).isNull();
+
+      // The get removes the expired entry itself and publishes EXPIRED, which native expiry's quiet
+      // removal would not
+      verify(listener).onExpired(any());
     }
   }
 
@@ -396,26 +397,8 @@ final class CacheProxyTest {
           config.setExecutorFactory(MoreExecutors::directExecutor);
           config.setCacheLoaderFactory(() -> loader);
         }).build()) {
-      assertThat(fixture.jcache()).isNotInstanceOf(LoadingCacheProxy.class);
       CompletionListener listener = Mockito.mock();
       fixture.jcache().loadAll(KEYS, /* replaceExistingValues= */ true, listener);
-      verify(listener).onException(cle);
-    }
-  }
-
-  @Test
-  void loadAll_loading_cacheLoaderException_unwrapped() {
-    var cle = new CacheLoaderException("test");
-    CacheLoader<Integer, Integer> loader = Mockito.mock();
-    when(loader.loadAll(anyIterable())).thenThrow(cle);
-    try (var fixture = JCacheFixture.builder()
-        .configure(config -> config.setExecutorFactory(MoreExecutors::directExecutor))
-        .loading(config -> {
-          config.setCacheLoaderFactory(() -> loader);
-          config.setReadThrough(true);
-        }).build()) {
-      CompletionListener listener = Mockito.mock();
-      fixture.jcacheLoading().loadAll(KEYS, /* replaceExistingValues= */ true, listener);
       verify(listener).onException(cle);
     }
   }
@@ -627,9 +610,8 @@ final class CacheProxyTest {
           config.setExecutorFactory(() -> rejecting);
           config.setCacheLoaderFactory(() -> loader);
         }).build()) {
-      // jcache() is a plain CacheProxy (no read-through); CacheProxy.loadAll wraps
-      // the rejection in CacheLoaderException to match its inner-catch convention.
-      assertThat(fixture.jcache()).isNotInstanceOf(LoadingCacheProxy.class);
+      // CacheProxy.loadAll wraps the rejection in CacheLoaderException to match its inner-catch
+      // convention
       CompletionListener listener = Mockito.mock();
       fixture.jcache().loadAll(KEYS, /* replaceExistingValues= */ true, listener);
       verify(listener).onException(any(CacheLoaderException.class));
@@ -1267,18 +1249,6 @@ final class CacheProxyTest {
     }
   }
 
-  @Test
-  void loadAll_loading_executorRejects_notifiesListener() {
-    Executor rejecting = task -> { throw new RejectedExecutionException("test"); };
-    try (var fixture = JCacheFixture.builder()
-        .configure(config -> config.setExecutorFactory(() -> rejecting))
-        .build()) {
-      CompletionListener listener = Mockito.mock();
-      fixture.jcacheLoading().loadAll(KEYS, /* replaceExistingValues= */ true, listener);
-      verify(listener).onException(any(CacheLoaderException.class));
-    }
-  }
-
   @ParameterizedTest @MethodSource("exceptions")
   void get_exception(Exception underlying,
       Class<Exception> thrown, boolean wrapped) throws IOException {
@@ -1521,7 +1491,7 @@ final class CacheProxyTest {
 
   @Test
   void containsKey_eternal() {
-    try (var fixture = jcacheFixture(Mockito.mock(), Mockito.mock(), Mockito.mock())) {
+    try (var fixture = eternalFixtureWithNegativeClock()) {
       fixture.jcache().put(KEY_1, VALUE_1);
       var expirable = getExpirable(fixture.jcache(), KEY_1);
       assertThat(expirable).isNotNull();
@@ -1605,15 +1575,6 @@ final class CacheProxyTest {
   }
 
   @Test
-  void putAll_empty() throws IOException {
-    try (CloseableCacheWriter writer = Mockito.mock();
-        var fixture = jcacheFixture(Mockito.mock(), writer, Mockito.mock())) {
-      fixture.jcache().putAll(Map.of());
-      verifyNoInteractions(writer);
-    }
-  }
-
-  @Test
   void putAll_nullValueMidMap_storesNothing() {
     try (var fixture = jcacheFixture(Mockito.mock(), Mockito.mock(), Mockito.mock())) {
       var map = new HashMap<Integer, Integer>();
@@ -1629,7 +1590,7 @@ final class CacheProxyTest {
 
   @Test
   void remove_eternal() {
-    try (var fixture = jcacheFixture(Mockito.mock(), Mockito.mock(), Mockito.mock())) {
+    try (var fixture = eternalFixtureWithNegativeClock()) {
       fixture.jcache().put(KEY_1, VALUE_1);
       var expirable = getExpirable(fixture.jcache(), KEY_1);
       assertThat(expirable).isNotNull();
@@ -1796,15 +1757,11 @@ final class CacheProxyTest {
 
   @Test
   void invoke_eternal_notEvicted() {
-    try (var fixture = JCacheFixture.builder()
-        .configure(config -> {
-          config.setExpiryPolicyFactory(EternalExpiryPolicy.factoryOf());
-          config.setStatisticsEnabled(true);
-        }).build()) {
+    try (var fixture = eternalFixtureWithNegativeClock()) {
       fixture.jcache().put(KEY_1, VALUE_1);
 
       // isEternal short-circuits before hasExpired, whose (now - MAX_VALUE) subtraction would
-      // otherwise overflow to "expired" under a negative clock (the fixture's random start time)
+      // otherwise overflow to "expired" under the fixture's negative clock
       var stats = JCacheFixture.getStatistics(fixture.jcache());
       long evictionsBefore = stats.getCacheEvictions();
       var result = fixture.jcache().invoke(KEY_1, (entry, args) -> entry.getValue());
@@ -2103,7 +2060,8 @@ final class CacheProxyTest {
   void reads_returnCopies_callerMutationDoesNotCorruptCache() {
     var config = new MutableConfiguration<Integer, MutableInt>();
     try (var fixture = jcacheFixture(Mockito.mock(), Mockito.mock(), Mockito.mock());
-         var cache = fixture.cacheManager().createCache("reads-return-copies", config)) {
+         var cache = (CacheProxy<Integer, MutableInt>) fixture.cacheManager()
+             .createCache("reads-return-copies", config)) {
       cache.put(KEY_1, new MutableInt(VALUE_1));
 
       // Each read path hands back a copy: mutating it leaves the stored value untouched.
@@ -2117,18 +2075,23 @@ final class CacheProxyTest {
       assertThat(cache.get(KEY_1)).isEqualTo(new MutableInt(VALUE_1));
 
       // The getAnd* trio returns a copy of the prior value too, the one output-copy surface the
-      // above three left unpinned: mutating what they return must not alter what the same call
-      // just committed.
-      requireNonNull(cache.getAndPut(KEY_1, new MutableInt(VALUE_2))).setValue(VALUE_3);
-      assertThat(cache.get(KEY_1)).isEqualTo(new MutableInt(VALUE_2));
+      // above three left unpinned: the call replaces or removes the stored instance, so only its
+      // identity can show that what it returns is not the instance its event carries.
+      var beforePut = storedValue(cache, KEY_1);
+      assertThat(cache.getAndPut(KEY_1, new MutableInt(VALUE_2))).isNotSameInstanceAs(beforePut);
 
-      requireNonNull(cache.getAndReplace(KEY_1, new MutableInt(VALUE_1))).setValue(VALUE_3);
-      assertThat(cache.get(KEY_1)).isEqualTo(new MutableInt(VALUE_1));
+      var beforeReplace = storedValue(cache, KEY_1);
+      assertThat(cache.getAndReplace(KEY_1, new MutableInt(VALUE_1)))
+          .isNotSameInstanceAs(beforeReplace);
 
-      requireNonNull(cache.getAndRemove(KEY_1)).setValue(VALUE_3);
-      cache.put(KEY_1, new MutableInt(VALUE_2));
-      assertThat(cache.get(KEY_1)).isEqualTo(new MutableInt(VALUE_2));
+      var beforeRemove = storedValue(cache, KEY_1);
+      assertThat(cache.getAndRemove(KEY_1)).isNotSameInstanceAs(beforeRemove);
     }
+  }
+
+  /** Returns the instance that the cache stores for the key, read quietly. */
+  private static MutableInt storedValue(CacheProxy<Integer, MutableInt> cache, Integer key) {
+    return requireNonNull(cache.cache.policy().getIfPresentQuietly(key)).get();
   }
 
   @Test
@@ -2294,10 +2257,7 @@ final class CacheProxyTest {
         var closeThread = new Thread(() -> fixture.jcacheLoading().close());
         closeThread.start();
 
-        // close() must wait for the in-flight loadAll future. Pre-fix the race window
-        // between runAsync and inFlight.add could let close() observe an empty inFlight
-        // and return before the loader completed; post-fix the registration is inside
-        // the same configuration lock that close() takes.
+        // close() waits for the in-flight loadAll, whose loader is blocked until released
         var blocked = EnumSet.of(BLOCKED, WAITING, TIMED_WAITING);
         await().until(() -> blocked.contains(closeThread.getState()));
         assertThat(closeThread.isAlive()).isTrue();
@@ -2308,6 +2268,55 @@ final class CacheProxyTest {
       }
     } finally {
       executor.shutdownNow();
+    }
+  }
+
+  @Test
+  @SuppressFBWarnings("HES_LOCAL_EXECUTOR_SERVICE")
+  void close_racingLoadAllSubmission_awaitsTheLoad() throws InterruptedException {
+    @SuppressWarnings("PMD.CloseResource")
+    var pool = Executors.newSingleThreadExecutor();
+    var cacheRef = new AtomicReference<Cache<Integer, Integer>>();
+    var closer = new AtomicReference<Thread>();
+    var closeReturned = new AtomicBoolean();
+    var armed = new AtomicBoolean();
+    var closedBeforeNotified = new AtomicReference<@Nullable Boolean>();
+    Executor executor = task -> {
+      if (armed.getAndSet(false)) {
+        // close() runs between the load's submission and its first step, so the load must already
+        // be registered for close() to wait for it
+        var thread = new Thread(() -> {
+          requireNonNull(cacheRef.get()).close();
+          closeReturned.set(true);
+        });
+        closer.set(thread);
+        thread.start();
+        var settled = EnumSet.of(TIMED_WAITING, TERMINATED);
+        await().until(() -> settled.contains(thread.getState()));
+      }
+      pool.execute(task);
+    };
+    var listener = new CompletionListener() {
+      @Override public void onCompletion() {
+        closedBeforeNotified.set(closeReturned.get());
+      }
+      @Override public void onException(Exception e) {
+        closedBeforeNotified.set(closeReturned.get());
+      }
+    };
+    try (var fixture = JCacheFixture.builder()
+        .configure(config -> config.setExecutorFactory(() -> executor))
+        .build()) {
+      @SuppressWarnings("PMD.CloseResource")
+      var cache = fixture.jcacheLoading();
+      cacheRef.set(cache);
+      armed.set(true);
+      cache.loadAll(Set.of(KEY_1), /* replaceExistingValues= */ true, listener);
+      requireNonNull(closer.get()).join();
+      await().until(() -> closedBeforeNotified.get() != null);
+      assertThat(closedBeforeNotified.get()).isFalse();
+    } finally {
+      pool.shutdownNow();
     }
   }
 
@@ -2997,6 +3006,24 @@ final class CacheProxyTest {
 
       verify(writer).write(any());
       assertThat(cache.get(KEY_1)).isEqualTo(VALUE_1);
+    }
+  }
+
+  @Test
+  void publish_idleKey_rejectingExecutor_doesNotThrow() {
+    Executor rejecting = task -> { throw new RejectedExecutionException("test"); };
+    CacheEntryCreatedListener<Integer, Integer> listener = events -> {};
+    try (var fixture = JCacheFixture.builder().configure(config -> {
+          config.setExecutorFactory(() -> rejecting);
+          config.addCacheEntryListenerConfiguration(new MutableCacheEntryListenerConfiguration<>(
+              () -> listener, /* filterFactory= */ null,
+              /* isOldValueRequired= */ false, /* isSynchronous= */ true));
+        }).build()) {
+      // Outside a computation there is no gate, so an idle key's first event takes the dependent
+      // stage, which keeps the rejection for the synchronous awaiter instead of throwing it here
+      fixture.jcache().dispatcher.publishCreated(fixture.jcache(), KEY_1, VALUE_1);
+      assertThrows(CacheEntryListenerException.class,
+          fixture.jcache().dispatcher::awaitSynchronous);
     }
   }
 

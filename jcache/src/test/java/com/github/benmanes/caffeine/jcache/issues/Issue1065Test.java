@@ -36,8 +36,10 @@ import javax.cache.integration.CacheLoader;
 import org.junit.jupiter.api.Test;
 
 import com.github.benmanes.caffeine.jcache.JCacheFixture;
+import com.github.benmanes.caffeine.jcache.configuration.CaffeineConfiguration;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Streams;
+import com.google.common.util.concurrent.MoreExecutors;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
@@ -104,8 +106,11 @@ final class Issue1065Test {
   private static Cache<String, String> newCache(JCacheFixture fixture) {
     var fallback = fixture.cacheManager()
         .createCache("fallback", new MutableConfiguration<String, String>());
+    // A same-thread executor runs the listener on the primary's thread, where a dispatcher state
+    // shared across caches would make the fallback's write wait on the primary's pending event
     return fixture.cacheManager().createCache("primary",
-        new MutableConfiguration<String, String>()
+        new CaffeineConfiguration<String, String>()
+            .setExecutorFactory(MoreExecutors::directExecutor)
             .addCacheEntryListenerConfiguration(new MutableCacheEntryListenerConfiguration<>(
                 FactoryBuilder.factoryOf(new Listener(fallback)), FactoryBuilder.factoryOf(
                     event -> true), /* isOldValueRequired= */ true, /* isSynchronous= */ true))

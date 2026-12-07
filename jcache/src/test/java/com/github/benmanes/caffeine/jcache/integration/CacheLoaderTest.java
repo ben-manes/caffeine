@@ -740,6 +740,7 @@ final class CacheLoaderTest {
       // must keep the original expiry (t=2m), not extend it to eternal.
       fixture.ticker().advance(java.time.Duration.ofSeconds(90));
       assertThat(cache.get(1)).isNotNull();
+      verify(loader, Mockito.times(2)).load(1);
 
       // t=125s: past the original 2-minute expiry but before the reload re-arms refresh (t=150s).
       fixture.ticker().advance(java.time.Duration.ofSeconds(35));
@@ -771,6 +772,7 @@ final class CacheLoaderTest {
 
       fixture.ticker().advance(java.time.Duration.ofSeconds(90));
       assertThat(cache.get(1)).isNotNull();
+      verify(loader, Mockito.times(2)).load(1);
 
       fixture.ticker().advance(java.time.Duration.ofSeconds(35));
       assertThat(cache.containsKey(1)).isFalse();
@@ -797,6 +799,7 @@ final class CacheLoaderTest {
 
       // The reload throws; the refresh fails and the entry keeps its prior value.
       assertThat(cache.get(1)).isEqualTo(-1);
+      assertThat(cache.containsKey(1)).isTrue();
       verify(loader, Mockito.atLeast(2)).load(1);
     }
   }
@@ -839,7 +842,9 @@ final class CacheLoaderTest {
     try (var fixture = jcacheFixture(expiry, cacheLoader)) {
       when(cacheLoader.load(any())).thenThrow(throwable);
       var e = assertThrows(CacheLoaderException.class, () -> fixture.jcacheLoading().get(1));
-      if (e != throwable) {
+      if (throwable instanceof CacheLoaderException) {
+        assertThat(e).isSameInstanceAs(throwable);
+      } else {
         assertThat(e).hasCauseThat().isSameInstanceAs(throwable);
       }
     }
@@ -886,8 +891,13 @@ final class CacheLoaderTest {
     when(expiry.getExpiryForCreation()).thenReturn(duration);
     CacheLoader<Integer, Integer> cacheLoader = Mockito.mock();
     try (var fixture = jcacheFixture(expiry, cacheLoader)) {
+      // Below zero the clamped deadline's native mirror overflows and core drops the entry at
+      // once, an accepted boundary, so the clock is pinned at zero
+      fixture.ticker().advance(java.time.Duration.ofNanos(-fixture.ticker().read()));
       when(cacheLoader.load(any())).thenReturn(-1);
       assertThat(fixture.jcacheLoading().get(1)).isEqualTo(-1);
+      var expirable = requireNonNull(JCacheFixture.getExpirable(fixture.jcacheLoading(), 1));
+      assertThat(expirable.getExpireTimeMillis()).isEqualTo(Long.MAX_VALUE - 1);
     }
   }
 
@@ -957,7 +967,7 @@ final class CacheLoaderTest {
       when(cacheLoader.loadAll(anyIterable())).thenReturn(Map.of(1, -1, 2, -2));
       assertThat(fixture.jcacheLoading().getAll(Set.of(1, 2))).isEmpty();
       verify(created, never()).onCreated(any());
-      verify(expired, Mockito.atLeastOnce()).onExpired(any());
+      verify(expired, Mockito.times(2)).onExpired(any());
     }
   }
 
@@ -1012,8 +1022,10 @@ final class CacheLoaderTest {
   @Test
   @SuppressWarnings("NullableProblems")
   void loadAll_nullMapping() {
+    // An eternal expiry keeps a well-formed mapping, so skipping the null ones is the only way the
+    // result can be empty
     var mappings = new HashMap<@Nullable Integer, @Nullable Integer>();
-    ExpiryPolicy expiry = Mockito.mock(answer -> Duration.ZERO);
+    ExpiryPolicy expiry = Mockito.mock(answer -> Duration.ETERNAL);
     CacheLoader<Integer, Integer> cacheLoader = Mockito.mock();
     mappings.put(1, null);
     mappings.put(null, 2);
@@ -1032,7 +1044,9 @@ final class CacheLoaderTest {
       when(cacheLoader.loadAll(any())).thenThrow(throwable);
       var e = assertThrows(CacheLoaderException.class, () ->
           fixture.jcacheLoading().getAll(Set.of(1, 2, 3)));
-      if (e != throwable) {
+      if (throwable instanceof CacheLoaderException) {
+        assertThat(e).isSameInstanceAs(throwable);
+      } else {
         assertThat(e).hasCauseThat().isSameInstanceAs(throwable);
       }
     }

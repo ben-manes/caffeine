@@ -132,8 +132,8 @@ final class JCacheConfigurationTest {
       configuration.setExpiryFactory(config.get(11)
           ? Optional.of(() -> Expiry.creating((k, v) -> Duration.ZERO))
           : Optional.empty());
-      tester.addEqualityGroup(config);
-      tester.addEqualityGroup(new CaffeineConfiguration<>(configuration));
+      tester.addEqualityGroup(configuration,
+          new CaffeineConfiguration<>(configuration), configuration.immutableCopy());
     }
     tester.testEquals();
   }

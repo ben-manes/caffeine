@@ -28,6 +28,7 @@ import static com.github.benmanes.caffeine.jcache.JCacheFixture.getStatistics;
 import static com.google.common.truth.Truth.assertThat;
 import static java.util.Objects.requireNonNull;
 
+import java.util.HashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -88,6 +89,10 @@ final class JCacheAccessExpiryTest {
   void containsKey_expired() {
     try (var fixture = jcacheFixture()) {
       fixture.jcache().put(KEY_1, VALUE_1);
+      fixture.advanceHalfExpiry();
+      assertThat(fixture.jcache().get(KEY_1)).isEqualTo(VALUE_1);
+      fixture.advanceHalfExpiry();
+      assertThat(fixture.jcache().containsKey(KEY_1)).isTrue();
       fixture.ticker().setAutoIncrementStep(EXPIRY_DURATION);
 
       assertThat(fixture.jcache().containsKey(KEY_1)).isFalse();
@@ -117,6 +122,7 @@ final class JCacheAccessExpiryTest {
         expirable.setExpireTimeMillis(Long.MAX_VALUE);
       }
 
+      fixture.advanceHalfExpiry();
       assertThat(fixture.jcache().get(KEY_1)).isEqualTo(VALUE_1);
       assertThat(expirable.getExpireTimeMillis())
           .isEqualTo(fixture.currentTime().plus(EXPIRY_DURATION).toMillis());
@@ -127,6 +133,10 @@ final class JCacheAccessExpiryTest {
   void get_expired() {
     try (var fixture = jcacheFixture()) {
       fixture.jcache().put(KEY_1, VALUE_1);
+      fixture.advanceHalfExpiry();
+      assertThat(fixture.jcache().get(KEY_1)).isEqualTo(VALUE_1);
+      fixture.advanceHalfExpiry();
+      assertThat(fixture.jcache().containsKey(KEY_1)).isTrue();
       fixture.ticker().setAutoIncrementStep(EXPIRY_DURATION.dividedBy(2));
 
       assertThat(fixture.jcache().get(KEY_1)).isNull();
@@ -135,6 +145,7 @@ final class JCacheAccessExpiryTest {
   }
 
   @Test
+  @SuppressWarnings("CheckReturnValue")
   void get_concurrentRead_extendsNativeExpiration() {
     var fixtureRef = new AtomicReference<JCacheFixture>();
     var armed = new AtomicBoolean();
@@ -144,7 +155,8 @@ final class JCacheAccessExpiryTest {
               new Duration(TimeUnit.MILLISECONDS, EXPIRY_DURATION.toMillis())));
           config.setExecutorFactory(() -> task -> {
             if (armed.getAndSet(false)) {
-              assertThat(requireNonNull(fixtureRef.get()).jcache().containsKey(KEY_1)).isTrue();
+              // A core read re-derives the native deadline from the wrapper; a quiet one would not
+              getExpirable(requireNonNull(fixtureRef.get()).jcache(), KEY_1);
             }
             task.run();
           });
@@ -214,6 +226,7 @@ final class JCacheAccessExpiryTest {
         expirable.setExpireTimeMillis(Long.MAX_VALUE);
       }
 
+      fixture.advanceHalfExpiry();
       assertThat(fixture.jcacheLoading().get(KEY_1)).isEqualTo(VALUE_1);
       assertThat(expirable).isNotNull();
       assertThat(expirable.getExpireTimeMillis())
@@ -241,13 +254,14 @@ final class JCacheAccessExpiryTest {
   void getAll_present(boolean eternal) {
     try (var fixture = jcacheFixture()) {
       for (Integer key : KEYS) {
-        var expirable = getExpirable(fixture.jcacheLoading(), key);
+        var expirable = getExpirable(fixture.jcache(), key);
         assertThat(expirable).isNotNull();
         if (eternal) {
           expirable.setExpireTimeMillis(Long.MAX_VALUE);
         }
       }
 
+      fixture.advanceHalfExpiry();
       assertThat(fixture.jcache().getAll(KEYS)).isEqualTo(ENTRIES);
 
       for (Integer key : KEYS) {
@@ -264,23 +278,25 @@ final class JCacheAccessExpiryTest {
   @ParameterizedTest @ValueSource(booleans = {false, true})
   void loadAll_present(boolean eternal) throws InterruptedException, ExecutionException {
     try (var fixture = jcacheFixture()) {
+      var deadlines = new HashMap<Integer, Long>();
       for (Integer key : KEYS) {
-        var expirable = getExpirable(fixture.jcacheLoading(), key);
-        assertThat(expirable).isNotNull();
+        var expirable = requireNonNull(getExpirable(fixture.jcacheLoading(), key));
         if (eternal) {
           expirable.setExpireTimeMillis(Long.MAX_VALUE);
         }
+        deadlines.put(key, expirable.getExpireTimeMillis());
       }
+      fixture.advanceHalfExpiry();
 
       var listener = new CompletionListenerFuture();
       fixture.jcacheLoading().loadAll(KEYS, /* replaceExistingValues= */ false, listener);
       listener.get();
 
       for (Integer key : KEYS) {
-        var expirable = getExpirable(fixture.jcache(), key);
+        var expirable = getExpirable(fixture.jcacheLoading(), key);
         assertThat(expirable).isNotNull();
-        assertThat(expirable.getExpireTimeMillis())
-            .isEqualTo(fixture.currentTime().plus(EXPIRY_DURATION).toMillis());
+        assertThat(expirable.get()).isEqualTo(ENTRIES.get(key));
+        assertThat(expirable.getExpireTimeMillis()).isEqualTo(deadlines.get(key));
       }
     }
   }
@@ -309,6 +325,7 @@ final class JCacheAccessExpiryTest {
         expirable.setExpireTimeMillis(Long.MAX_VALUE);
       }
 
+      fixture.advanceHalfExpiry();
       Integer result = fixture.jcache().invoke(KEY_1, (entry, args) -> entry.getValue());
       assertThat(result).isEqualTo(VALUE_1);
       assertThat(expirable.getExpireTimeMillis())
@@ -368,6 +385,7 @@ final class JCacheAccessExpiryTest {
   @Test
   void invokeAll_present() {
     try (var fixture = jcacheFixture()) {
+      fixture.advanceHalfExpiry();
       var result = fixture.jcache().invokeAll(KEYS, (entry, args) -> entry.getValue());
       var unwrapped = ImmutableMap.copyOf(Maps.transformValues(result, EntryProcessorResult::get));
       assertThat(unwrapped).isEqualTo(ENTRIES);
@@ -386,6 +404,7 @@ final class JCacheAccessExpiryTest {
   @Test
   void removeConditionally_mismatch() {
     try (var fixture = jcacheFixture()) {
+      fixture.advanceHalfExpiry();
       assertThat(fixture.jcache().remove(KEY_1, VALUE_2)).isFalse();
 
       var expirable = getExpirable(fixture.jcache(), KEY_1);
@@ -444,6 +463,7 @@ final class JCacheAccessExpiryTest {
   @Test
   void replaceConditionally_mismatch() {
     try (var fixture = jcacheFixture()) {
+      fixture.advanceHalfExpiry();
       assertThat(fixture.jcache().replace(KEY_1, VALUE_2, VALUE_3)).isFalse();
 
       var expirable = getExpirable(fixture.jcache(), KEY_1);
