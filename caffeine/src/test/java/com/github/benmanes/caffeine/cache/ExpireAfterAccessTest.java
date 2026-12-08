@@ -347,6 +347,48 @@ final class ExpireAfterAccessTest {
         .contains(expected).exclusively();
   }
 
+  @ParameterizedTest
+  @CacheSpec(population = Population.EMPTY, expireAfterAccess = Expire.ONE_MINUTE,
+      expireAfterWrite = Expire.DISABLED, expiry = CacheExpiry.DISABLED,
+      maximumSize = {Maximum.DISABLED, Maximum.UNREACHABLE},
+      weigher = {CacheWeigher.DISABLED, CacheWeigher.ZERO, CacheWeigher.TEN},
+      startTime = {StartTime.RANDOM, StartTime.ONE_MINUTE_FROM_MAX,
+          StartTime.ONE_MINUTE_BEFORE_ZERO})
+  void cleanUp_asyncCompletion_doesNotExitEarly(
+      AsyncCache<Int, Int> cache, CacheContext context) {
+    var keys = context.absentKeys().iterator();
+    Int k0 = keys.next();
+    Int k1 = keys.next();
+    Int k2 = keys.next();
+    var f1 = new CompletableFuture<Int>();
+    cache.put(k0, k0.toFuture());
+    cache.put(k1, f1);
+    cache.put(k2, k2.toFuture());
+    cache.synchronous().cleanUp();
+
+    context.ticker().advance(Duration.ofMinutes(1));
+    var ran = new boolean[1];
+    // Attaching after cache.put runs this callback in LIFO order before handleCompletion resets k1
+    var hook = f1.thenRun(() -> {
+      assertThat(cache.synchronous().policy().expireAfterAccess().orElseThrow().ageOf(k1))
+          .isEmpty();
+      cache.synchronous().cleanUp();
+      assertThat(cache.synchronous().estimatedSize()).isEqualTo(1);
+      assertThat(cache.synchronous().policy().getIfPresentQuietly(k2)).isNull();
+      assertThat(context).notifications().withCause(EXPIRED)
+          .contains(Map.of(k0, k0, k2, k2)).exclusively();
+      ran[0] = true;
+    });
+    f1.complete(k1);
+    hook.orTimeout(10, TimeUnit.SECONDS).join();
+
+    assertThat(ran[0]).isTrue();
+    cache.synchronous().cleanUp();
+    assertThat(cache.synchronous().getIfPresent(k1)).isEqualTo(k1);
+    assertThat(context).notifications().withCause(EXPIRED)
+        .contains(Map.of(k0, k0, k2, k2)).exclusively();
+  }
+
   /* --------------- Map --------------- */
 
   @ParameterizedTest

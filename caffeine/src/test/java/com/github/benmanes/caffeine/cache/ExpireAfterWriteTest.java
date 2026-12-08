@@ -48,10 +48,12 @@ import java.util.function.Function;
 import org.junit.jupiter.params.ParameterizedTest;
 
 import com.github.benmanes.caffeine.cache.CacheSpec.CacheExpiry;
+import com.github.benmanes.caffeine.cache.CacheSpec.CacheWeigher;
 import com.github.benmanes.caffeine.cache.CacheSpec.Compute;
 import com.github.benmanes.caffeine.cache.CacheSpec.Expire;
 import com.github.benmanes.caffeine.cache.CacheSpec.Listener;
 import com.github.benmanes.caffeine.cache.CacheSpec.Loader;
+import com.github.benmanes.caffeine.cache.CacheSpec.Maximum;
 import com.github.benmanes.caffeine.cache.CacheSpec.Population;
 import com.github.benmanes.caffeine.cache.CacheSpec.StartTime;
 import com.github.benmanes.caffeine.cache.Policy.FixedExpiration;
@@ -240,6 +242,103 @@ final class ExpireAfterWriteTest {
     context.ticker().advance(Duration.ofSeconds(30));
     assertThat(cache.synchronous().getIfPresent(context.absentKey()))
         .isEqualTo(context.absentValue());
+  }
+
+  @ParameterizedTest
+  @CacheSpec(population = Population.EMPTY, expireAfterWrite = Expire.ONE_MINUTE,
+      expireAfterAccess = Expire.DISABLED, expiry = CacheExpiry.DISABLED,
+      maximumSize = {Maximum.DISABLED, Maximum.UNREACHABLE},
+      weigher = {CacheWeigher.DISABLED, CacheWeigher.ZERO, CacheWeigher.TEN},
+      startTime = {StartTime.RANDOM, StartTime.ONE_MINUTE_FROM_MAX,
+          StartTime.ONE_MINUTE_BEFORE_ZERO})
+  void cleanUp_asyncCompletion_doesNotExitEarly(
+      AsyncCache<Int, Int> cache, CacheContext context) {
+    var keys = context.absentKeys().iterator();
+    Int k0 = keys.next();
+    Int k1 = keys.next();
+    Int k2 = keys.next();
+    Int k3 = keys.next();
+    var f1 = new CompletableFuture<Int>();
+    var f3 = new CompletableFuture<Int>();
+    cache.put(k0, k0.toFuture());
+    cache.put(k1, f1);
+    cache.put(k2, k2.toFuture());
+    cache.put(k3, f3);
+    cache.synchronous().cleanUp();
+
+    context.ticker().advance(Duration.ofMinutes(1));
+    var ran = new boolean[1];
+    // Attaching after cache.put runs this callback in LIFO order before handleCompletion resets k1
+    var hook = f1.thenRun(() -> {
+      assertThat(cache.synchronous().policy().expireAfterWrite().orElseThrow().ageOf(k1))
+          .isEmpty();
+      cache.synchronous().cleanUp();
+      assertThat(cache.synchronous().estimatedSize()).isEqualTo(2);
+      assertThat(cache.synchronous().policy().getIfPresentQuietly(k2)).isNull();
+      assertThat(context).notifications().withCause(EXPIRED)
+          .contains(Map.of(k0, k0, k2, k2)).exclusively();
+      ran[0] = true;
+    });
+    f1.complete(k1);
+    hook.orTimeout(10, TimeUnit.SECONDS).join();
+
+    assertThat(ran[0]).isTrue();
+    cache.synchronous().cleanUp();
+    assertThat(cache.synchronous().getIfPresent(k1)).isEqualTo(k1);
+    assertThat(context).notifications().withCause(EXPIRED)
+        .contains(Map.of(k0, k0, k2, k2)).exclusively();
+    f3.complete(k3);
+  }
+
+  @ParameterizedTest
+  @CacheSpec(population = Population.EMPTY, expireAfterWrite = Expire.ONE_MINUTE,
+      expireAfterAccess = Expire.DISABLED, expiry = CacheExpiry.DISABLED,
+      maximumSize = {Maximum.DISABLED, Maximum.UNREACHABLE},
+      weigher = {CacheWeigher.DISABLED, CacheWeigher.ZERO, CacheWeigher.TEN},
+      startTime = {StartTime.RANDOM, StartTime.ONE_MINUTE_FROM_MAX,
+          StartTime.ONE_MINUTE_BEFORE_ZERO})
+  void cleanUp_asyncCompletion_consecutivePending_doesNotExitEarly(
+      AsyncCache<Int, Int> cache, CacheContext context) {
+    var keys = context.absentKeys().iterator();
+    Int k0 = keys.next();
+    Int k1 = keys.next();
+    Int k2 = keys.next();
+    Int k3 = keys.next();
+    Int k4 = keys.next();
+    var f1 = new CompletableFuture<Int>();
+    var f2 = new CompletableFuture<Int>();
+    cache.put(k0, k0.toFuture());
+    cache.put(k1, f1);
+    cache.put(k2, f2);
+    cache.put(k3, k3.toFuture());
+    context.ticker().advance(Duration.ofSeconds(30));
+    cache.put(k4, k4.toFuture());
+    cache.synchronous().cleanUp();
+
+    context.ticker().advance(Duration.ofSeconds(30));
+    var ran = new boolean[1];
+    // Rotating past completing k1 and still-pending k2 must reach expired k3 before live k4
+    var hook = f1.thenRun(() -> {
+      assertThat(cache.synchronous().policy().expireAfterWrite().orElseThrow().ageOf(k1))
+          .isEmpty();
+      cache.synchronous().cleanUp();
+      assertThat(cache.synchronous().estimatedSize()).isEqualTo(3);
+      assertThat(cache.synchronous().policy().getIfPresentQuietly(k3)).isNull();
+      assertThat(cache.synchronous().policy().getIfPresentQuietly(k4)).isEqualTo(k4);
+      assertThat(context).notifications().withCause(EXPIRED)
+          .contains(Map.of(k0, k0, k3, k3)).exclusively();
+      ran[0] = true;
+    });
+    f1.complete(k1);
+    hook.orTimeout(10, TimeUnit.SECONDS).join();
+
+    assertThat(ran[0]).isTrue();
+    cache.synchronous().cleanUp();
+    assertThat(cache.synchronous().getIfPresent(k1)).isEqualTo(k1);
+    assertThat(cache.synchronous().getIfPresent(k4)).isEqualTo(k4);
+    assertThat(context).notifications().withCause(EXPIRED)
+        .contains(Map.of(k0, k0, k3, k3)).exclusively();
+    f2.complete(k2);
   }
 
   /* --------------- Map --------------- */
