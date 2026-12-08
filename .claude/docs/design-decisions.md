@@ -2572,7 +2572,11 @@ that operation cleared the carried successor's links. Preserve all three protect
   defect in the first cut of this fix, found by the fuzzer in 559 runs.
 
 Pinned by `BoundedLocalCacheTest.maintenance_recursive` (a removal listener on a same-thread
-executor invalidating a sibling and calling `cleanUp()`).
+executor invalidating a sibling and calling `cleanUp()`) for the field-backed walk and the
+circular lists. It passes with the `advancing` check deleted; `TimerWheelFuzzer`, whose eviction
+answer advances the wheel again, fails within seconds without it. `ReentrancyFuzzer`'s variable
+expiration fails in seconds when the walk carries `next` across the callback, where its fixed
+expiration ran 1.3 million inputs without failing.
 
 **`getExpirationDelay` returns when a bucket is next *flushed*, not when an entry is due.** A flush
 either expires the entry or **cascades it towards a finer resolution**, so the wake-up is needed even

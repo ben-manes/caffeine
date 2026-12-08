@@ -564,24 +564,38 @@ fix is to delete the now-dead branch, not to test it.)
   the caller of `merge`. The `@CacheSpec` matrix's failing callbacks fail on every call, which
   tests only a first call failing; the fuzzer also fails a later call after earlier ones
   succeeded, where half-updated state shows
-- `LoadingCacheFuzzer` covers the loading caches, synchronous and asynchronous, with
-  `refreshAfterWrite`, the surface with most of the project's historical bugs, loading key by key
+- `CacheFuzzer` also drives the bulk methods (`getAll` with a mapping function, `putAll`,
+  `invalidateAll(keys)`), the map view's conditional writes, `removeIf`, `replaceAll` and iterator
+  removal, and the policy: resizing, per-entry and fixed expiration, writes with their own
+  duration, and the order snapshots. Removed keys must be absent and `removeIf` must leave no
+  match; ablations of `removeIf` and of `invalidateAll(keys)` each failed within seconds
+- `ReentrancyFuzzer` expires after access, after write, both, or variably, so the timer wheel's
+  scan runs under re-entry too, bounds by size or weight, and lets time pass inside the listener
+  so a nested cycle can see a later clock
+- `LoadingCacheFuzzer` covers the loading caches, synchronous and asynchronous, bounded or not and
+  with or without `refreshAfterWrite`, the surface with most of the project's historical bugs (an
+  input with neither a bound nor automatic refresh builds `UnboundedLocalCache`), loading key by key
   or in bulk (`getAll` and `refreshAll`, with a loader that overrides `loadAll` and `asyncLoadAll`
   or one that does not, since the cache picks the bulk path by override). Its executor only queues
   tasks, and the input chooses which queued task runs next and how each future the loader hands
-  out completes (value, null, failure, or never; a bulk result is a subset of the requested keys,
-  maybe with one not requested), so a single thread replays orders of completion that real threads
-  rarely produce. Beyond `CacheFuzzer`'s checks it holds four: a reload's outcome changes the
-  mapping only when the mapping is still the one it began from (it may then install its value or,
-  for null, remove it); a failed reload leaves the mapping unless it was evicted; a bulk result
-  holds only requested keys and no nulls; and after the clock passes every deadline, maintenance
-  leaves only loads in flight. Settling every pending future at the end and then running the
-  strict `isValid()` catches proxies left in flight. Mappings are read raw, since a reload can
-  install a value that has already expired. Ablations each failed within seconds: a commit guard
+  out completes (value, null, failure, cancellation, or never; a bulk result is a subset of the
+  requested keys, maybe with one not requested), so a single thread replays orders of completion
+  that real threads rarely produce. It also writes through the map views, the synchronous one
+  while refreshes are in flight and the async one's futures directly. Beyond `CacheFuzzer`'s
+  checks it holds five: a reload's outcome changes the mapping only when the mapping is still the
+  one it began from (it may then install its value or, for null, remove it); a failed reload
+  leaves the mapping unless it was evicted; completing a future that a write superseded leaves the
+  successor in place; a bulk result holds only requested keys and no nulls; and after the clock
+  passes every deadline, maintenance leaves only loads in flight. Settling every pending future
+  at the end and then running the strict `isValid()` catches proxies left in flight. Mappings
+  are read raw, since a reload can install a value that has already expired. Ablations each
+  failed within seconds: a commit guard
   reduced to `node.isAlive()` (a reload's null removed a newer value), a failed reload that
   removes its entry, the #373 mechanism (a refresh holding the write time ten years ahead until it
   completes; 23 seconds from an empty corpus), a bulk load that returns unrequested keys to the
-  caller, and `fillProxies` skipping a key the bulk load left out
+  caller, `fillProxies` skipping a key the bulk load left out, a failed load's cleanup that removes
+  whatever is mapped instead of only its own future, and an explicit refresh's commit guard
+  (`RefreshOperation.commit`, which both cache types use) made unconditional
 - A fuzz target runs every input in one JVM, so whatever an input leaves reachable accumulates
   for the whole run. Mockito's inline mock maker maps each mock weakly to a handler that holds
   its stubbing and the invocations it recorded, each with its stack location, so a mock whose

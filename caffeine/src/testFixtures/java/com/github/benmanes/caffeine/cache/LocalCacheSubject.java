@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
 
 import org.jspecify.annotations.Nullable;
@@ -205,16 +206,7 @@ public final class LocalCacheSubject extends Subject {
       }
     }
 
-    var refreshes = bounded.refreshes;
-    if ((refreshes != null) && allowInFlight) {
-      for (var refresh : refreshes.values()) {
-        check("refreshes").withMessage("refresh token not cleaned up after completion")
-            .that(refresh.isDone()).isFalse();
-      }
-    } else if (refreshes != null) {
-      check("refreshes").withMessage("refresh tokens not cleaned up after completion")
-          .that(refreshes).isEmpty();
-    }
+    checkRefreshes(bounded.refreshes);
     if (bounded.evicts()) {
       bounded.evictionLock.lock();
       try {
@@ -556,10 +548,7 @@ public final class LocalCacheSubject extends Subject {
   /* --------------- Unbounded --------------- */
 
   private void checkUnbounded(UnboundedLocalCache<?, ?> unbounded) {
-    if (unbounded.refreshes != null) {
-      check("refreshes").withMessage("refresh tokens not cleaned up after completion")
-          .that(unbounded.refreshes).isEmpty();
-    }
+    checkRefreshes(unbounded.refreshes);
     if (unbounded.isEmpty()) {
       check("unbounded").about(map()).that(unbounded).isExhaustivelyEmpty();
     }
@@ -569,6 +558,19 @@ public final class LocalCacheSubject extends Subject {
       checkIfAsyncValue(unbounded.isAsync(), value);
     });
     checkStats(unbounded);
+  }
+
+  /** Checks that no completed refresh still holds its token. */
+  private void checkRefreshes(@Nullable ConcurrentMap<Object, CompletableFuture<?>> refreshes) {
+    if ((refreshes != null) && allowInFlight) {
+      for (var refresh : refreshes.values()) {
+        check("refreshes").withMessage("refresh token not cleaned up after completion")
+            .that(refresh.isDone()).isFalse();
+      }
+    } else if (refreshes != null) {
+      check("refreshes").withMessage("refresh tokens not cleaned up after completion")
+          .that(refreshes).isEmpty();
+    }
   }
 
   private static final class DequeCheck<K, V> {
