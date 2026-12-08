@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
 
 import org.jspecify.annotations.Nullable;
@@ -66,17 +67,38 @@ public final class LocalCacheSubject extends Subject {
 
   private final Object actual;
 
+  /** Whether loads and refreshes may still be in flight. */
+  private final boolean allowInFlight;
+
   private LocalCacheSubject(FailureMetadata metadata, @Nullable Object subject) {
+    this(metadata, subject, /* allowInFlight= */ false);
+  }
+
+  private LocalCacheSubject(FailureMetadata metadata,
+      @Nullable Object subject, boolean allowInFlight) {
     super(metadata, subject);
     this.actual = requireNonNull(subject);
+    this.allowInFlight = allowInFlight;
   }
 
   public static Factory<LocalCacheSubject, AsyncCache<?, ?>> asyncLocal() {
     return LocalCacheSubject::new;
   }
 
+  /** Returns the factory for an async cache whose loads and refreshes may be in flight. */
+  public static Factory<LocalCacheSubject, AsyncCache<?, ?>> asyncLocalInFlight() {
+    return (metadata, subject) ->
+        new LocalCacheSubject(metadata, subject, /* allowInFlight= */ true);
+  }
+
   public static Factory<LocalCacheSubject, Cache<?, ?>> syncLocal() {
     return LocalCacheSubject::new;
+  }
+
+  /** Returns the factory for a cache whose refreshes may be in flight. */
+  public static Factory<LocalCacheSubject, Cache<?, ?>> syncLocalInFlight() {
+    return (metadata, subject) ->
+        new LocalCacheSubject(metadata, subject, /* allowInFlight= */ true);
   }
 
   public static Factory<LocalCacheSubject, Map<?, ?>> mapLocal() {
@@ -184,10 +206,7 @@ public final class LocalCacheSubject extends Subject {
       }
     }
 
-    if (bounded.refreshes != null) {
-      check("refreshes").withMessage("refresh tokens not cleaned up after completion")
-          .that(bounded.refreshes).isEmpty();
-    }
+    checkRefreshes(bounded.refreshes);
     if (bounded.evicts()) {
       bounded.evictionLock.lock();
       try {
@@ -488,7 +507,9 @@ public final class LocalCacheSubject extends Subject {
     }
     if (value instanceof CompletableFuture<?>) {
       var future = (CompletableFuture<?>) value;
-      if (!future.isDone() || future.isCompletedExceptionally()) {
+      if (allowInFlight && !future.isDone()) {
+        return;
+      } else if (!future.isDone() || future.isCompletedExceptionally()) {
         failWithActual("future was not completed successfully", actual);
       }
       check("future").that(future.join()).isNotNull();
@@ -509,7 +530,10 @@ public final class LocalCacheSubject extends Subject {
     if (weigher instanceof BoundedWeigher) {
       weigher = ((BoundedWeigher<?, ?>) weigher).delegate;
     }
-    if (!(weigher instanceof SkippedWeigher)) {
+    // An unweighted node reports a weight of one, which a future in flight weighs as zero
+    boolean inFlight = (value instanceof CompletableFuture<?>)
+        && !((CompletableFuture<?>) value).isDone();
+    if (!(weigher instanceof SkippedWeigher) && (bounded.isWeighted() || !inFlight)) {
       int weight = bounded.weigher.weigh(key, value);
       check("node.getWeight()").that(node.getWeight()).isEqualTo(weight);
     }
@@ -524,10 +548,7 @@ public final class LocalCacheSubject extends Subject {
   /* --------------- Unbounded --------------- */
 
   private void checkUnbounded(UnboundedLocalCache<?, ?> unbounded) {
-    if (unbounded.refreshes != null) {
-      check("refreshes").withMessage("refresh tokens not cleaned up after completion")
-          .that(unbounded.refreshes).isEmpty();
-    }
+    checkRefreshes(unbounded.refreshes);
     if (unbounded.isEmpty()) {
       check("unbounded").about(map()).that(unbounded).isExhaustivelyEmpty();
     }
@@ -537,6 +558,19 @@ public final class LocalCacheSubject extends Subject {
       checkIfAsyncValue(unbounded.isAsync(), value);
     });
     checkStats(unbounded);
+  }
+
+  /** Checks that no completed refresh still holds its token. */
+  private void checkRefreshes(@Nullable ConcurrentMap<Object, CompletableFuture<?>> refreshes) {
+    if ((refreshes != null) && allowInFlight) {
+      for (var refresh : refreshes.values()) {
+        check("refreshes").withMessage("refresh token not cleaned up after completion")
+            .that(refresh.isDone()).isFalse();
+      }
+    } else if (refreshes != null) {
+      check("refreshes").withMessage("refresh tokens not cleaned up after completion")
+          .that(refreshes).isEmpty();
+    }
   }
 
   private static final class DequeCheck<K, V> {

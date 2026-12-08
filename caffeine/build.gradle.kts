@@ -246,7 +246,7 @@ testing.suites {
       runtimeOnly.bundle(libs.bundles.osgi.test.runtime)
     }
     targets {
-      named("test") {
+      configureEach {
         testTask.configure {
           classpath = files(sourceSets.named("test").map { it.runtimeClasspath },
             sourceSets.named("codeGen").map { it.runtimeClasspath })
@@ -257,7 +257,14 @@ testing.suites {
             .associateWith { providers.gradleProperty(it) }
           inputs.properties(testOptions.filterValues { it.isPresent })
           systemProperties(testOptions.mapValues { it.value.orNull })
-
+          useParallelJUnitJupiter()
+        }
+      }
+      named("test") {
+        testTask.configure {
+          useJUnitPlatform {
+            excludeTags("isolated")
+          }
           val shardingOptions = mapOf(
             "shardCount" to providers.gradleProperty("shardCount")
               .map { it.toIntOrNull() }.getOrElse(1).coerceAtLeast(1),
@@ -265,7 +272,15 @@ testing.suites {
               .map { it.toIntOrNull() }.getOrElse(0))
           inputs.properties(shardingOptions)
           systemProperties(shardingOptions)
-          useParallelJUnitJupiter()
+        }
+      }
+      register("isolatedTest") {
+        testTask.configure {
+          useJUnitPlatform {
+            includeTags("isolated")
+          }
+          forkEvery = 1
+          maxParallelForks = 1
         }
       }
     }
@@ -352,6 +367,12 @@ testing.suites {
           }
         }
         environment("JAZZER_FUZZ", "1")
+        // Jazzer prefers this to each fuzz test's maxDuration, e.g. -PfuzzDuration=1h
+        val fuzzDuration = providers.gradleProperty("fuzzDuration")
+        if (fuzzDuration.isPresent) {
+          inputs.property("fuzzDuration", fuzzDuration)
+          environment("JAZZER_MAX_DURATION", fuzzDuration.get())
+        }
         failFast = true
         forkEvery = 1
       }

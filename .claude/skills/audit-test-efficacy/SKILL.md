@@ -98,8 +98,8 @@ Every B and A4 finding carries an ablation, a claim run and a control:
 
 Run single test methods, narrowed with `-P` flags where the matrix is large; a method sweeping its
 matrix is fine, a whole `@CacheSpec` class or the suite is not. One Gradle build at a time in the
-worktree. The `frayTest` task runs only `@FrayTest`-tagged methods. Shorten a fuzzer's
-`maxDuration` in the worktree only.
+worktree. The `frayTest` task runs only `@FrayTest`-tagged methods. Shorten a fuzzer's run with
+`-PfuzzDuration=30s` rather than by editing its `maxDuration`.
 
 ## Severity
 

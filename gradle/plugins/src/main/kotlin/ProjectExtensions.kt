@@ -36,6 +36,8 @@ fun Project.isGraalVM(): Provider<Boolean> =
   providers.gradleProperty("graalvm").map { it == "true" }.orElse(false)
 fun Project.isCI(): Provider<Boolean> =
   providers.environmentVariable("CI").map { true }.orElse(false)
+fun Project.isGitHubActions(): Provider<Boolean> =
+  providers.environmentVariable("GITHUB_ACTIONS").map { it == "true" }.orElse(false)
 fun Project.javaVersion(): Provider<JavaLanguageVersion> =
   providers.gradleProperty("javaVersion")
     .orElse(providers.environmentVariable("JAVA_VERSION"))

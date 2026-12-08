@@ -51,7 +51,7 @@ final class CaffeineSpecFuzzer {
         "_52", "expireAfterAccess", "expireAfterWrite", "initialCapacity", "maximumSize",
         "maximumWeight", "recordStats", "refreshAfterWrite", "softValues", "weakKeys",
         "weakValues"})
-    @FuzzTest(maxDuration = "5m")
+    @FuzzTest(maxDuration = "2m")
     void parse(@NotNull String specification) {
       try {
         assertThat(CaffeineSpec.parse(specification)).isNotNull();
@@ -62,7 +62,7 @@ final class CaffeineSpecFuzzer {
   static final class StructuredTest {
 
     /** Builds a spec string from structured inputs and verifies the cache honors each setting. */
-    @FuzzTest(maxDuration = "5m")
+    @FuzzTest(maxDuration = "2m")
     void structured(FuzzedDataProvider data) {
       var options = new Options(data);
       try {

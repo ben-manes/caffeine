@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Isolated;
 
@@ -31,10 +32,14 @@ import com.github.benmanes.caffeine.cache.RemovalCause;
 
 /**
  * Issue #568: Incorrect handling of weak/soft reference caching.
+ * <p>
+ * It runs in a JVM of its own ({@code isolatedTest}), as it forces about a thousand full
+ * collections, whose cost grows with the heap that earlier tests in a shared one leave behind.
  *
  * @author jhorvitz@google.com (Justin Horvitz)
  */
 @Isolated
+@Tag("isolated")
 final class Issue568Test {
 
   /**

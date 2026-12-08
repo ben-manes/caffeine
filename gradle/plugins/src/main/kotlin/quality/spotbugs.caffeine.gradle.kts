@@ -44,7 +44,9 @@ tasks.withType<SpotBugsTask>().configureEach {
     required = true
   }
   reports.register("sarif") {
-    required = isCI()
+    // Only code scanning reads it, and rendering a finding for it starts the AWT toolkit, which
+    // can hang on macOS
+    required = isGitHubActions()
   }
   launcher = javaToolchains.launcherFor {
     vendor = java.toolchain.vendor

@@ -17,6 +17,7 @@ package com.github.benmanes.caffeine.cache;
 
 import static com.github.benmanes.caffeine.cache.CacheSubject.cache;
 import static com.github.benmanes.caffeine.cache.LocalCacheSubject.asyncLocal;
+import static com.github.benmanes.caffeine.cache.LocalCacheSubject.asyncLocalInFlight;
 import static com.github.benmanes.caffeine.cache.ReserializableSubject.asyncReserializable;
 import static com.github.benmanes.caffeine.testing.MapSubject.map;
 import static com.google.common.truth.Truth.assertAbout;
@@ -118,5 +119,10 @@ public final class AsyncCacheSubject extends Subject {
   /** Fails if the cache is in an inconsistent state. */
   public void isValid() {
     check("cache").about(asyncLocal()).that(actual).isValid();
+  }
+
+  /** Fails if the cache is in an inconsistent state, where futures may still be in flight. */
+  public void isValidInFlight() {
+    check("cache").about(asyncLocalInFlight()).that(actual).isValid();
   }
 }

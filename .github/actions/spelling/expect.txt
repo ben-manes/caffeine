@@ -25,6 +25,7 @@ camelab
 CDDL
 CDPATH
 CHECKPOINTNUM
+cifuzz
 classloader
 claude
 clockpro

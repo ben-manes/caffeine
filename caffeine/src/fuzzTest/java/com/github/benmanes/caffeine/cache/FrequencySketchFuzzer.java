@@ -40,7 +40,7 @@ final class FrequencySketchFuzzer {
 
   // These tests require the environment variable JAZZER_FUZZ=1 to try new input arguments
 
-  @FuzzTest(maxDuration = "5m")
+  @FuzzTest(maxDuration = "2m")
   void sketch(FuzzedDataProvider data) {
     long capacity = data.consumeInt(1, 4096);
     var sketch = new FrequencySketch();

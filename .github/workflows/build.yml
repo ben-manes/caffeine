@@ -93,8 +93,11 @@ jobs:
       - id: set-matrix
         env:
           TOTAL_SHARDS: 40
+          # Longest first: the suites start before the shards, since a long job that starts late
+          # is the run's tail
           ADDITIONAL_SUITES: |
-            caffeine:test --tests com.github.benmanes.caffeine.cache.MultiThreadedTest
+            caffeine:frayTest
+            caffeine:isolatedTest
             caffeine:fuzzTest --tests FrequencySketchFuzzer
             caffeine:fuzzTest --tests CaffeineSpecFuzzer*
             caffeine:fuzzTest --tests WindowClimberFuzzer
@@ -103,6 +106,7 @@ jobs:
             caffeine:fuzzTest --tests TimerWheelFuzzer
             caffeine:fuzzTest --tests PacerFuzzer*
             caffeine:fuzzTest --tests CacheFuzzer
+            caffeine:fuzzTest --tests LoadingCacheFuzzer
             caffeine:lincheckTest
             caffeine:eclipseTest
             caffeine:jctoolsTest
@@ -111,7 +115,6 @@ jobs:
             caffeine:googleTest
             caffeine:jsr166Test
             caffeine:moduleTest
-            caffeine:frayTest
             caffeine:osgiTest
             simulator:check
             jcache:check
@@ -123,7 +126,7 @@ jobs:
             | jq -s -c '.')
           ADDITIONAL_SUITES_JSON=$(echo "$ADDITIONAL_SUITES" \
             | jq -R -s -c 'split("\n") | map(select(length > 0))')
-          COMBINED=$(echo "$SHARDS" "$ADDITIONAL_SUITES_JSON" \
+          COMBINED=$(echo "$ADDITIONAL_SUITES_JSON" "$SHARDS" \
             | jq -s 'add' -c)
           echo "suites=$COMBINED" >> $GITHUB_OUTPUT
           echo "$COMBINED" | jq

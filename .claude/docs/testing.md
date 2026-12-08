@@ -94,9 +94,27 @@ Processed by `Options.java`. Case-insensitive enum matching.
 ```
 
 `ShardedTestFilter` partitions at method granularity (FarmHash) for balanced CI. A class tagged
-`ShardedTestFilter.UNSHARDED` is left out of every shard and gets its own CI suite in
-`.github/workflows/build.yml`, so that it runs alone in a fresh JVM; `MultiThreadedTest` is the
-only one (see [Inline mocks slow the whole JVM](#inline-mocks-slow-the-whole-jvm)).
+`isolated` is left out of `test`, and so out of every shard, and runs in `isolatedTest` with a fresh
+JVM per class, as jcache's isolated tests do; run one locally with
+`./gradlew :caffeine:isolatedTest --tests 'Class.method'`. Unlike jcache's, the forks run one at a
+time: with `Issue568Test`'s 100 threads and `MultiThreadedTest`'s 20 saturating a 4-CPU runner from
+sibling JVMs, `ReferenceTest.put_async` once found none of its 50 weak-keyed entries removed after
+its forced collection, which it never did when it ran last in a shard on an idle machine. Three
+classes are tagged, because what ran before them in a shared JVM slowed them several-fold:
+
+- `MultiThreadedTest` saturates the cache's hot path, which an earlier test's inline mock leaves
+  instrumented (see [Inline mocks slow the whole JVM](#inline-mocks-slow-the-whole-jvm)).
+- `ReferenceTest` waits on a forced full collection per case. JUnit runs `@Isolated` classes
+  serially after the rest of a shard, against the heap it left, about 380 MB live, where each
+  collection took a median 0.13 s on JDK 27. On JDK 11 its 23,605 cases cost 93 minutes across
+  the shards, and the shards that drew its larger methods ran 14 to 21 minutes against a 6-minute
+  median; in `isolatedTest` they took 14 minutes, at 0.035 s a case.
+- `Issue568Test.resurrect` forces about a thousand full collections from 100 threads, which took
+  6.4 minutes at the end of its shard.
+
+The workflow lists those extra suites, longest first (Fray, then `isolatedTest`), ahead of the
+shards. GitHub runs 20 jobs at a time, so a long job that starts late is the run's tail, as Fray's
+21 minutes were when it started 27 minutes into a run whose shards took 4 to 6.
 
 ## Assertion Patterns
 
@@ -118,6 +136,11 @@ invariants — ladder bounds, `refractoryLeft ≤ starvation.rung` and the walk 
 from (`Walk.samples`, on an object that exists only while walking), sample-counter sanity
 including `sample.probationHits ≤ sample.hits − sample.windowHits`, and a finite, non-negative
 frozen probation baseline.
+
+`isValid()` expects settled async work: it fails on a future that is in flight or failed, and on
+any registered refresh. `isValidInFlight()`, on `CacheSubject` and `AsyncCacheSubject`, makes the
+same checks while loads and refreshes are pending, failing only on a completed refresh whose
+token remains. `LoadingCacheFuzzer` uses it, since pending work is the state it explores.
 
 ### Removal listener verification
 
@@ -237,7 +260,7 @@ or spying a node instruments the cache's hot path. In the CI shard that ran
 `MultiThreadedTest.concurrent_expiryWrite` on JDK 27, that lookup took 57% of the JVM's CPU
 samples, and its unbounded cells took 37-78 s there against at most 5.4 s alone, past its
 timeout on a slow runner. A test that saturates the CPUs to look for races therefore runs in
-its own JVM: tag the class `ShardedTestFilter.UNSHARDED` and add a suite for it to the workflow.
+its own JVM: tag the class `isolated` (see [Sharding](#sharding)).
 
 ### Thread state polling for race coordination
 
@@ -499,11 +522,11 @@ fix is to delete the now-dead branch, not to test it.)
   ```java
   final class MyFuzzer {
     static final class FuzzA {
-      @FuzzTest(maxDuration = "5m")
+      @FuzzTest(maxDuration = "2m")
       void fuzz(FuzzedDataProvider data) { ... }
     }
     static final class FuzzB {
-      @FuzzTest(maxDuration = "5m")
+      @FuzzTest(maxDuration = "2m")
       void fuzz(FuzzedDataProvider data) { ... }
     }
   }
@@ -514,6 +537,65 @@ fix is to delete the now-dead branch, not to test it.)
   `TimerWheelFuzzer` and the rest match bare. The bare name of a holder fuzzer matches no test and
   fails with "No tests found for given includes"
 - Fuzz tests require `JAZZER_FUZZ=1` environment variable (set by the Gradle task)
+- Each `@FuzzTest` runs for two minutes when a push changes what it fuzzes; otherwise the build
+  cache skips the job. In one five-minute run on JDK 11 CI runners, every fuzzer's edge coverage
+  stopped growing within 92 seconds, and two minutes reached 93-99% of the features five found,
+  but an hour from an empty corpus found `CacheFuzzer`'s last edge at 15 minutes and
+  `WindowClimberFuzzer`'s at 44. `-PfuzzDuration=1h` overrides the annotation (Jazzer prefers
+  `JAZZER_MAX_DURATION`) and is a task input, so a longer run is not served from the cache
+- The weekly `fuzz.yml` workflow gives every fuzzer an hour on the minimum JDK. It finds the
+  fuzzers itself (each file that declares a `@FuzzTest`, run as `--tests <File>*`), resumes from
+  the `<File>-corpus` artifact of that fuzzer's last run on the branch, uploads the grown corpus
+  for 30 days, and uploads a failing run's `crash-*` inputs as `<File>-findings`. The corpus is
+  not kept in the Actions cache because the repository's 10 GB of Gradle caches keep it full, and
+  its least recently used entry was hours old. The per-push runs are a regression check and this
+  one supplies the depth: the stateful fuzzers (cache, reentrancy, window climber, deque) still
+  found new features at five minutes, and OSS-Fuzz runs only its own copy of a
+  `CaffeineSpec.parse` fuzzer
+- `CacheFuzzer` also fails the cache's callbacks at calls its input schedules, a first call and
+  an optional period, in the way SQLite fails each allocation in turn. Its oracle follows the
+  exception rules in `design-decisions.md`: a failure of the weigher, the expiry or a mapping
+  function may reach the caller, one of a listener, the executor or the scheduler must not, and
+  after any operation in which a callback failed the cache must pass `isValid()`, with injection
+  disarmed because that check calls the weigher. The ticker, key equality and JVM errors are not
+  failed, since the cache does not contain them. Ablations each failed within a minute: a
+  rethrowing eviction listener and a weight set before `remap`'s expiry call both left an invalid
+  cache (the latter in 43 seconds from an empty corpus), and a rethrowing scheduler guard reached
+  the caller of `merge`. The `@CacheSpec` matrix's failing callbacks fail on every call, which
+  tests only a first call failing; the fuzzer also fails a later call after earlier ones
+  succeeded, where half-updated state shows
+- `CacheFuzzer` also drives the bulk methods (`getAll` with a mapping function, `putAll`,
+  `invalidateAll(keys)`), the map view's conditional writes, `removeIf`, `replaceAll` and iterator
+  removal, and the policy: resizing, per-entry and fixed expiration, writes with their own
+  duration, and the order snapshots. Removed keys must be absent and `removeIf` must leave no
+  match; ablations of `removeIf` and of `invalidateAll(keys)` each failed within seconds
+- `ReentrancyFuzzer` expires after access, after write, both, or variably, so the timer wheel's
+  scan runs under re-entry too, bounds by size or weight, and lets time pass inside the listener
+  so a nested cycle can see a later clock
+- `LoadingCacheFuzzer` covers the loading caches, synchronous and asynchronous, bounded or not and
+  with or without `refreshAfterWrite`, the surface with most of the project's historical bugs (an
+  input with neither a bound nor automatic refresh builds `UnboundedLocalCache`), loading key by key
+  or in bulk (`getAll` and `refreshAll`, with a loader that overrides `loadAll` and `asyncLoadAll`
+  or one that does not, since the cache picks the bulk path by override). Its executor only queues
+  tasks, and the input chooses which queued task runs next and how each future the loader hands
+  out completes (value, null, failure, cancellation, or never; a bulk result is a subset of the
+  requested keys, maybe with one not requested), so a single thread replays orders of completion
+  that real threads rarely produce. It also writes through the map views, the synchronous one
+  while refreshes are in flight and the async one's futures directly. Beyond `CacheFuzzer`'s
+  checks it holds five: a reload's outcome changes the mapping only when the mapping is still the
+  one it began from (it may then install its value or, for null, remove it); a failed reload
+  leaves the mapping unless it was evicted; completing a future that a write superseded leaves the
+  successor in place; a bulk result holds only requested keys and no nulls; and after the clock
+  passes every deadline, maintenance leaves only loads in flight. Settling every pending future
+  at the end and then running the strict `isValid()` catches proxies left in flight. Mappings
+  are read raw, since a reload can install a value that has already expired. Ablations each
+  failed within seconds: a commit guard
+  reduced to `node.isAlive()` (a reload's null removed a newer value), a failed reload that
+  removes its entry, the #373 mechanism (a refresh holding the write time ten years ahead until it
+  completes; 23 seconds from an empty corpus), a bulk load that returns unrequested keys to the
+  caller, `fillProxies` skipping a key the bulk load left out, a failed load's cleanup that removes
+  whatever is mapped instead of only its own future, and an explicit refresh's commit guard
+  (`RefreshOperation.commit`, which both cache types use) made unconditional
 - A fuzz target runs every input in one JVM, so whatever an input leaves reachable accumulates
   for the whole run. Mockito's inline mock maker maps each mock weakly to a handler that holds
   its stubbing and the invocations it recorded, each with its stack location, so a mock whose

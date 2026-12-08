@@ -50,13 +50,13 @@ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 /**
  * A test to assert basic concurrency characteristics by validating the internal state after load.
  * <p>
- * CI runs it alone in its own JVM rather than in a shard, as an inline mock made by an earlier test
- * slowed its write-expiry cells several-fold on a 4-CPU runner.
+ * It runs in a JVM of its own ({@code isolatedTest}), as an inline mock made by an earlier test in
+ * a shared one slowed its write-expiry cells several-fold on a 4-CPU runner.
  *
  * @author ben.manes@gmail.com (Ben Manes)
  */
 @Isolated
-@Tag(ShardedTestFilter.UNSHARDED)
+@Tag("isolated")
 @CheckMaxLogLevel(DEBUG)
 @SuppressFBWarnings("NPMC_NON_PRODUCTIVE_METHOD_CALL")
 final class MultiThreadedTest {

@@ -85,7 +85,7 @@ method.
 - Eviction (size/weight, admission, hill climber) — `EvictionTest`, plus `BoundedLocalCacheTest` for white-box paths
 - Expiration — `ExpirationTest` for cross-cutting, plus `ExpireAfterAccessTest` / `ExpireAfterWriteTest` / `ExpireAfterVarTest` for the specific policy
 - Refresh — `RefreshAfterWriteTest`
-- Weak/soft references — `ReferenceTest`
+- Weak/soft references — `ReferenceTest`, in `:caffeine:isolatedTest`
 - Stats — tests under `stats/`
 - Scheduler — `SchedulerTest`
 - Async helpers — `AsyncTest`
@@ -105,9 +105,11 @@ method.
   New climber state must arrive with its invariants in `ClimberInvariants`, or the fuzz run
   proves nothing.
 - Changes to maintenance that a removal listener can re-enter (the expiration and eviction
-  scans, the buffer drains) must ALSO run `:caffeine:fuzzTest --tests ReentrancyFuzzer`. Its
-  listener re-enters the cache inline, and an input fails when it hangs, throws, corrupts the
-  policy, or leaves an entry that never expires; the unit pins cover only the cases found so far.
+  scans, the timer wheel, the buffer drains) must ALSO run `:caffeine:fuzzTest --tests
+  ReentrancyFuzzer`. Its listener re-enters the cache inline, and an input fails when it hangs,
+  throws, corrupts the policy, or leaves an entry that never expires; the unit pins cover only
+  the cases found so far. A change to `TimerWheel.advance` also owes `TimerWheelFuzzer`, the only
+  test that fails without its `advancing` check.
 - Behavioral regret (does the climber close the gap on a workload) is not the unit suite's job:
   `/climber-gate` holds the known traps and `/audit-regret` searches for new ones, both in the
   simulator against `product.Caffeine`
@@ -115,7 +117,9 @@ method.
 ### Regressions and stress
 - Issue-specific regression tests live under `issues/` (e.g., `Issue568Test`) — search
   there when touching code named in a historical GitHub issue
-- Cross-feature stress — `MultiThreadedTest`
+- Cross-feature stress — `MultiThreadedTest`, in `:caffeine:isolatedTest`. Classes tagged
+  `isolated` run there, a fresh JVM each, and `:caffeine:test` skips them, so name that task
+  when running one (`./gradlew :caffeine:isolatedTest --tests 'MultiThreadedTest.method'`)
 - Concurrency interleavings — specialized suites (`frayTest`, `lincheckTest`, `jcstress`)
 
 ### Narrowing a class or suite run

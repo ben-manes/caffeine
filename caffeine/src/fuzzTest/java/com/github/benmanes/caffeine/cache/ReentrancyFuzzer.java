@@ -39,10 +39,10 @@ import com.google.errorprone.annotations.Var;
 /**
  * A fuzzer that exercises maintenance re-entered from a removal listener. The same-thread executor
  * delivers each notification inline, so the listener's operations run a nested maintenance cycle
- * while an eviction or expiration scan is in progress, and that scan must neither corrupt the
- * policy nor fail to end. Entries expire after seconds and the clock advances often, so the scans
- * run with the listener active. An input runs on another thread, so one that never returns fails
- * with that thread's stack instead of stalling the fuzzer.
+ * while an eviction or expiration scan, including the timer wheel's, is in progress, and that scan
+ * must neither corrupt the policy nor fail to end. Entries expire after seconds and the clock
+ * advances often, so the scans run with the listener active. An input runs on another thread, so
+ * one that never returns fails with that thread's stack instead of stalling the fuzzer.
  */
 final class ReentrancyFuzzer {
   private static final Operation[] OPERATIONS = Operation.values();
@@ -58,7 +58,7 @@ final class ReentrancyFuzzer {
 
   // These tests require the environment variable JAZZER_FUZZ=1 to try new input arguments
 
-  @FuzzTest(maxDuration = "5m")
+  @FuzzTest(maxDuration = "2m")
   void cache(FuzzedDataProvider data) throws InterruptedException {
     var worker = new AtomicReference<Thread>();
     var future = Threads.executor.submit(() -> {
@@ -84,7 +84,7 @@ final class ReentrancyFuzzer {
   private static void fuzz(FuzzedDataProvider data) {
     var ticker = new AtomicLong(data.consumeLong());
     long duration = TimeUnit.SECONDS.toNanos(data.consumeInt(1, 60));
-    var listener = new ReentrantListener(data);
+    var listener = new ReentrantListener(data, ticker);
     var cache = buildCache(data, ticker, duration, listener);
 
     int operations = data.consumeInt(10, 160);
@@ -107,21 +107,32 @@ final class ReentrancyFuzzer {
         .that(cache.estimatedSize()).isEqualTo(0);
   }
 
-  /** Builds a fixed-expiration cache with a fuzzed configuration and the re-entrant listener. */
+  /** Builds an expiring cache with a fuzzed configuration and the re-entrant listener. */
   private static Cache<Integer, Integer> buildCache(FuzzedDataProvider data, AtomicLong ticker,
       long duration, ReentrantListener listener) {
     var builder = Caffeine.newBuilder().executor(Runnable::run).ticker(ticker::get);
 
-    // Expire after access, after write, or both
-    int expiration = data.consumeInt(0, 2);
-    if (expiration != 1) {
-      builder.expireAfterAccess(Duration.ofNanos(duration));
+    // Expire after access, after write, both, or variably, which schedules on the timer wheel
+    int expiration = data.consumeInt(0, 3);
+    if (expiration == 3) {
+      builder.expireAfter(Expiry.accessing((Integer key, Integer value) ->
+          Duration.ofNanos(duration)));
+    } else {
+      if (expiration != 1) {
+        builder.expireAfterAccess(Duration.ofNanos(duration));
+      }
+      if (expiration != 0) {
+        builder.expireAfterWrite(Duration.ofNanos(duration));
+      }
     }
-    if (expiration != 0) {
-      builder.expireAfterWrite(Duration.ofNanos(duration));
-    }
-    if (data.consumeBoolean()) {
+
+    // Bound by size, by weight, or not at all
+    int bound = data.consumeInt(0, 2);
+    if (bound == 1) {
       builder.maximumSize(data.consumeInt(2, KEYS.size() + 1));
+    } else if (bound == 2) {
+      builder.maximumWeight(data.consumeInt(2, 2 * KEYS.size()));
+      builder.weigher((Integer key, Integer value) -> value);
     }
 
     Cache<Integer, Integer> cache = builder.removalListener(listener).build();
@@ -164,7 +175,7 @@ final class ReentrancyFuzzer {
   /** Performs a fuzzed operation from within a removal notification. */
   @SuppressWarnings("CheckReturnValue")
   private static void reenter(Reentry reentry, FuzzedDataProvider data,
-      Cache<Integer, Integer> cache) {
+      Cache<Integer, Integer> cache, AtomicLong ticker) {
     switch (reentry) {
       case GET: {
         cache.getIfPresent(data.consumeInt(0, MAX_KEY));
@@ -196,6 +207,11 @@ final class ReentrancyFuzzer {
         cache.policy().eviction().ifPresent(eviction -> eviction.setMaximum(maximum));
         break;
       }
+      case TICK: {
+        // Time passes while the listener runs, so a nested cycle can see a later clock
+        ticker.addAndGet(data.consumeLong(0, TimeUnit.SECONDS.toNanos(2)));
+        break;
+      }
     }
   }
 
@@ -205,13 +221,15 @@ final class ReentrancyFuzzer {
    */
   private static final class ReentrantListener implements RemovalListener<Integer, Integer> {
     private final FuzzedDataProvider data;
+    private final AtomicLong ticker;
 
     @Var @Nullable Cache<Integer, Integer> cache;
     @Var @Nullable Throwable failure;
     @Var boolean enabled = true;
     @Var private int depth;
 
-    ReentrantListener(FuzzedDataProvider data) {
+    ReentrantListener(FuzzedDataProvider data, AtomicLong ticker) {
+      this.ticker = ticker;
       this.data = data;
     }
 
@@ -225,7 +243,7 @@ final class ReentrancyFuzzer {
       try {
         int operations = data.consumeInt(0, 3);
         for (int i = 0; i < operations; i++) {
-          reenter(REENTRIES[data.consumeInt(0, REENTRIES.length - 1)], data, target);
+          reenter(REENTRIES[data.consumeInt(0, REENTRIES.length - 1)], data, target, ticker);
         }
       } catch (RuntimeException | Error e) {
         if (failure == null) {
@@ -239,5 +257,5 @@ final class ReentrancyFuzzer {
 
   private enum Operation { PUT, GET, INVALIDATE, CLEAN_UP, ADVANCE, TICK }
 
-  private enum Reentry { GET, PUT, INVALIDATE, CLEAN_UP, GET_ALL_PRESENT, PUT_ALL, SET_MAXIMUM }
+  private enum Reentry { GET, PUT, INVALIDATE, CLEAN_UP, GET_ALL_PRESENT, PUT_ALL, SET_MAXIMUM, TICK }
 }

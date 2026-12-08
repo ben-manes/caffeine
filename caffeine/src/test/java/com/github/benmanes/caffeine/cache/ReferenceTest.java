@@ -56,6 +56,7 @@ import java.util.stream.Stream;
 
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -93,10 +94,14 @@ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 
 /**
  * The test cases for caches that support a reference eviction policy.
+ * <p>
+ * It runs in a JVM of its own ({@code isolatedTest}), as each case waits on a forced full
+ * collection, whose cost grows with the heap that earlier tests in a shared one leave behind.
  *
  * @author ben.manes@gmail.com (Ben Manes)
  */
 @Isolated
+@Tag("isolated")
 @CheckMaxLogLevel(TRACE)
 final class ReferenceTest {
 
