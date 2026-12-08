@@ -21,8 +21,12 @@ import static java.util.Objects.requireNonNull;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
@@ -37,17 +41,18 @@ import com.github.benmanes.caffeine.cache.FailurePlan.InjectedFailure;
 import com.google.errorprone.annotations.Var;
 
 /**
- * A fuzzer for the synchronous and asynchronous loading caches with automatic refresh. The cache
- * runs its loads, reloads, maintenance and notifications on an executor that only queues tasks,
- * and the input decides when each queued task runs and when each future that the loader handed
- * out completes, with a value, with null, or with a failure. A single thread then replays orders
- * of completion against reads, writes, invalidations and the clock that concurrent callers
- * rarely produce.
+ * A fuzzer for the synchronous and asynchronous loading caches with automatic refresh, loading
+ * key by key or in bulk. The cache runs its loads, reloads, maintenance and notifications on an
+ * executor that only queues tasks, and the input decides when each queued task runs and when each
+ * future that the loader handed out completes, with a value, with null, or with a failure. A
+ * single thread then replays orders of completion against reads, writes, invalidations and the
+ * clock that concurrent callers rarely produce.
  * <p>
  * Besides the structural invariants and the callback failures that {@link CacheFuzzer} checks, a
  * reload's outcome must not replace a mapping written after the reload began, a failed reload must
- * leave the mapping in place unless it is evicted, and once the clock passes every deadline,
- * maintenance must leave nothing behind but the loads still in flight.
+ * leave the mapping in place unless it is evicted, a bulk result must hold only requested keys and
+ * no null values, and once the clock passes every deadline, maintenance must leave nothing behind
+ * but the loads still in flight.
  */
 final class LoadingCacheFuzzer {
   private static final long MAX_DURATION = TimeUnit.MINUTES.toNanos(5);
@@ -64,6 +69,7 @@ final class LoadingCacheFuzzer {
 
   /** An input's cache, the tasks and futures it waits on, and the checks over its run. */
   private static final class Harness {
+    final List<BulkLoad> bulkLoads = new ArrayList<>();
     final List<Pending> pending = new ArrayList<>();
     final List<Runnable> tasks = new ArrayList<>();
     final ErrorTracker errors = new ErrorTracker();
@@ -77,6 +83,8 @@ final class LoadingCacheFuzzer {
 
     /** The reload whose outcome is being delivered, if any. */
     @Nullable Delivery delivery;
+    /** The first violation that a callback which a future ran recorded, if any. */
+    @Nullable String violation;
     @Var int nextValue = 1_000_000;
 
     Harness(FuzzedDataProvider data) {
@@ -142,7 +150,7 @@ final class LoadingCacheFuzzer {
         builder.removalListener((key, value, cause) -> plan.call(CacheCallback.REMOVAL_LISTENER));
       }
 
-      var loader = new Loader();
+      var loader = data.consumeBoolean() ? new BulkLoader() : new Loader();
       if (data.consumeBoolean()) {
         AsyncLoadingCache<Integer, Integer> built = builder.buildAsync(loader);
         local = (BoundedLocalCache<?, ?>) ((LocalAsyncCache<?, ?>) built).cache();
@@ -165,6 +173,7 @@ final class LoadingCacheFuzzer {
         if (plan.failures() != failures) {
           checkValid();
         }
+        checkViolations();
       }
 
       drainTasks();
@@ -172,6 +181,7 @@ final class LoadingCacheFuzzer {
         checkExpired();
       }
       settle();
+      checkViolations();
       errors.assertEmpty();
     }
 
@@ -224,6 +234,26 @@ final class LoadingCacheFuzzer {
             break;
           case COMPLETE:
             complete();
+            break;
+          case GET_ALL: {
+            var keys = keys();
+            if (asyncCache == null) {
+              checkBulkResult(keys, requireNonNull(cache).getAll(keys));
+            } else {
+              asyncCache.getAll(keys).thenAccept(result -> checkBulkResult(keys, result));
+            }
+            break;
+          }
+          case REFRESH_ALL: {
+            var keys = keys();
+            synchronous().refreshAll(keys).thenAccept(result -> checkBulkResult(keys, result));
+            break;
+          }
+          case COMPLETE_BULK:
+            if (!bulkLoads.isEmpty()) {
+              var load = bulkLoads.remove(data.consumeInt(0, bulkLoads.size() - 1));
+              completeBulk(load, OUTCOMES[data.consumeInt(0, OUTCOMES.length - 1)]);
+            }
             break;
           case VALIDATE:
             checkValid();
@@ -351,6 +381,14 @@ final class LoadingCacheFuzzer {
         complete(pending.remove(last), Outcome.VALUE);
         drainTasks();
       }
+      for (int i = 0; !bulkLoads.isEmpty(); i++) {
+        if (i == 10_000) {
+          throw new AssertionError("The bulk loads never settled: " + bulkLoads.size());
+        }
+        int last = bulkLoads.size() - 1;
+        completeBulk(bulkLoads.remove(last), Outcome.VALUE);
+        drainTasks();
+      }
       if (asyncCache == null) {
         plan.disarmed(() -> CacheSubject.assertThat(requireNonNull(cache)).isValid());
       } else {
@@ -396,8 +434,66 @@ final class LoadingCacheFuzzer {
       return nextValue++;
     }
 
+    /** Returns the nonempty set of keys that the input selects. */
+    Set<Integer> keys() {
+      int mask = data.consumeInt(1, (1 << KEYS) - 1);
+      var keys = new LinkedHashSet<Integer>();
+      for (int key = 0; key < KEYS; key++) {
+        if ((mask & (1 << key)) != 0) {
+          keys.add(key);
+        }
+      }
+      return keys;
+    }
+
+    /** Records a bulk result that holds a key not requested or a null value. */
+    void checkBulkResult(Set<Integer> keys, Map<Integer, Integer> result) {
+      for (var entry : result.entrySet()) {
+        if ((violation == null)
+            && (!keys.contains(entry.getKey()) || (entry.getValue() == null))) {
+          violation = String.format(US, "A bulk result for %s was %s", keys, result);
+          return;
+        }
+      }
+    }
+
+    /** Fails if a callback that a future ran recorded a violation. */
+    void checkViolations() {
+      if (violation != null) {
+        throw new AssertionError(violation);
+      }
+    }
+
+    /** Completes the bulk load with the outcome. */
+    void completeBulk(BulkLoad load, Outcome outcome) {
+      if (outcome == Outcome.FAILURE) {
+        load.future.completeExceptionally(new InjectedFailure(CacheCallback.LOADER));
+      } else {
+        load.future.complete(results(load.keys, outcome));
+      }
+    }
+
+    /**
+     * Returns values for the keys that the input selects, and maybe for a key that was not
+     * requested, or no values for a null outcome. A key left out means that it has no value.
+     */
+    Map<Integer, Integer> results(Set<? extends Integer> keys, Outcome outcome) {
+      var results = new LinkedHashMap<Integer, Integer>();
+      if (outcome == Outcome.VALUE) {
+        for (Integer key : keys) {
+          if (data.consumeBoolean()) {
+            results.put(key, nextValue());
+          }
+        }
+        if (data.consumeBoolean()) {
+          results.put(data.consumeInt(0, KEYS - 1), nextValue());
+        }
+      }
+      return results;
+    }
+
     /** A loader whose outcomes the input chooses, and whose futures it completes in any order. */
-    final class Loader implements CacheLoader<Integer, Integer> {
+    class Loader implements CacheLoader<Integer, Integer> {
       @Override public Integer load(Integer key) {
         var outcome = OUTCOMES[data.consumeInt(0, OUTCOMES.length - 1)];
         return produce(outcome, (outcome == Outcome.VALUE) ? nextValue() : null);
@@ -432,6 +528,30 @@ final class LoadingCacheFuzzer {
         }, Harness.this::enqueueForLoader);
       }
     }
+
+    /** A loader that also loads in bulk, which the cache then prefers to loading key by key. */
+    final class BulkLoader extends Loader {
+      @Override public Map<Integer, Integer> loadAll(Set<? extends Integer> keys) {
+        var outcome = OUTCOMES[data.consumeInt(0, OUTCOMES.length - 1)];
+        if (outcome == Outcome.FAILURE) {
+          throw new InjectedFailure(CacheCallback.LOADER);
+        }
+        return results(keys, outcome);
+      }
+      @Override public CompletableFuture<Map<Integer, Integer>> asyncLoadAll(
+          Set<? extends Integer> keys, Executor executor) {
+        int mode = data.consumeInt(0, 2);
+        if (mode == 0) {
+          throw new InjectedFailure(CacheCallback.LOADER);
+        } else if (mode == 1) {
+          var load = new BulkLoad(Set.copyOf(keys));
+          bulkLoads.add(load);
+          return load.future;
+        }
+        return CompletableFuture.supplyAsync(
+            () -> loadAll(keys), Harness.this::enqueueForLoader);
+      }
+    }
   }
 
   /** Returns the outcome's value, or throws its failure. */
@@ -464,6 +584,16 @@ final class LoadingCacheFuzzer {
       return "a future of " + future.getNow(null);
     }
     return String.valueOf(mapping);
+  }
+
+  /** A bulk load whose future the input completes. */
+  static final class BulkLoad {
+    final CompletableFuture<Map<Integer, Integer>> future = new CompletableFuture<>();
+    final Set<Integer> keys;
+
+    BulkLoad(Set<Integer> keys) {
+      this.keys = keys;
+    }
   }
 
   /** A load, reload or write that the input completes, by its future or by running its task. */
@@ -519,6 +649,9 @@ final class LoadingCacheFuzzer {
     ADVANCE_TICKER,
     RUN_TASK,
     COMPLETE,
+    GET_ALL,
+    REFRESH_ALL,
+    COMPLETE_BULK,
     VALIDATE,
   }
 }

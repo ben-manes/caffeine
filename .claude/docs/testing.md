@@ -565,18 +565,23 @@ fix is to delete the now-dead branch, not to test it.)
   tests only a first call failing; the fuzzer also fails a later call after earlier ones
   succeeded, where half-updated state shows
 - `LoadingCacheFuzzer` covers the loading caches, synchronous and asynchronous, with
-  `refreshAfterWrite`, the surface with most of the project's historical bugs. Its executor only
-  queues tasks, and the input chooses which queued task runs next and how each future the loader
-  hands out completes (value, null, failure, or never), so a single thread replays orders of
-  completion that real threads rarely produce. Beyond `CacheFuzzer`'s checks it holds three: a
-  reload's outcome changes the mapping only when the mapping is still the one it began from (it
-  may then install its value or, for null, remove it); a failed reload leaves the mapping unless
-  it was evicted; and after the clock passes every deadline, maintenance leaves only loads in
-  flight. Mappings are read raw, since a reload can install a value that has already expired.
-  Ablations each failed within seconds: a commit guard reduced to `node.isAlive()` (a reload's
-  null removed a newer value), a failed reload that removes its entry, and the #373 mechanism
-  (a refresh holding the write time ten years ahead until it completes; 23 seconds from an empty
-  corpus)
+  `refreshAfterWrite`, the surface with most of the project's historical bugs, loading key by key
+  or in bulk (`getAll` and `refreshAll`, with a loader that overrides `loadAll` and `asyncLoadAll`
+  or one that does not, since the cache picks the bulk path by override). Its executor only queues
+  tasks, and the input chooses which queued task runs next and how each future the loader hands
+  out completes (value, null, failure, or never; a bulk result is a subset of the requested keys,
+  maybe with one not requested), so a single thread replays orders of completion that real threads
+  rarely produce. Beyond `CacheFuzzer`'s checks it holds four: a reload's outcome changes the
+  mapping only when the mapping is still the one it began from (it may then install its value or,
+  for null, remove it); a failed reload leaves the mapping unless it was evicted; a bulk result
+  holds only requested keys and no nulls; and after the clock passes every deadline, maintenance
+  leaves only loads in flight. Settling every pending future at the end and then running the
+  strict `isValid()` catches proxies left in flight. Mappings are read raw, since a reload can
+  install a value that has already expired. Ablations each failed within seconds: a commit guard
+  reduced to `node.isAlive()` (a reload's null removed a newer value), a failed reload that
+  removes its entry, the #373 mechanism (a refresh holding the write time ten years ahead until it
+  completes; 23 seconds from an empty corpus), a bulk load that returns unrequested keys to the
+  caller, and `fillProxies` skipping a key the bulk load left out
 - A fuzz target runs every input in one JVM, so whatever an input leaves reachable accumulates
   for the whole run. Mockito's inline mock maker maps each mock weakly to a handler that holds
   its stubbing and the invocations it recorded, each with its stack location, so a mock whose
