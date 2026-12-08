@@ -16,11 +16,15 @@
 package com.github.benmanes.caffeine.cache;
 
 import static com.github.benmanes.caffeine.cache.CacheSubject.assertThat;
+import static com.github.benmanes.caffeine.testing.Nullness.nullRef;
 import static com.google.common.truth.Truth.assertWithMessage;
 import static java.util.Locale.US;
 import static java.util.Objects.requireNonNull;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -41,8 +45,10 @@ import com.google.errorprone.annotations.Var;
  * delivers each notification inline, so the listener's operations run a nested maintenance cycle
  * while an eviction or expiration scan, including the timer wheel's, is in progress, and that scan
  * must neither corrupt the policy nor fail to end. Entries expire after seconds and the clock
- * advances often, so the scans run with the listener active. An input runs on another thread, so
- * one that never returns fails with that thread's stack instead of stalling the fuzzer.
+ * advances often, so the scans run with the listener active. An asynchronous cache also holds
+ * futures in flight, which never expire, so the scans reposition them past entries that have. An
+ * input runs on another thread, so one that never returns fails with that thread's stack instead
+ * of stalling the fuzzer.
  */
 final class ReentrancyFuzzer {
   private static final Operation[] OPERATIONS = Operation.values();
@@ -85,11 +91,16 @@ final class ReentrancyFuzzer {
     var ticker = new AtomicLong(data.consumeLong());
     long duration = TimeUnit.SECONDS.toNanos(data.consumeInt(1, 60));
     var listener = new ReentrantListener(data, ticker);
-    var cache = buildCache(data, ticker, duration, listener);
+    var builder = newBuilder(data, ticker, duration, listener);
+    var inFlight = new ArrayList<CompletableFuture<Integer>>();
+    var asyncCache = data.consumeBoolean() ? builder.buildAsync() : null;
+    var cache = (asyncCache == null) ? builder.build() : asyncCache.synchronous();
+    listener.cache = cache;
 
     int operations = data.consumeInt(10, 160);
     for (int i = 0; i < operations; i++) {
-      execute(OPERATIONS[data.consumeInt(0, OPERATIONS.length - 1)], data, cache, ticker, duration);
+      execute(OPERATIONS[data.consumeInt(0, OPERATIONS.length - 1)],
+          data, cache, asyncCache, inFlight, ticker, duration);
     }
 
     // Validate without the listener changing the cache under it
@@ -98,7 +109,14 @@ final class ReentrancyFuzzer {
     if (failure != null) {
       throw new AssertionError("The removal listener's operation failed", failure);
     }
-    assertThat(cache).isValid();
+    if (asyncCache == null) {
+      assertThat(cache).isValid();
+    } else {
+      // A future in flight never expires, so each is completed before the final checks
+      AsyncCacheSubject.assertThat(asyncCache).isValidInFlight();
+      inFlight.forEach(future -> future.complete(0));
+      AsyncCacheSubject.assertThat(asyncCache).isValid();
+    }
 
     // Every entry has expired after the duration elapses, so none may remain
     ticker.addAndGet(TimeUnit.HOURS.toNanos(1));
@@ -107,9 +125,9 @@ final class ReentrancyFuzzer {
         .that(cache.estimatedSize()).isEqualTo(0);
   }
 
-  /** Builds an expiring cache with a fuzzed configuration and the re-entrant listener. */
-  private static Cache<Integer, Integer> buildCache(FuzzedDataProvider data, AtomicLong ticker,
-      long duration, ReentrantListener listener) {
+  /** Returns a builder of an expiring cache with a fuzzed configuration and the listener. */
+  private static Caffeine<Integer, Integer> newBuilder(FuzzedDataProvider data,
+      AtomicLong ticker, long duration, ReentrantListener listener) {
     var builder = Caffeine.newBuilder().executor(Runnable::run).ticker(ticker::get);
 
     // Expire after access, after write, both, or variably, which schedules on the timer wheel
@@ -135,16 +153,41 @@ final class ReentrancyFuzzer {
       builder.weigher((Integer key, Integer value) -> value);
     }
 
-    Cache<Integer, Integer> cache = builder.removalListener(listener).build();
-    listener.cache = cache;
-    return cache;
+    return builder.removalListener(listener);
   }
 
   /** Executes a fuzzed operation against the cache. */
   @SuppressWarnings("CheckReturnValue")
   private static void execute(Operation operation, FuzzedDataProvider data,
-      Cache<Integer, Integer> cache, AtomicLong ticker, long duration) {
+      Cache<Integer, Integer> cache, @Nullable AsyncCache<Integer, Integer> asyncCache,
+      List<CompletableFuture<Integer>> inFlight, AtomicLong ticker, long duration) {
     switch (operation) {
+      case PUT_IN_FLIGHT: {
+        int key = data.consumeInt(0, MAX_KEY);
+        if (asyncCache == null) {
+          cache.put(key, data.consumeInt(0, 2));
+        } else {
+          var future = new CompletableFuture<Integer>();
+          asyncCache.put(key, future);
+          inFlight.add(future);
+        }
+        break;
+      }
+      case COMPLETE: {
+        // A value replaces the entry quietly, while null or a failure removes it
+        if (!inFlight.isEmpty()) {
+          var future = inFlight.remove(data.consumeInt(0, inFlight.size() - 1));
+          int outcome = data.consumeInt(0, 4);
+          if (outcome == 3) {
+            future.complete(nullRef());
+          } else if (outcome == 4) {
+            future.completeExceptionally(new IllegalStateException());
+          } else {
+            future.complete(outcome);
+          }
+        }
+        break;
+      }
       case PUT: {
         cache.put(data.consumeInt(0, MAX_KEY), data.consumeInt(0, 2));
         break;
@@ -255,7 +298,7 @@ final class ReentrancyFuzzer {
     }
   }
 
-  private enum Operation { PUT, GET, INVALIDATE, CLEAN_UP, ADVANCE, TICK }
+  private enum Operation { PUT, PUT_IN_FLIGHT, COMPLETE, GET, INVALIDATE, CLEAN_UP, ADVANCE, TICK }
 
   private enum Reentry { GET, PUT, INVALIDATE, CLEAN_UP, GET_ALL_PRESENT, PUT_ALL, SET_MAXIMUM, TICK }
 }

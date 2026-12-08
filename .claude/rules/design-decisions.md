@@ -60,8 +60,9 @@ For adjudication, also read your module's section of [ruled-out](../docs/ruled-o
   pad a class of its own, since the JVM may reorder a class's own fields of one size (JDK 17 and 21
   sort them with `qsort`). The pads are not dead fields, and a size-only cache's unpadded end is
   deliberate. Do not move the six fields into a separate object, whose neighbours the collector
-  chooses. `BoundedLocalCacheTest.evictionFields_ownCacheLines` pins the layout; run it on a recent
-  JDK (`-PjavaTestVersion`), since JDK 11 cannot fail it.
+  chooses. `BoundedLocalCacheTest.evictionFields_ownCacheLines` pins the layout. A missing pad
+  fails it on JDK 11 too, but only JDK 15 and later place a subclass's field in an alignment gap,
+  so also run it on a recent JDK (`-PjavaTestVersion`).
 - The shaded JCTools write queue's index overflow after 2^62 offers is accepted; a subtraction
   check alone does not fix the wrapping producer limit, and rollback can strand the consumer.
 

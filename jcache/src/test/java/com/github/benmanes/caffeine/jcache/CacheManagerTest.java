@@ -187,6 +187,23 @@ final class CacheManagerTest {
   }
 
   @Test
+  void getCache_readThroughWithoutLoader_fails() {
+    // a definition that reads through without a loader fails the lookup rather than creating a
+    // cache that silently does not read through
+    var defaultConfigSource = TypesafeConfigurator.configSource();
+    var merged = ConfigFactory.parseString("caffeine.jcache.no-loader.read-through.enabled = true")
+        .withFallback(ConfigFactory.load());
+    TypesafeConfigurator.setConfigSource(() -> merged);
+    try (var fixture = JCacheFixture.builder().build();
+         var cacheManager = fixture.cacheManager()) {
+      assertThrows(IllegalArgumentException.class, () -> cacheManager.getCache("no-loader"));
+      assertThat(cacheManager.getCacheNames()).doesNotContain("no-loader");
+    } finally {
+      TypesafeConfigurator.setConfigSource(defaultConfigSource);
+    }
+  }
+
+  @Test
   void getCache_definitionRemovedAfterLookup() {
     // The configuration is read on demand, so a reload can remove a definition after the lookup
     // found it and before the cache is created from it
@@ -287,9 +304,14 @@ final class CacheManagerTest {
   @Test
   void invalidThroughConfiguration_hasNoCreationSideEffects() {
     var writerCreated = new AtomicBoolean();
+    var executorCreated = new AtomicBoolean();
     var missingLoader = new CaffeineConfiguration<>()
         .setReadThrough(true)
         .setWriteThrough(true)
+        .setExecutorFactory(() -> {
+          executorCreated.set(true);
+          return Runnable::run;
+        })
         .setCacheWriterFactory(() -> {
           writerCreated.set(true);
           return Mockito.mock();
@@ -321,6 +343,7 @@ final class CacheManagerTest {
           () -> cacheManager.createCache("custom-missing-loader", custom));
 
       assertThat(writerCreated.get()).isFalse();
+      assertThat(executorCreated.get()).isFalse();
       assertThat(loaderCreated.get()).isFalse();
       assertThat(cacheManager.getCache("missing-loader")).isNull();
       assertThat(cacheManager.getCache("missing-writer")).isNull();

@@ -173,7 +173,8 @@ The evidence behind the asymmetric verdicts and crash prices remains relevant:
   130-sample floor pin, 6pp below LRU. Non-crash endings retire only their owner's streak;
   an audit confirm alone also clears starvation state when resetting that ladder. Pins:
   `audit_budgetExpiry_leavesTheStarvationLedger` and
-  `walkStep_reversalThroughBase_leavesTheOtherLayersLedger`.
+  `walkStep_reversalThroughBase_leavesTheOtherLayersLedger`, and for the confirm,
+  `audit_sustainedImprovement_confirmsAndParks`.
 - An up-probe prices the capacity it takes from probation, frozen at arm. Main's protected
   average vetoed useful positions on `trickle` (14–17pp below its own engine); live probation
   became enriched by the walk's demotions and vetoed every escape on `demoflood`. Down-probes
@@ -319,8 +320,9 @@ fraction is not itself an error. Two consequences follow and are accepted: `walk
 base-crossing predicate reads the continuous command, so a reversal whose truncated landing is
 exactly the base fails the walk one sample earlier than an integer predicate would (the same
 ending, one sample cheaper); and the 2% floor is a `double`, so the integer window rests one entry
-below it (pinned by `walkStep_floorBasedWalk_endsAtBudgetWithAFullUndo`), and at maxima above
-2^53 weight units the floor comparison has a rounding band of a few units, which is unreachable.
+below it (pinned by `walkStep_floorClamp_landsOnFloor` and
+`walkStep_floorBasedWalk_endsAtBudgetWithAFullUndo`), and at maxima above 2^53 weight units the
+floor comparison has a rounding band of a few units, which is unreachable.
 Don't make the floor or the predicate integral.
 **Undo accounting closes in integral published commands:**
 `undoRemaining` is a `long` charged with each return command as published, not with the
@@ -355,7 +357,9 @@ expired entries when the tail is newer. Cleanup can defer reaping those entries 
 is reordered or expires; reads still filter them. This is the same accepted delayed reaping as
 when a read-buffer reorder is dropped. User-initiated writes remain loud by design. Don't re-add
 access recording to the completion path, and don't flag the immaterial-completion skip as a
-missing reorder/refresh. Pinned by
+missing reorder/refresh. The quiet completions are pinned by
+`BoundedLocalCacheTest.asyncCompletion_doesNotRecordAccess` and
+`asyncBulkCompletion_doesNotRecordAccess`, the immaterial skip by
 `ExpireAfterAccessTest.quietCompletion_staleOrder_defersPhysicalExpiration`.
 
 The `refreshIfNeeded` completion's remap is quiet the same way (`RemapHints.quietly`, honored at
@@ -818,8 +822,11 @@ nested cycles would need a field and would see only relinks made by `maintenance
 `BoundedLocalCacheTest.maintenance_recursive_accessOrder` / `_writeOrder`,
 `expireAfterAccess_promotedDuringScan_inFlight`, and
 `ExpirationTest.expire_removalListener_renewsScanSuccessors`, and searched by
-`ReentrancyFuzzer`, which found the relinked-successor loop within a minute of fuzzing from an
-empty corpus. Don't resume a scan on an entry read before `evictEntry`.
+`ReentrancyFuzzer`. The scans now move only an in-flight head, or a live head with an expired
+entry behind it, so only the fuzzer's asynchronous caches, which hold futures in flight, reach
+these failures: with the scan resumed on the held successor, each of three runs from an empty
+corpus failed within about a minute, where synchronous caches alone found nothing in three. Don't
+resume a scan on an entry read before `evictEntry`.
 
 **Expiration scans re-check their captured tail after callbacks.** A scan ends once it has
 examined `last`, and reorders do not consume the eviction budget, so a nested cycle that removes
@@ -1710,9 +1717,10 @@ completes the timer normally, the one completion on which `orTimeout`'s cancelle
 delayed task on every JDK: on 11, and on 17 before 17.0.14, it ignores an exceptional completion
 such as a cancel (JDK-8303742). `delayedExecutor` keeps no handle at all, so with it each
 cancelled task stayed queued until its original fire time (896 B on JDK 25), one per cycle of a
-cache emptying and refilling. `SchedulerTest.systemScheduler_cancel` pins the release; on JDK 11,
-the default test JVM, a single future fails it. Revisit when the JDK baseline moves: from 21 one
-future suffices (`completeOnTimeout`, with the task chained by `thenRunAsync`), and from 25
+cache emptying and refilling. `SchedulerTest.systemScheduler_cancel` pins the release of the
+command and of the returned future; on JDK 11, the default test JVM, a single future fails it, as
+the queued task keeps that future for its full delay. Revisit when the JDK baseline moves: from
+21 one future suffices (`completeOnTimeout`, with the task chained by `thenRunAsync`), and from 25
 `ForkJoinPool.commonPool().schedule` returns a cancellable future.
 
 **The system scheduler has three accepted consequences.** A cache that is dropped leaves its
@@ -1834,7 +1842,8 @@ its own key, it throws `IllegalStateException` rather than wait on itself, as CH
 an existing refresh attaches no additional handler. Pinned by
 `LoadingCacheTest.refresh_absent_coalesces*`, `refresh_recursive`, `refreshes_whileRegistering`,
 and `refresh_nullFuture_withdrawsRegistration`, whose failed registration would otherwise suppress
-automatic refresh through `refreshIfNeeded`'s `containsKey` gate.
+automatic refresh through `refreshIfNeeded`'s `containsKey` gate, and the completion's order by
+`refresh_absent`, whose loader returns a completed future.
 Both views coalesce with a completed registration too, one whose commit has not run, and replace a
 registration only for an entry pending eviction. Replacing a completed one let a replacement whose
 loader then threw withdraw its placeholder, leaving the completed refresh's commit unowned to
@@ -2263,9 +2272,9 @@ too (a blanket `catch (Throwable)` from the "unbounded compute throws" fix whose
 which never had an absent-branch catch. `doComputeIfAbsent` is only ever a user load,
 so it can afford the correct behavior. Adding the `finally` here would make a *failed*
 `computeIfAbsent` also abort an unrelated legitimate refresh — the inverted direction. Pinned by
-`BoundedLocalCacheTest.computeIfAbsent_absent_weigherThrows_keepsRefresh` (extends the
-already-adjudicated "mapping-function throw doesn't discard is correct" to the weigher/expiry
-throw).
+`BoundedLocalCacheTest.computeIfAbsent_absent_weigherThrows_keepsRefresh` and
+`computeIfAbsent_absent_expiryThrows_keepsRefresh` (they extend the already-adjudicated
+"mapping-function throw doesn't discard is correct" to the weigher and expiry throws).
 
 **Quick reference — `discardRefresh` across the compute family** (verified consistent, both
 siblings). `compute`/`merge`/`computeIfPresent`/`replaceAll` all route through `remap`;
@@ -2601,9 +2610,11 @@ compute this must use that offset-by-one:
 On the common pool a partial drain does not depend on this delay: `expireVariableEntries` re-arms
 via `PROCESSING_TO_REQUIRED` and the cleanup is resubmitted at once. With a `Scheduler` and
 another executor the re-arm rides the pacer fire that this delay scheduled, so the delay is measured
-from the current time, not from the clock that a spent budget rewound (see *Pacer*). Pinned by
-`TimerWheelTest.getExpirationDelay_occupiedCurrentBucket` and by `getExpirationDelay_fuzzy`, which
-asserts **exact equality** against an oracle scanning every bucket of every wheel. That fuzzy
+from the current time, not from the clock that a spent budget rewound (see *Pacer*), pinned by
+`ExpirationTest.schedule_spentBudget_overdueBucket`. The bucket rules are pinned by
+`TimerWheelTest.getExpirationDelay_occupiedCurrentBucket`, and by `getExpirationDelay_fuzzy`, which
+asserts **exact equality** against an oracle scanning every bucket of every wheel but draws one
+schedule per run, so it caught the restored whole-span fallback in only 2 of 21 runs. That fuzzy
 assertion was previously vacuous — it guarded the assert with its own condition and compared an
 absolute `variableTime` against a relative delay — which is why the defect survived the fuzzer.
 The fuzzy timers fill every higher-wheel bucket, so `peekAhead`'s choice of bucket is pinned by

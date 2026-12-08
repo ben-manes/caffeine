@@ -569,7 +569,8 @@ listener throws an `Error`, `awaitSynchronousFailure` does not capture it, so th
 is skipped: the committed mutation is retained but its counters are not recorded for that
 operation. The mutation is not rolled back. Pins:
 `EventDispatcherTest.synchronousListenerFailure_committedMutationRetainsStatistics` and
-`synchronousExpiredListenerFailure_retainsGetStatistics`.
+`synchronousExpiredListenerFailure_retainsGetStatistics`, and for the returned-value copy,
+`returnedValueCopyFailure_committedMutationRetainsStatistics`.
 
 ## Write-through
 
@@ -614,7 +615,9 @@ a checked exception thrown undeclared by another JVM language. A writer `Error` 
 `writeAll`/`deleteAll` propagates before the store loop, leaving the external resource changed
 for the completed entries and the cache unchanged, as in the RI. Pins:
 `CacheWriterTest.putAll_partialSuccess_storesWrittenEntriesOnly` and
-`removeAll_partialSuccess_removesDeletedEntriesOnly`. The specification requires wrapping any
+`removeAll_partialSuccess_removesDeletedEntriesOnly`, and for the `Error`,
+`putAll_partialSuccess_writerError_storesNothing` and
+`removeAll_partialSuccess_writerError_removesNothing`. The specification requires wrapping any
 `Exception` a writer or loader throws. Recorded from bytecode on 2026-09-14: RI, Ehcache 3,
 Hazelcast, Infinispan, and cache2k catch `Exception` or `Throwable` around loader and writer calls
 (Ehcache and cache2k in their cores), while Coherence's `writeAll` and `deleteAll` catch only
@@ -631,16 +634,28 @@ until a later read or commits and announces it, one EXPIRED either way.
 
 Converting or defaulting a callback's `InterruptedException` first restores the thread's interrupt
 status, as core's `Caffeine.toUnchecked` does, since the wrapper or the default would otherwise hide
-the interruption. Pins: `CacheLoaderTest.readThrough_loaderInterrupted_restoresInterruptStatus`,
-`CacheWriterTest.writeOp_writerInterrupted_restoresInterruptStatus`, and
-`CacheProxyTest.put_expiryInterrupted_restoresInterruptStatus`.
+the interruption. Each conversion site has its own pin:
+`CacheLoaderTest.readThrough_loaderInterrupted_restoresInterruptStatus`,
+`reload_loaderInterrupted_restoresInterruptStatus`, `load_expiryInterrupted_restoresInterruptStatus`
+and `invoke_loaderInterrupted_restoresInterruptStatus`;
+`CacheWriterTest.writeOp_writerInterrupted_restoresInterruptStatus` and
+`removeOp_writerInterrupted_restoresInterruptStatus`;
+`CacheProxyTest.put_expiryInterrupted_restoresInterruptStatus`,
+`get_expiryInterrupted_restoresInterruptStatus`, `put_copierInterrupted_restoresInterruptStatus`,
+`loadAll_loaderInterrupted_restoresInterruptStatus` and
+`invoke_processorInterrupted_restoresInterruptStatus`; and
+`GuardedCacheEntryEventFilterTest.evaluate_interrupted`.
 
 The batch exemption does not permit writes the adapter later refuses because copying failed.
 Copy all putAll keys/values before writeAll and reuse `CopiedEntry` in the store loop. A copier
-failure then writes/caches nothing. Pins: `CacheProxyTest.putAll_writeThrough_copierThrows_doesNotWriteToTheStore`
-and `EventDispatcherTest.putAll_copierFails_abortsBeforeAnyCommit`. If a throwing native extension
+failure then writes/caches nothing. Pins:
+`CacheProxyTest.putAll_writeThrough_copierThrows_doesNotWriteToTheStore` and
+`EventDispatcherTest.putAll_copierFails_abortsBeforeAnyCommit`; a second copy in the store loop
+fails `CacheProxyTest.writeOp_inputCopyTime_includedInPutTime`. If a throwing native extension
 still aborts a loop after partial writer failure, preserve that `CacheWriterException` as
-suppressed, not replaced. Pin: `CacheProxyTest.putAll_writerPartiallyFails_storeThrows_retainsWriterFailure`.
+suppressed, not replaced. Pins:
+`CacheProxyTest.putAll_writerPartiallyFails_storeThrows_retainsWriterFailure` and
+`removeAll_writerPartiallyFails_storeThrows_retainsWriterFailure`.
 
 No-argument removeAll delegates to the native map key set, which filters natively expired entries.
 Those expired-but-unreaped keys are omitted from deleteAll, unlike the RI. This remains an
@@ -803,8 +818,8 @@ implementation log failures. Hazelcast's listener adaptor releases its completio
 Pins: `EventDispatcherTest.put_syncListenerThrows_propagatesToCaller`,
 `publishCreated_asyncListenerThrows_swallowed`,
 `publishCreated_syncListenerThrows_subsequentEventStillDelivered`,
-`awaitSynchronous_listenerException`, `awaitSynchronous_listenerExceptions_suppressed`, and
-`EventTypeAwareListenerTest`.
+`awaitSynchronous_listenerException`, `awaitSynchronous_listenerExceptions_suppressed`,
+`awaitSynchronous_listenerError`, `awaitSynchronous_failure`, and `EventTypeAwareListenerTest`.
 
 A listener failure must not replace the operation's own failure. Use `awaitAndSuppressFailure`
 on the primary failure; a bare finally-await can otherwise replace a copier exception with an
@@ -967,14 +982,17 @@ not closed, and could not be registered again. Do not repeat that repair.
 
 Runtime registration records configuration first so true duplicates fail before factories run. A
 configuration with a null listener factory is recorded and listed but registers nothing
-(`EventDispatcherTest.register_noListener`); the RI and Ehcache 3 fail it with NPE, and cache2k
-with IAE. If a factory throws, roll that entry back so retry succeeds. If filter construction fails
-after listener construction, or registration drops a normalized duplicate, close the listener
-unless a registration already dispatches to that instance, as `FactoryBuilder.factoryOf(instance)`
-shares one, and suppress a close failure onto the primary. The surviving registration owns a shared
-instance, so there is no later close to defer: cache close already closes it, deregistration does
-not, and a close queued behind dispatch would reach a listener that is still registered. Pins:
-`CacheProxyTest.registerCacheEntryListener_factoryThrows_isRetryable`,
+(`EventDispatcherTest.register_noListener` and
+`CacheProxyTest.registerCacheEntryListener_nullListenerFactory_isListed`); the RI and Ehcache 3
+fail it with NPE, and cache2k with IAE. If a factory throws, roll that entry back so retry
+succeeds. If filter construction fails after listener construction, or registration drops a
+normalized duplicate, close the listener unless a registration already dispatches to that
+instance, as `FactoryBuilder.factoryOf(instance)` shares one, and suppress a close failure onto
+the primary. The surviving registration owns a shared instance, so there is no later close to
+defer: cache close already closes it, deregistration does not, and a close queued behind dispatch
+would reach a listener that is still registered. Pins:
+`CacheProxyTest.registerCacheEntryListener_duplicate_failsBeforeTheFactoryRuns`,
+`registerCacheEntryListener_factoryThrows_isRetryable`,
 `registerCacheEntryListener_filterFactoryThrows_closesTheListener`,
 `registerCacheEntryListener_filterFactoryThrows_keepsASharedListenerOpen`,
 `registerCacheEntryListener_normalizedDuplicate_keepsTheSharedListenerOpen`,
@@ -1031,7 +1049,8 @@ This follows `MutableConfiguration.setReadThrough`/`setWriteThrough` and
 uses false flags and does not resolve the split. HOCON read-through with a null loader must fail
 from getCache, not degrade silently. Pins: `CacheManagerTest.isReadThrough`,
 `invalidThroughConfiguration_hasNoCreationSideEffects`,
-`throughConfiguration_nullFactoryProduct_failsFast`, and `createCache_minimalConfiguration`.
+`throughConfiguration_nullFactoryProduct_failsFast`, `createCache_minimalConfiguration`, and for
+HOCON, `getCache_readThroughWithoutLoader_fails`.
 
 `TypesafeConfigurator.from` wraps every ConfigException (BadPath/Missing/WrongType) in
 CacheException with its cause, as configuration failures through the cache API; do not restore raw

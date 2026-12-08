@@ -644,6 +644,31 @@ final class CacheProxyTest {
   }
 
   @Test
+  void loadAll_loaderInterrupted_restoresInterruptStatus() {
+    // The load runs on the caller under a direct executor, so the wrapped interruption must leave
+    // the thread interrupted
+    CacheLoader<Integer, Integer> loader = Mockito.mock();
+    when(loader.loadAll(anyIterable())).thenAnswer(invocation -> {
+      throw new InterruptedException();
+    });
+    try (var fixture = JCacheFixture.builder()
+        .configure(config -> {
+          config.setExecutorFactory(MoreExecutors::directExecutor);
+          config.setCacheLoaderFactory(() -> loader);
+        }).build()) {
+      CompletionListener listener = Mockito.mock();
+      boolean interrupted;
+      try {
+        fixture.jcache().loadAll(KEYS, /* replaceExistingValues= */ true, listener);
+      } finally {
+        interrupted = Thread.interrupted();
+      }
+      assertThat(interrupted).isTrue();
+      verify(listener).onException(any(CacheLoaderException.class));
+    }
+  }
+
+  @Test
   void loadAll_storeFailsMidway_notifiesAfterSynchronousListeners() {
     // A load that commits an entry and then fails notifies the CompletionListener only once that
     // entry's synchronous listeners have run, as a load that succeeds does
@@ -678,7 +703,8 @@ final class CacheProxyTest {
 
       // run only the load, which commits KEY_1 and queues its listener before failing on KEY_2
       assertThat(tasks).hasSize(1);
-      requireNonNull(tasks.pollFirst()).run();
+      var load = requireNonNull(tasks.pollFirst());
+      assertTimeoutPreemptively(java.time.Duration.ofSeconds(10), load::run);
       assertThat(created).isEmpty();
       verifyNoInteractions(completion);
 
@@ -961,6 +987,43 @@ final class CacheProxyTest {
       cache.registerCacheEntryListener(listenerConfig);
       assertThat(cache.getConfiguration(CaffeineConfiguration.class)
           .getCacheEntryListenerConfigurations()).contains(listenerConfig);
+    }
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void registerCacheEntryListener_nullListenerFactory_isListed() {
+    // a configuration without a listener factory registers nothing, but is recorded and listed
+    var listenerConfig = new MutableCacheEntryListenerConfiguration<Integer, Integer>(
+        /* listenerFactory= */ null, /* filterFactory= */ null,
+        /* isOldValueRequired= */ false, /* isSynchronous= */ false);
+    try (var fixture = jcacheFixture(Mockito.mock(), Mockito.mock(), Mockito.mock());
+        var cache = fixture.jcache()) {
+      cache.registerCacheEntryListener(listenerConfig);
+      assertThat(cache.getConfiguration(CaffeineConfiguration.class)
+          .getCacheEntryListenerConfigurations()).contains(listenerConfig);
+
+      cache.put(KEY_1, VALUE_1);
+      assertThat(cache.get(KEY_1)).isEqualTo(VALUE_1);
+    }
+  }
+
+  @Test
+  void registerCacheEntryListener_duplicate_failsBeforeTheFactoryRuns() {
+    // the configuration is recorded first, so a true duplicate is rejected before its factory runs
+    var created = new AtomicInteger();
+    var listenerConfig = new MutableCacheEntryListenerConfiguration<Integer, Integer>(
+        /* listenerFactory= */ () -> {
+          created.incrementAndGet();
+          return (CacheEntryCreatedListener<Integer, Integer>) events -> {};
+        }, /* filterFactory= */ null,
+        /* isOldValueRequired= */ false, /* isSynchronous= */ false);
+    try (var fixture = jcacheFixture(Mockito.mock(), Mockito.mock(), Mockito.mock());
+        var cache = fixture.jcache()) {
+      cache.registerCacheEntryListener(listenerConfig);
+      assertThrows(IllegalArgumentException.class,
+          () -> cache.registerCacheEntryListener(listenerConfig));
+      assertThat(created.get()).isEqualTo(1);
     }
   }
 
@@ -1556,20 +1619,28 @@ final class CacheProxyTest {
 
   /**
    * Installs an entry whose first expiry check replaces it before reporting it expired, as when a
-   * reader that captured the entry judges its deadline passed only after a writer replaced it.
+   * reader that captured the entry judges its deadline passed only after a writer replaced it. The
+   * writer judges the entry live, and every later check still judges it expired.
    */
   private static void replaceWhenCheckedForExpiry(
       CacheProxy<Integer, Integer> jcache, long expireTimeMillis, Runnable replace) {
     var replaced = new AtomicBoolean();
+    var replacing = new AtomicBoolean();
     Expirable<Integer> expirable = Mockito.mock();
     when(expirable.get()).thenReturn(VALUE_1);
     when(expirable.getExpireTimeMillis()).thenReturn(expireTimeMillis);
     when(expirable.hasExpired(anyLong())).thenAnswer(invocation -> {
-      if (replaced.compareAndSet(false, true)) {
-        replace.run();
-        return true;
+      if (replacing.get()) {
+        return false;
+      } else if (replaced.compareAndSet(false, true)) {
+        replacing.set(true);
+        try {
+          replace.run();
+        } finally {
+          replacing.set(false);
+        }
       }
-      return false;
+      return true;
     });
     jcache.cache.asMap().put(KEY_1, expirable);
   }
@@ -1894,6 +1965,59 @@ final class CacheProxyTest {
       }
       assertThat(interrupted).isTrue();
       assertThat(fixture.jcache().get(KEY_1)).isEqualTo(VALUE_1);
+    }
+  }
+
+  @Test
+  void get_expiryInterrupted_restoresInterruptStatus() {
+    // An interrupted access expiry leaves the expiration unchanged without failing the read, so
+    // the thread's interrupt status is the only trace of the interruption
+    ExpiryPolicy expiry = Mockito.mock();
+    when(expiry.getExpiryForCreation()).thenReturn(ETERNAL);
+    when(expiry.getExpiryForAccess()).thenAnswer(invocation -> {
+      throw new InterruptedException();
+    });
+    try (var fixture = JCacheFixture.builder()
+        .configure(config -> config.setExpiryPolicyFactory(() -> expiry))
+        .build()) {
+      fixture.jcache().put(KEY_1, VALUE_1);
+      boolean interrupted;
+      Integer value;
+      try {
+        value = fixture.jcache().get(KEY_1);
+      } finally {
+        interrupted = Thread.interrupted();
+      }
+      assertThat(interrupted).isTrue();
+      assertThat(value).isEqualTo(VALUE_1);
+    }
+  }
+
+  @Test
+  void put_copierInterrupted_restoresInterruptStatus() {
+    // An interrupted copier fails the put, and the wrapping CacheException would otherwise hide
+    // the interruption from the caller
+    Copier copier = Mockito.mock();
+    when(copier.copy(any(), any())).thenAnswer(invocation -> {
+      Object object = invocation.getArgument(0);
+      if (object.equals(VALUE_1)) {
+        throw new InterruptedException();
+      }
+      return object;
+    });
+    try (var fixture = JCacheFixture.builder()
+        .configure(config -> {
+          config.setStoreByValue(true);
+          config.setCopierFactory(() -> copier);
+        }).build()) {
+      boolean interrupted;
+      try {
+        assertThrows(CacheException.class, () -> fixture.jcache().put(KEY_1, VALUE_1));
+      } finally {
+        interrupted = Thread.interrupted();
+      }
+      assertThat(interrupted).isTrue();
+      assertThat(fixture.jcache().containsKey(KEY_1)).isFalse();
     }
   }
 
@@ -2449,7 +2573,7 @@ final class CacheProxyTest {
           var cache = fixture.jcacheLoading()) {
         cacheRef.set(cache);
         cache.loadAll(Set.of(KEY_1), /* replaceExistingValues= */ false, completionListener);
-        listenerEntered.await();
+        assertThat(listenerEntered.await(10, TimeUnit.SECONDS)).isTrue();
 
         // close waits for the load's listener, which reads the configuration once it sees closure
         assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), cache::close);

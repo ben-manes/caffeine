@@ -62,7 +62,9 @@ does not need (the populated cells pass and the empty ones check nothing, or the
 shared fixture or oracle that is blind for one cache shape, which blinds every test using it.
 
 Check every `.claude/` document that cites a test in scope as a pin: the cited test must fail
-under the regression the document says it pins.
+under the regression the document says it pins. Ablate the rule the document names, not the test's
+own claim, since a test sound for its own claim can be cited for a rule it never reaches. A
+`.claude/` document given as the scope means every test it cites.
 
 ## Categories
 

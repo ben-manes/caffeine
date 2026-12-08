@@ -777,6 +777,52 @@ final class EventDispatcherTest {
     }
   }
 
+  @ParameterizedTest
+  @MethodSource("returnedValueCopyOperations")
+  void returnedValueCopyFailure_committedMutationRetainsStatistics(
+      Consumer<Cache<Integer, Integer>> operation, @Nullable Integer expectedValue,
+      long hits, long puts, long removals) {
+    var armed = new AtomicBoolean();
+    var copier = new Copier() {
+      @Override public <T> T copy(T object, ClassLoader classLoader) {
+        if (armed.get() && Objects.equals(object, VALUE_1)) {
+          throw new IllegalArgumentException("copy failed");
+        }
+        return object;
+      }
+    };
+    var fixtureBuilder = JCacheFixture.builder().configure(config -> {
+      config.setStoreByValue(true);
+      config.setCopierFactory(() -> copier);
+      config.setStatisticsEnabled(true);
+    });
+    try (var fixture = fixtureBuilder.build();
+         var cache = fixture.jcache()) {
+      cache.put(KEY_1, VALUE_1);
+      var statistics = JCacheFixture.getStatistics(cache);
+      statistics.clear();
+      armed.set(true);
+
+      assertThrows(CacheException.class, () -> operation.accept(cache));
+
+      assertThat(statistics.getCacheHits()).isEqualTo(hits);
+      assertThat(statistics.getCachePuts()).isEqualTo(puts);
+      assertThat(statistics.getCacheRemovals()).isEqualTo(removals);
+      armed.set(false);
+      assertThat(cache.get(KEY_1)).isEqualTo(expectedValue);
+    }
+  }
+
+  static Stream<Arguments> returnedValueCopyOperations() {
+    return Stream.of(
+        argumentSet("getAndPut", (Consumer<Cache<Integer, Integer>>)
+            cache -> cache.getAndPut(KEY_1, VALUE_2), VALUE_2, 1L, 1L, 0L),
+        argumentSet("getAndReplace", (Consumer<Cache<Integer, Integer>>)
+            cache -> cache.getAndReplace(KEY_1, VALUE_2), VALUE_2, 1L, 1L, 0L),
+        argumentSet("getAndRemove", (Consumer<Cache<Integer, Integer>>)
+            cache -> cache.getAndRemove(KEY_1), null, 1L, 0L, 1L));
+  }
+
   @Test
   void put_syncListenerThrowsError_notWrappedAsListenerException() {
     var failure = new AssertionError("boom");
@@ -1442,7 +1488,7 @@ final class EventDispatcherTest {
 
       // a caller-runs executor dispatches the listener on the publishing thread, so it is refused
       // like any other callback rather than being allowed to start a nested operation there
-      cache.put(KEY_1, VALUE_1);
+      assertTimeoutPreemptively(java.time.Duration.ofSeconds(10), () -> cache.put(KEY_1, VALUE_1));
       assertThat(requireNonNull(failure.get()).getMessage()).isEqualTo("Recursive cache operation");
       assertThat(cache.containsKey(KEY_2)).isFalse();
     }
@@ -1496,6 +1542,7 @@ final class EventDispatcherTest {
     try (var fixture = syncListenerFixture(listener).build();
         var cache = fixture.jcache()) {
       cacheRef.set(cache);
+      cache.put(KEY_2, VALUE_2);
 
       try (var manager = cache.getCacheManager()) {
         var result = cache.invoke(KEY_1, (entry, args) -> {
@@ -1509,6 +1556,7 @@ final class EventDispatcherTest {
         assertThat(manager.getCacheNames()).contains(cache.getName());
         assertThat(cache.isClosed()).isFalse();
         assertThat(cache.get(KEY_1)).isEqualTo(VALUE_1);
+        assertThat(cache.get(KEY_2)).isEqualTo(VALUE_2);
         assertThat(result).isNull();
       }
     }

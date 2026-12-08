@@ -1216,12 +1216,13 @@ Non-starved samples are the pure density step. The additions:
    (`asyncBulkCompletion_doesNotRecordAccess`) on ten in-flight futures that weigh nothing until
    they complete, so no maximum both opens the gate and holds the entries. Leaving the sample
    untouched is not available either, because it then grows without bound and breaks
-   `LocalCacheSubject`'s mirror of the period gate (`HashClashTest` reached 233,364 requests
-   against a 2,572 period). `WindowClimber.discardSample` closes it on the same period
-   `determineAdjustment` uses, so the invariant holds unchanged and the cold prefix a first real
-   sample can inherit is bounded by one period. Pinned by
+   `LocalCacheSubject`'s mirror of the period gate (`adapt_partiallyFilled_holdsWindow`'s cache
+   reaches 12,285 requests against a 2,560 period). `WindowClimber.discardSample` closes it on
+   the same period `determineAdjustment` uses, so the invariant holds unchanged and the cold
+   prefix a first real sample can inherit is bounded by one period. Pinned by
    `BoundedLocalCacheTest.adapt_partiallyFilled_holdsWindow` and its `adapt_filled_climbsWindow`
-   pair.
+   pair, and the gate's half of the maximum by `adapt_largeCache_climbAppliesProbeEntryStride`
+   and `adapt_largeCache_climbAppliesDownProbeStride`.
 
    Priced 2026-09-08 against `product.Caffeine`, hit rate %, `maximumSize` with an
    `initialCapacity` of 1000 and of 10000 beside the un-hinted arm: `arc/S3@400k` 29.27 / 40.59
@@ -1349,8 +1350,8 @@ before the information-free expiry doubled both the refractory ladder and the au
 (adversary round, F2: mixture d025@32768 spent 54% of the trace at its pin; the
 room rule is worth +8.1/+9.7/+11.7pp on the mixture-audit family with every other gate row
 unchanged). What was a real bug — a restart-scale improving sample at the wall
-striding upward off positive zero's sign — is fixed by the negative-zero clamp and
-regression-tested in `WindowClimberTest` (the wall-sit scenario replays the review's repro).
+striding upward off positive zero's sign — is fixed by the negative-zero clamp and pinned by
+`WindowClimberTest.walkStep_floorBlocked_restartHoldsDirection`.
 
 **Why the tiers stay:** the `hybrid-all` rejection at cs@563 (−1.27) rules out density at *every*
 size, and the D2 study closes the weaker question of where the boundary belongs:

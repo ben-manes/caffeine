@@ -571,7 +571,10 @@ fix is to delete the now-dead branch, not to test it.)
   match; ablations of `removeIf` and of `invalidateAll(keys)` each failed within seconds
 - `ReentrancyFuzzer` expires after access, after write, both, or variably, so the timer wheel's
   scan runs under re-entry too, bounds by size or weight, and lets time pass inside the listener
-  so a nested cycle can see a later clock
+  so a nested cycle can see a later clock. Half its inputs build an asynchronous cache holding
+  futures in flight, which never expire; the expiration scans reposition only such an entry or a
+  live head with an expired entry behind it, so a synchronous cache alone no longer reaches their
+  resume after a callback
 - `LoadingCacheFuzzer` covers the loading caches, synchronous and asynchronous, bounded or not and
   with or without `refreshAfterWrite`, the surface with most of the project's historical bugs (an
   input with neither a bound nor automatic refresh builds `UnboundedLocalCache`), loading key by key
