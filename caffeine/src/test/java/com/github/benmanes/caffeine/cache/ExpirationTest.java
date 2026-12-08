@@ -527,6 +527,52 @@ final class ExpirationTest {
 
   @ParameterizedTest
   @CacheSpec(population = Population.EMPTY, scheduler = CacheScheduler.MOCKITO,
+      executor = CacheExecutor.DIRECT, compute = Compute.ASYNC,
+      mustExpireWithAnyOf = { AFTER_ACCESS, AFTER_WRITE }, expiry = CacheExpiry.DISABLED,
+      expireAfterAccess = {Expire.DISABLED, Expire.ONE_MINUTE},
+      expireAfterWrite = {Expire.DISABLED, Expire.ONE_MINUTE},
+      maximumSize = {Maximum.DISABLED, Maximum.UNREACHABLE}, weigher = CacheWeigher.DISABLED,
+      keys = ReferenceType.STRONG, values = ReferenceType.STRONG, stats = Stats.DISABLED,
+      loader = Loader.DISABLED, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED, startTime = {StartTime.RANDOM,
+          StartTime.ONE_MINUTE_FROM_MAX, StartTime.ONE_MINUTE_BEFORE_ZERO})
+  void schedule_asyncCompletion_nextExpiration(AsyncCache<Int, Int> cache, CacheContext context) {
+    when(context.scheduler().schedule(any(), any(), anyLong(), any()))
+        .then(invocation -> new CompletableFuture<>());
+    var keys = context.absentKeys().iterator();
+    Int k0 = keys.next();
+    Int k1 = keys.next();
+    Int k2 = keys.next();
+    var f1 = new CompletableFuture<Int>();
+    cache.put(k0, k0.toFuture());
+    context.ticker().advance(Duration.ofSeconds(30));
+    cache.put(k1, f1);
+    cache.put(k2, k2.toFuture());
+    cache.synchronous().cleanUp();
+
+    // Dependents run newest first, so this stage's cycle runs before the completion handler dates
+    // k1, and the next fire must wait for k2 rather than a full duration. The pending fire is
+    // overdue by then, so the cycle reschedules rather than keeping it.
+    context.ticker().advance(Duration.ofSeconds(31));
+    var policy = cache.synchronous().policy();
+    var hook = f1.thenRun(() -> {
+      assertThat(policy.expireAfterAccess().flatMap(expiration -> expiration.ageOf(k1))).isEmpty();
+      assertThat(policy.expireAfterWrite().flatMap(expiration -> expiration.ageOf(k1))).isEmpty();
+      cache.synchronous().cleanUp();
+
+      // Write times are even, so an odd clock leaves the delay a nanosecond short
+      long expected = TimeUnit.SECONDS.toNanos(29);
+      var delay = ArgumentCaptor.forClass(long.class);
+      verify(context.scheduler(), atLeast(1)).schedule(any(), any(), delay.capture(), any());
+      assertThat(delay.getValue()).isIn(Range.closed(expected - 1, expected));
+    });
+    var completion = CompletableFuture.runAsync(() -> f1.complete(k1), executor);
+    await().until(completion::isDone);
+    assertThat(hook).succeedsWithNull();
+  }
+
+  @ParameterizedTest
+  @CacheSpec(population = Population.EMPTY, scheduler = CacheScheduler.MOCKITO,
       mustExpireWithAnyOf = { AFTER_ACCESS, AFTER_WRITE, VARIABLE },
       expiry = { CacheExpiry.DISABLED, CacheExpiry.CREATE, CacheExpiry.WRITE, CacheExpiry.ACCESS },
       expireAfterAccess = {Expire.DISABLED, Expire.ONE_MINUTE}, expiryTime = Expire.ONE_MINUTE,

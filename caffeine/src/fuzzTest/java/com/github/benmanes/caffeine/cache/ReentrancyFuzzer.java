@@ -46,9 +46,11 @@ import com.google.errorprone.annotations.Var;
  * while an eviction or expiration scan, including the timer wheel's, is in progress, and that scan
  * must neither corrupt the policy nor fail to end. Entries expire after seconds and the clock
  * advances often, so the scans run with the listener active. An asynchronous cache also holds
- * futures in flight, which never expire, so the scans reposition them past entries that have. An
- * input runs on another thread, so one that never returns fails with that thread's stack instead
- * of stalling the fuzzer.
+ * futures in flight, which never expire, so the scans reposition them past entries that have.
+ * Completing a future may first run the listener's operations in a stage that precedes the cache's
+ * handler, so the scans also meet a completed entry that still holds the async sentinel. An input
+ * runs on another thread, so one that never returns fails with that thread's stack instead of
+ * stalling the fuzzer.
  */
 final class ReentrancyFuzzer {
   private static final Operation[] OPERATIONS = Operation.values();
@@ -100,14 +102,14 @@ final class ReentrancyFuzzer {
     int operations = data.consumeInt(10, 160);
     for (int i = 0; i < operations; i++) {
       execute(OPERATIONS[data.consumeInt(0, OPERATIONS.length - 1)],
-          data, cache, asyncCache, inFlight, ticker, duration);
+          data, cache, asyncCache, inFlight, listener, ticker, duration);
     }
 
     // Validate without the listener changing the cache under it
     listener.enabled = false;
     var failure = listener.failure;
     if (failure != null) {
-      throw new AssertionError("The removal listener's operation failed", failure);
+      throw new AssertionError("A re-entrant operation failed", failure);
     }
     if (asyncCache == null) {
       assertThat(cache).isValid();
@@ -157,10 +159,11 @@ final class ReentrancyFuzzer {
   }
 
   /** Executes a fuzzed operation against the cache. */
-  @SuppressWarnings("CheckReturnValue")
+  @SuppressWarnings({"CheckReturnValue", "FutureReturnValueIgnored"})
   private static void execute(Operation operation, FuzzedDataProvider data,
       Cache<Integer, Integer> cache, @Nullable AsyncCache<Integer, Integer> asyncCache,
-      List<CompletableFuture<Integer>> inFlight, AtomicLong ticker, long duration) {
+      List<CompletableFuture<Integer>> inFlight, ReentrantListener listener, AtomicLong ticker,
+      long duration) {
     switch (operation) {
       case PUT_IN_FLIGHT: {
         int key = data.consumeInt(0, MAX_KEY);
@@ -177,6 +180,10 @@ final class ReentrancyFuzzer {
         // A value replaces the entry quietly, while null or a failure removes it
         if (!inFlight.isEmpty()) {
           var future = inFlight.remove(data.consumeInt(0, inFlight.size() - 1));
+          if (data.consumeBoolean()) {
+            // Runs first as the newest dependent, before the handler finalizes the entry
+            future.whenComplete((value, error) -> listener.reenterCache());
+          }
           int outcome = data.consumeInt(0, 4);
           if (outcome == 3) {
             future.complete(nullRef());
@@ -260,7 +267,8 @@ final class ReentrancyFuzzer {
 
   /**
    * A removal listener that re-enters the cache with fuzzed operations, up to a nesting depth. The
-   * cache logs and swallows a listener's failure, so the listener keeps the first for the verdict.
+   * cache logs and swallows a listener's failure, and a completion stage holds its own, so the
+   * listener keeps the first for the verdict.
    */
   private static final class ReentrantListener implements RemovalListener<Integer, Integer> {
     private final FuzzedDataProvider data;
@@ -278,6 +286,11 @@ final class ReentrancyFuzzer {
 
     @Override
     public void onRemoval(@Nullable Integer key, @Nullable Integer value, RemovalCause cause) {
+      reenterCache();
+    }
+
+    /** Performs fuzzed operations on the cache, unless disabled or at the nesting depth. */
+    void reenterCache() {
       var target = cache;
       if (!enabled || (target == null) || (depth == MAX_DEPTH)) {
         return;

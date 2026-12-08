@@ -927,6 +927,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
       var next = (node == last) ? null : node.getNextInAccessOrder();
       long accessTime = node.getAccessTime();
       if ((now - accessTime) < duration) {
+        // A ready value keeps the async sentinel until the cache finalizes the entry
         if (isComputingAsync(node.getValue())
             || (isAsync && ((accessTime - now) > MAXIMUM_EXPIRY))) {
           accessOrderDeque.moveToBack(node);
@@ -970,6 +971,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
         boolean stalePosition = (next != null)
             && ((last.getWriteTime() - writeTime) < 0)
             && ((now - next.getWriteTime()) >= duration);
+        // A ready value keeps the async sentinel until the cache finalizes the entry
         if (stalePosition
             || isComputingAsync(node.getValue())
             || (isAsync && ((writeTime - now) > MAXIMUM_EXPIRY))) {

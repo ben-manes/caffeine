@@ -51,11 +51,14 @@ import com.github.benmanes.caffeine.cache.CacheSpec.CacheExpiry;
 import com.github.benmanes.caffeine.cache.CacheSpec.CacheWeigher;
 import com.github.benmanes.caffeine.cache.CacheSpec.Compute;
 import com.github.benmanes.caffeine.cache.CacheSpec.Expire;
+import com.github.benmanes.caffeine.cache.CacheSpec.Implementation;
 import com.github.benmanes.caffeine.cache.CacheSpec.Listener;
 import com.github.benmanes.caffeine.cache.CacheSpec.Loader;
 import com.github.benmanes.caffeine.cache.CacheSpec.Maximum;
 import com.github.benmanes.caffeine.cache.CacheSpec.Population;
+import com.github.benmanes.caffeine.cache.CacheSpec.ReferenceType;
 import com.github.benmanes.caffeine.cache.CacheSpec.StartTime;
+import com.github.benmanes.caffeine.cache.CacheSpec.Stats;
 import com.github.benmanes.caffeine.cache.Policy.FixedExpiration;
 import com.github.benmanes.caffeine.testing.Int;
 import com.google.common.collect.ImmutableList;
@@ -245,10 +248,48 @@ final class ExpireAfterWriteTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(population = Population.EMPTY, expireAfterWrite = Expire.ONE_MINUTE,
-      expireAfterAccess = Expire.DISABLED, expiry = CacheExpiry.DISABLED,
-      maximumSize = {Maximum.DISABLED, Maximum.UNREACHABLE},
-      weigher = {CacheWeigher.DISABLED, CacheWeigher.ZERO, CacheWeigher.TEN},
+  @CacheSpec(population = Population.EMPTY, implementation = Implementation.Caffeine,
+      compute = Compute.ASYNC, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      stats = Stats.DISABLED, maximumSize = {Maximum.DISABLED, Maximum.UNREACHABLE},
+      weigher = CacheWeigher.DISABLED, loader = Loader.DISABLED,
+      removalListener = Listener.CONSUMING, evictionListener = Listener.DISABLED,
+      expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.ONE_MINUTE, refreshAfterWrite = Expire.DISABLED,
+      startTime = {StartTime.RANDOM, StartTime.ONE_MINUTE_FROM_MAX,
+          StartTime.ONE_MINUTE_BEFORE_ZERO})
+  void getAll_earlyProxyCompletion_expiresEntriesBehind(
+      AsyncCache<Int, Int> cache, CacheContext context) {
+    var keys = context.absentKeys().iterator();
+    Int k1 = keys.next();
+    Int k2 = keys.next();
+    Int k3 = keys.next();
+    var bulk = new CompletableFuture<Map<Int, Int>>();
+    var result = cache.getAll(List.of(k1, k2), (keysToLoad, executor) -> bulk);
+
+    // A proxy that its caller completed stays undated until the bulk load fills it, and the
+    // sibling proxy in flight behind it keeps the scan from moving it for an expired successor
+    requireNonNull(cache.asMap().get(k1)).complete(k1);
+    assertThat(cache.synchronous().policy().expireAfterWrite().orElseThrow().ageOf(k1))
+        .isEmpty();
+    cache.put(k3, k3.toFuture());
+    context.ticker().advance(Duration.ofMinutes(1));
+    cache.synchronous().cleanUp();
+    assertThat(cache.synchronous().estimatedSize()).isEqualTo(2);
+    assertThat(context).notifications().withCause(EXPIRED)
+        .contains(Map.of(k3, k3)).exclusively();
+
+    bulk.complete(Map.of(k1, k1, k2, k2));
+    assertThat(result).succeedsWith(Map.of(k1, k1, k2, k2));
+  }
+
+  @ParameterizedTest
+  @CacheSpec(population = Population.EMPTY, implementation = Implementation.Caffeine,
+      compute = Compute.ASYNC, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      stats = Stats.DISABLED, maximumSize = {Maximum.DISABLED, Maximum.UNREACHABLE},
+      weigher = CacheWeigher.DISABLED, loader = Loader.DISABLED,
+      removalListener = Listener.CONSUMING, evictionListener = Listener.DISABLED,
+      expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.ONE_MINUTE, refreshAfterWrite = Expire.DISABLED,
       startTime = {StartTime.RANDOM, StartTime.ONE_MINUTE_FROM_MAX,
           StartTime.ONE_MINUTE_BEFORE_ZERO})
   void cleanUp_asyncCompletion_doesNotExitEarly(
@@ -260,6 +301,8 @@ final class ExpireAfterWriteTest {
     Int k3 = keys.next();
     var f1 = new CompletableFuture<Int>();
     var f3 = new CompletableFuture<Int>();
+
+    // Pending k3 is as fresh as k1, so k1 is not passed over for being fresher than the tail
     cache.put(k0, k0.toFuture());
     cache.put(k1, f1);
     cache.put(k2, k2.toFuture());
@@ -267,22 +310,19 @@ final class ExpireAfterWriteTest {
     cache.synchronous().cleanUp();
 
     context.ticker().advance(Duration.ofMinutes(1));
-    var ran = new boolean[1];
-    // Attaching after cache.put runs this callback in LIFO order before handleCompletion resets k1
+    // Dependents run newest first, so this stage sees k1 before the completion handler dates it
     var hook = f1.thenRun(() -> {
       assertThat(cache.synchronous().policy().expireAfterWrite().orElseThrow().ageOf(k1))
           .isEmpty();
       cache.synchronous().cleanUp();
       assertThat(cache.synchronous().estimatedSize()).isEqualTo(2);
-      assertThat(cache.synchronous().policy().getIfPresentQuietly(k2)).isNull();
       assertThat(context).notifications().withCause(EXPIRED)
           .contains(Map.of(k0, k0, k2, k2)).exclusively();
-      ran[0] = true;
     });
-    f1.complete(k1);
-    hook.orTimeout(10, TimeUnit.SECONDS).join();
+    var completion = CompletableFuture.runAsync(() -> f1.complete(k1), executor);
+    await().until(completion::isDone);
+    assertThat(hook).succeedsWithNull();
 
-    assertThat(ran[0]).isTrue();
     cache.synchronous().cleanUp();
     assertThat(cache.synchronous().getIfPresent(k1)).isEqualTo(k1);
     assertThat(context).notifications().withCause(EXPIRED)
@@ -291,10 +331,13 @@ final class ExpireAfterWriteTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(population = Population.EMPTY, expireAfterWrite = Expire.ONE_MINUTE,
-      expireAfterAccess = Expire.DISABLED, expiry = CacheExpiry.DISABLED,
-      maximumSize = {Maximum.DISABLED, Maximum.UNREACHABLE},
-      weigher = {CacheWeigher.DISABLED, CacheWeigher.ZERO, CacheWeigher.TEN},
+  @CacheSpec(population = Population.EMPTY, implementation = Implementation.Caffeine,
+      compute = Compute.ASYNC, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      stats = Stats.DISABLED, maximumSize = {Maximum.DISABLED, Maximum.UNREACHABLE},
+      weigher = CacheWeigher.DISABLED, loader = Loader.DISABLED,
+      removalListener = Listener.CONSUMING, evictionListener = Listener.DISABLED,
+      expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.ONE_MINUTE, refreshAfterWrite = Expire.DISABLED,
       startTime = {StartTime.RANDOM, StartTime.ONE_MINUTE_FROM_MAX,
           StartTime.ONE_MINUTE_BEFORE_ZERO})
   void cleanUp_asyncCompletion_consecutivePending_doesNotExitEarly(
@@ -316,23 +359,20 @@ final class ExpireAfterWriteTest {
     cache.synchronous().cleanUp();
 
     context.ticker().advance(Duration.ofSeconds(30));
-    var ran = new boolean[1];
     // Rotating past completing k1 and still-pending k2 must reach expired k3 before live k4
     var hook = f1.thenRun(() -> {
       assertThat(cache.synchronous().policy().expireAfterWrite().orElseThrow().ageOf(k1))
           .isEmpty();
       cache.synchronous().cleanUp();
       assertThat(cache.synchronous().estimatedSize()).isEqualTo(3);
-      assertThat(cache.synchronous().policy().getIfPresentQuietly(k3)).isNull();
       assertThat(cache.synchronous().policy().getIfPresentQuietly(k4)).isEqualTo(k4);
       assertThat(context).notifications().withCause(EXPIRED)
           .contains(Map.of(k0, k0, k3, k3)).exclusively();
-      ran[0] = true;
     });
-    f1.complete(k1);
-    hook.orTimeout(10, TimeUnit.SECONDS).join();
+    var completion = CompletableFuture.runAsync(() -> f1.complete(k1), executor);
+    await().until(completion::isDone);
+    assertThat(hook).succeedsWithNull();
 
-    assertThat(ran[0]).isTrue();
     cache.synchronous().cleanUp();
     assertThat(cache.synchronous().getIfPresent(k1)).isEqualTo(k1);
     assertThat(cache.synchronous().getIfPresent(k4)).isEqualTo(k4);

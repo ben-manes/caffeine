@@ -1,6 +1,7 @@
 ---
 name: audit-state-machine
-description: Audit explicit state machines (drain status, node lifecycle, async-value lifecycle) for illegal or missed transitions
+description: Audit explicit state machines (drain status, node lifecycle, async-value lifecycle) for illegal or missed transitions, model-checking those with a kept TLA+ spec
+argument-hint: "[drain | node | async; default: all three]"
 context: fork
 agent: auditor
 disable-model-invocation: true
@@ -12,6 +13,8 @@ trace fields and methods one at a time; this one builds the full transition tabl
 for each machine and asks whether every reachable interleaving keeps the machine
 legal. A missed transition wedges the cache (work buffered, never drained); an
 illegal transition resurrects a dead node or strands a future.
+
+Scope: `$ARGUMENTS` names one machine (`drain`, `node` or `async`), otherwise all three.
 
 The drain/maintenance path was recently changed ("assist maintenance directly when
 the write buffer is full"), so Machine 1 is the priority.
@@ -61,9 +64,22 @@ reuse of expired-but-alive nodes in `remap`/compute.
 
 ## Machine 3: Async-value lifecycle
 
-An async entry's value is an incomplete future → completes (value | null | exception).
-Sites: `isComputingAsync`, `ASYNC_EXPIRY`, `refreshes()`, the refresh bit in
-`writeTime` (`& 1L`).
+The cache dates an async entry's node in a step apart from its future's completion:
+
+| State | Future | Timestamps |
+|---|---|---|
+| in flight | incomplete | `now + ASYNC_EXPIRY` |
+| failed | done exceptionally or with null | the sentinel, until the entry is removed |
+| ready, not finalized | done with a value | the sentinel, until the cache finalizes it |
+| finalized | done with a value | real |
+
+`handleCompletion`'s quiet replace finalizes a load or put, and `fillProxies` a `getAll` proxy
+that its caller completed early, which stays ready but not finalized for the whole bulk load.
+Dependents run newest first, so a stage that a caller chained onto the future runs before the
+cache's handler, and maintenance it triggers sees the third state. Sites: `isComputingAsync`
+(`!Async.isReady`), `ASYNC_EXPIRY` and the `MAXIMUM_EXPIRY` tests of a timestamp, `refreshes()`,
+the refresh bit in `writeTime` (`& 1L`). [specs/AsyncExpiry.tla](specs/AsyncExpiry.tla) models
+the expiration scans over these states.
 
 1. Can an entry be treated as both computing-async and expired/evicted in a way that
    strands the future or the `ASYNC_EXPIRY` timestamp? (Historical: timestamp stuck
@@ -71,6 +87,40 @@ Sites: `isComputingAsync`, `ASYNC_EXPIRY`, `refreshes()`, the refresh bit in
 2. The refresh-in-progress bit in `writeTime` and the `refreshes()` map: can they
    disagree — bit set but map entry gone, or vice versa — so a refresh is double-started
    or never cleared?
+3. In a ready entry that is not finalized, `isComputingAsync` reports the load done while the
+   timestamps still hold the sentinel. For each site that tests only one of them, can it stop,
+   skip, expire or schedule wrongly on such an entry? (#2035: both expiration scans stopped at
+   one, leaving the expired entries behind it resident and unnotified.)
+
+## Model checking
+
+A machine with a spec in [specs/](specs/) is also checked with TLC, the TLA+ model checker. One
+without a spec gets one when an interleaving question about it cannot be settled by reading,
+written in TLA+ or PlusCal with an action per method it models. TLC checks the model, not the
+code:
+
+- **Recheck the spec against the code first.** Read each method that an action names and update
+  any action that no longer matches. A spec that has drifted from the code proves nothing.
+- **Run the controls before the checks.** A known bug is a constant that restores the code
+  before its fix, and its config must still produce a counterexample. If a control passes, the
+  spec or its bounds no longer reach that bug, so fix that before trusting a passing check.
+- **Take the bounds from the code where it sets them**, and widen the others (keys, the clock)
+  until the verdict stops changing.
+- **A counterexample is a lead.** Reproduce it in Java with Fray, Lincheck or a unit test before
+  reporting it, then add the bug as a control.
+- **Keep a spec that settled a question** in `specs/`, with a config per check and per control,
+  and a header that names what it models, what it leaves out, and the bounds it was checked to.
+  List what you added or changed there in the report.
+
+TLC is `tla2tools.jar` from a [tlaplus/tlaplus release](https://github.com/tlaplus/tlaplus/releases)
+(1.8.0 or later). Keep its working files in the run's workspace:
+
+```sh
+S=.claude/skills/audit-state-machine/specs
+java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers auto -noGenerateSpecTE \
+  -metadir .local/experiments/state-machine-<date>/states \
+  -config $S/AsyncExpiry-write-2035.cfg $S/AsyncExpiry.tla
+```
 
 ## Output
 

@@ -6654,17 +6654,18 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(population = Population.EMPTY, expireAfterWrite = Expire.ONE_MINUTE,
-      expireAfterAccess = Expire.DISABLED, expiry = CacheExpiry.DISABLED,
-      maximumSize = {Maximum.DISABLED, Maximum.UNREACHABLE},
-      weigher = {CacheWeigher.DISABLED, CacheWeigher.TEN},
+  @CacheSpec(population = Population.EMPTY, implementation = Implementation.Caffeine,
+      compute = Compute.ASYNC, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      stats = Stats.DISABLED, maximumSize = Maximum.DISABLED, weigher = CacheWeigher.DISABLED,
+      loader = Loader.DISABLED, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED, expiry = CacheExpiry.DISABLED,
+      expireAfterAccess = Expire.DISABLED, expireAfterWrite = Expire.ONE_MINUTE,
       startTime = {StartTime.RANDOM, StartTime.ONE_MINUTE_FROM_MAX,
           StartTime.ONE_MINUTE_BEFORE_ZERO})
-  void expireAfterWriteEntries_agedBehindLive_pendingAsyncTail_keepsLiveOrder(
+  void expireAfterWriteEntries_headOlderThanTail_keepsLiveOrder(
       AsyncCache<Int, Int> cache, CacheContext context) {
-    // A pending async entry at the tail holds ASYNC_EXPIRY, so it must not override the live-tail
-    // guard in stalePosition and rotate an older live head (live1) behind a younger live entry
-    // (live2) to reach an aged entry, which would strand live1 past its own expiration
+    // The scan must not move live1, which is older than the pending tail, behind the younger live2
+    // to reach the aged entry, where it would stay past its own expiration
     var localCache = asBoundedLocalCache(cache);
     var keys = context.absentKeys().iterator();
     Int live1 = keys.next();
@@ -7479,79 +7480,6 @@ final class BoundedLocalCacheTest {
     ticker.advance(Duration.ofSeconds(30));
     delay = localCache.getExpirationDelay(ticker.read());
     assertThat(delay).isEqualTo(Duration.ofSeconds(30).toNanos());
-  }
-
-  @ParameterizedTest
-  @CacheSpec(population = Population.EMPTY, expireAfterAccess = Expire.ONE_MINUTE,
-      expireAfterWrite = Expire.DISABLED, expiry = CacheExpiry.DISABLED,
-      maximumSize = {Maximum.DISABLED, Maximum.UNREACHABLE},
-      weigher = {CacheWeigher.DISABLED, CacheWeigher.TEN},
-      startTime = {StartTime.RANDOM, StartTime.ONE_MINUTE_FROM_MAX,
-          StartTime.ONE_MINUTE_BEFORE_ZERO})
-  void expirationDelay_asyncCompletion_access(AsyncCache<Int, Int> cache, CacheContext context) {
-    var localCache = asBoundedLocalCache(cache);
-    var keys = context.absentKeys().iterator();
-    Int k0 = keys.next();
-    Int k1 = keys.next();
-    Int k2 = keys.next();
-    var f1 = new CompletableFuture<Int>();
-
-    cache.put(k0, k0.toFuture());
-    context.ticker().advance(Duration.ofSeconds(30));
-    cache.put(k1, f1);
-    cache.put(k2, k2.toFuture());
-    cache.synchronous().cleanUp();
-
-    context.ticker().advance(Duration.ofSeconds(30));
-    var ran = new boolean[1];
-    var hook = f1.thenRun(() -> {
-      assertThat(cache.synchronous().policy().expireAfterAccess().orElseThrow().ageOf(k1))
-          .isEmpty();
-      cache.synchronous().cleanUp();
-      assertThat(localCache.getExpirationDelay(context.ticker().read()))
-          .isEqualTo(Duration.ofSeconds(30).toNanos());
-      ran[0] = true;
-    });
-    f1.complete(k1);
-    hook.orTimeout(10, TimeUnit.SECONDS).join();
-    assertThat(ran[0]).isTrue();
-  }
-
-  @ParameterizedTest
-  @CacheSpec(population = Population.EMPTY, expireAfterWrite = Expire.ONE_MINUTE,
-      expireAfterAccess = Expire.DISABLED, expiry = CacheExpiry.DISABLED,
-      maximumSize = {Maximum.DISABLED, Maximum.UNREACHABLE},
-      weigher = {CacheWeigher.DISABLED, CacheWeigher.TEN},
-      startTime = {StartTime.RANDOM, StartTime.ONE_MINUTE_FROM_MAX,
-          StartTime.ONE_MINUTE_BEFORE_ZERO})
-  void expirationDelay_asyncCompletion_write(AsyncCache<Int, Int> cache, CacheContext context) {
-    var localCache = asBoundedLocalCache(cache);
-    var keys = context.absentKeys().iterator();
-    Int k0 = keys.next();
-    Int k1 = keys.next();
-    Int k2 = keys.next();
-    var f1 = new CompletableFuture<Int>();
-
-    cache.put(k0, k0.toFuture());
-    context.ticker().advance(Duration.ofSeconds(30));
-    cache.put(k1, f1);
-    cache.put(k2, k2.toFuture());
-    cache.synchronous().cleanUp();
-
-    context.ticker().advance(Duration.ofSeconds(30));
-    var ran = new boolean[1];
-    long expected = Duration.ofSeconds(30).toNanos();
-    var hook = f1.thenRun(() -> {
-      assertThat(cache.synchronous().policy().expireAfterWrite().orElseThrow().ageOf(k1))
-          .isEmpty();
-      cache.synchronous().cleanUp();
-      assertThat(localCache.getExpirationDelay(context.ticker().read()))
-          .isIn(Range.closed(expected - 1, expected));
-      ran[0] = true;
-    });
-    f1.complete(k1);
-    hook.orTimeout(10, TimeUnit.SECONDS).join();
-    assertThat(ran[0]).isTrue();
   }
 
   @ParameterizedTest

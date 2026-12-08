@@ -94,6 +94,9 @@ records its conditions beside the conclusion, so the next reader can tell what i
 A claim that reduces to integer or bit arithmetic is settled by a solver check, not by trials:
 bounds come from the code, a mutant serves as the positive control, and the model is replayed
 against the compiled class, as `/audit-arithmetic` describes.
+An interleaving claim about a state machine that has a spec in `/audit-state-machine`'s `specs/`
+is checked against it with TLC, as that skill describes, and a counterexample stays a lead until
+Fray, Lincheck or a unit test reproduces it in Java.
 
 ## Confidence
 

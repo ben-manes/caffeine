@@ -524,16 +524,28 @@ instead (#191), because the cache produced that value under the lock. The price 
 insert is in the order deques: appended at the tail with the oldest time, it can linger unreadable
 behind live heads until they expire, in write order as in access order, with size eviction
 reporting it as `EXPIRED`. The write-order scan used to relink every fresher live head to reach it,
-a walk not charged to the expiration budget; it now moves a live head only when the entry behind it
-has expired, so each relink precedes a counted eviction. A writer that waited for `evictionLock` in
-its own assist links such a tail just before its scan, and the walk under the lock aged the next
-waiting writer's entry in turn: with a 1s duration and thousands of inserting callers the cache
-stayed collapsed after a burst in 4 of 5 runs, and in none of 4 with the narrower check. Pinned by
-`BoundedLocalCacheTest.expireAfterWriteEntries_agedTail_keepsLiveOrder`.
+a walk not charged to the expiration budget; it now moves a dated live head only when the entry
+behind it has expired, so each relink precedes a counted eviction. A writer that waited for
+`evictionLock` in its own assist links such a tail just before its scan, and the walk under the
+lock aged the next waiting writer's entry in turn: with a 1s duration and thousands of inserting
+callers the cache stayed collapsed after a burst in 4 of 5 runs, and in none of 4 with the narrower
+check. Pinned by `BoundedLocalCacheTest.expireAfterWriteEntries_agedTail_keepsLiveOrder`, and the
+requirement that the head be fresher than the tail, without which a head is moved behind a younger
+live entry and outlives its expiration there, by
+`expireAfterWriteEntries_headOlderThanTail_keepsLiveOrder`.
 
 **ASYNC_EXPIRY = ~220 years** (`Async.java`). Computing futures get this sentinel
 duration to prevent expiration during async computation. The `isComputingAsync()`
-check tests both the `isAsync` flag AND whether the future is complete.
+check tests both the `isAsync` flag AND whether the future is complete. A ready value
+keeps the sentinel until its completion handler finalizes the entry, which runs after
+the synchronous stages that callers attached during the load and, for a `getAll` proxy
+that its caller completed early, only once the bulk load fills it. So the expiration
+scans move a head that still holds the sentinel, not only one whose future is
+incomplete: stopping there left the expired entries behind it resident and unnotified,
+and armed the pacer for a full duration (#2035). Pinned by
+`cleanUp_asyncCompletion_doesNotExitEarly` and
+`getAll_earlyProxyCompletion_expiresEntriesBehind` in `ExpireAfterAccessTest` and
+`ExpireAfterWriteTest`, and by `ExpirationTest.schedule_asyncCompletion_nextExpiration`.
 
 **The sentinel also records that a load has not been accounted for, so every
 read-extension path preserves it.** `AsyncExpiry.expireAfterUpdate` routes to the
@@ -822,11 +834,11 @@ nested cycles would need a field and would see only relinks made by `maintenance
 `BoundedLocalCacheTest.maintenance_recursive_accessOrder` / `_writeOrder`,
 `expireAfterAccess_promotedDuringScan_inFlight`, and
 `ExpirationTest.expire_removalListener_renewsScanSuccessors`, and searched by
-`ReentrancyFuzzer`. The scans now move only an in-flight head, or a live head with an expired
-entry behind it, so only the fuzzer's asynchronous caches, which hold futures in flight, reach
-these failures: with the scan resumed on the held successor, each of three runs from an empty
-corpus failed within about a minute, where synchronous caches alone found nothing in three. Don't
-resume a scan on an entry read before `evictEntry`.
+`ReentrancyFuzzer`. The scans now move only a head that holds the async sentinel, or a live head
+with an expired entry behind it, so only the fuzzer's asynchronous caches, which hold futures in
+flight, reach these failures: with the scan resumed on the held successor, each of three runs from
+an empty corpus failed within about a minute, where synchronous caches alone found nothing in
+three. Don't resume a scan on an entry read before `evictEntry`.
 
 **Expiration scans re-check their captured tail after callbacks.** A scan ends once it has
 examined `last`, and reorders do not consume the eviction budget, so a nested cycle that removes
@@ -1369,11 +1381,11 @@ which runs the maintenance it just queued before the next load, a cycle per comp
 so a burst of pending async loads pays a walk over the pending set on every write in the burst,
 which is quadratic across it. Fine for a test with a handful of entries; not a knob to reach for
 in a benchmark or a reproduction that holds thousands of loads in flight. The expiration scans are
-self-correcting once any load completes (they relink pending entries to the MRU end and stop at the
-first completed, unexpired node), so their cost needs a deque with no completed entry at all. The
-window scan relinks nothing, so its walk persists while pending entries sit at the window head; its
-price under the default executor is in the pending-async scan entry of
-[ruled-out](ruled-out.md#core).
+self-correcting once any load is finalized (they relink entries that still hold the async sentinel
+to the MRU end and stop at the first other unexpired node), so their cost needs a deque with no
+finalized entry at all. The window scan relinks nothing, so its walk persists while pending
+entries sit at the window head; its price under the default executor is in the pending-async scan
+entry of [ruled-out](ruled-out.md#core).
 
 **Expiration and cleanup are amortized, not instant.** Caffeine performs maintenance
 during write operations and occasionally during reads. For idle caches, use
