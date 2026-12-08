@@ -69,7 +69,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: setup
     permissions:
-      actions: read
+      actions: read # Needed to download the previous run's corpus
       contents: read
     strategy:
       fail-fast: false

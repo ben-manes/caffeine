@@ -32,6 +32,11 @@ import com.google.errorprone.annotations.Var;
  * across different configurations. The cache's structural invariants are validated after each
  * batch of operations to detect corruption from unexpected feature interactions (eviction +
  * expiration, compute + invalidation, etc.).
+ * <p>
+ * The input also schedules failures of the cache's callbacks. The cache passes on a failure of
+ * the weigher, the expiry, or a mapping function, since it needs their results, and contains a
+ * failure of a listener, the executor, or the scheduler. Either way the cache must remain valid,
+ * which is checked after every operation during which a callback failed.
  */
 final class CacheFuzzer {
   private static final Operation[] OPERATIONS = Operation.values();
@@ -42,22 +47,32 @@ final class CacheFuzzer {
   @SuppressWarnings("GuardedBy")
   void cache(FuzzedDataProvider data) {
     var ticker = new AtomicLong(data.consumeLong(0, Long.MAX_VALUE));
-    var cache = buildCache(data, ticker);
+    var plan = new FailurePlan(data);
+    var cache = buildCache(data, ticker, plan);
     var errors = new ErrorTracker();
 
     int operations = data.consumeInt(0, 300);
     for (int i = 0; i < operations; i++) {
       var op = OPERATIONS[data.consumeInt(0, OPERATIONS.length - 1)];
-      execute(op, data, cache, ticker, errors);
+      int failures = plan.failures;
+      execute(op, data, cache, ticker, plan, errors);
+      if (plan.failures != failures) {
+        checkValid(cache, plan);
+      }
     }
 
     // Final validation after all operations
-    validate(cache, errors);
+    checkValid(cache, plan);
+    errors.assertEmpty();
   }
 
   /** Builds a cache with fuzzed configuration. */
-  private static Cache<Integer, Integer> buildCache(FuzzedDataProvider data, AtomicLong ticker) {
-    var builder = Caffeine.newBuilder().executor(Runnable::run).ticker(ticker::get);
+  private static Cache<Integer, Integer> buildCache(FuzzedDataProvider data,
+      AtomicLong ticker, FailurePlan plan) {
+    var builder = Caffeine.newBuilder().ticker(ticker::get).executor(task -> {
+      plan.call(Callback.EXECUTOR);
+      task.run();
+    });
 
     // Fuzz eviction: disabled, size-based, or weight-based
     int evictionMode = data.consumeInt(0, 2);
@@ -66,7 +81,10 @@ final class CacheFuzzer {
     } else if (evictionMode == 2) {
       builder.maximumWeight(data.consumeInt(0, 200));
       int maxWeight = data.consumeInt(0, 5);
-      builder.weigher((Integer key, Integer value) -> Math.floorMod(value, maxWeight + 1));
+      builder.weigher((Integer key, Integer value) -> {
+        plan.call(Callback.WEIGHER);
+        return Math.floorMod(value, maxWeight + 1);
+      });
     }
 
     // Fuzz expiration: fixed write, fixed access, variable, or none
@@ -81,17 +99,35 @@ final class CacheFuzzer {
       long readNanos = data.consumeLong(0, TimeUnit.MINUTES.toNanos(5));
       builder.expireAfter(new Expiry<Integer, Integer>() {
         @Override public long expireAfterCreate(Integer key, Integer value, long currentTime) {
+          plan.call(Callback.EXPIRY);
           return createNanos;
         }
         @Override public long expireAfterUpdate(
             Integer key, Integer value, long currentTime, long currentDuration) {
+          plan.call(Callback.EXPIRY);
           return updateNanos;
         }
         @Override public long expireAfterRead(
             Integer key, Integer value, long currentTime, long currentDuration) {
+          plan.call(Callback.EXPIRY);
           return readNanos;
         }
       });
+    }
+    if ((expiryMode != 0) && data.consumeBoolean()) {
+      builder.scheduler((executor, command, delay, unit) -> {
+        plan.call(Callback.SCHEDULER);
+        return Scheduler.disabledScheduler().schedule(executor, command, delay, unit);
+      });
+    }
+
+    // Fuzz listeners: none, removal, eviction, or both
+    int listeners = data.consumeInt(0, 3);
+    if ((listeners & 1) != 0) {
+      builder.removalListener((key, value, cause) -> plan.call(Callback.REMOVAL_LISTENER));
+    }
+    if ((listeners & 2) != 0) {
+      builder.evictionListener((key, value, cause) -> plan.call(Callback.EVICTION_LISTENER));
     }
 
     return builder.build();
@@ -105,7 +141,7 @@ final class CacheFuzzer {
   /** Executes a single fuzzed operation against the cache. */
   @SuppressWarnings("FutureReturnValueIgnored")
   private static void execute(Operation op, FuzzedDataProvider data,
-      Cache<Integer, Integer> cache, AtomicLong ticker, ErrorTracker errors) {
+      Cache<Integer, Integer> cache, AtomicLong ticker, FailurePlan plan, ErrorTracker errors) {
     // Small key space (0-15) maximizes collisions and interesting interactions
     int key = data.consumeInt(0, 15);
     try {
@@ -124,7 +160,10 @@ final class CacheFuzzer {
         }
         case GET_COMPUTE: {
           int loadedValue = data.consumeInt();
-          var value = cache.get(key, k -> loadedValue);
+          var value = cache.get(key, k -> {
+            plan.call(Callback.MAPPING_FUNCTION);
+            return loadedValue;
+          });
           assertWithMessage("get(%s, loader) should not return null", key)
               .that(value).isNotNull();
           break;
@@ -148,12 +187,18 @@ final class CacheFuzzer {
         case COMPUTE: {
           int value = data.consumeInt();
           boolean remove = data.consumeBoolean();
-          cache.asMap().compute(key, (k, v) -> remove ? null : value);
+          cache.asMap().compute(key, (k, v) -> {
+            plan.call(Callback.MAPPING_FUNCTION);
+            return remove ? null : value;
+          });
           break;
         }
         case MERGE: {
           int value = data.consumeInt();
-          cache.asMap().merge(key, value, (v1, v2) -> data.consumeBoolean() ? null : v1 + v2);
+          cache.asMap().merge(key, value, (v1, v2) -> {
+            plan.call(Callback.MAPPING_FUNCTION);
+            return data.consumeBoolean() ? null : v1 + v2;
+          });
           break;
         }
         case PUT_IF_ABSENT: {
@@ -179,7 +224,7 @@ final class CacheFuzzer {
           break;
         }
         case SIZE_CHECK: {
-          assertThat(cache).isValid();
+          checkValid(cache, plan);
           break;
         }
         case ENTRY_CHECK: {
@@ -192,16 +237,21 @@ final class CacheFuzzer {
           break;
         }
       }
+    } catch (InjectedFailure e) {
+      if (e.callback.contained) {
+        errors.record(op, key, e);
+      }
     } catch (RuntimeException e) {
       // Cache operations throwing these are potential bugs; track them
       errors.record(op, key, e);
     }
   }
 
-  /** Validates all structural invariants after the operation sequence completes. */
-  private static void validate(Cache<Integer, Integer> cache, ErrorTracker errors) {
+  /** Validates the structural invariants, which calls the weigher, without injecting failures. */
+  private static void checkValid(Cache<Integer, Integer> cache, FailurePlan plan) {
+    plan.armed = false;
     assertThat(cache).isValid();
-    errors.assertEmpty();
+    plan.armed = true;
   }
 
   /** Tracks unexpected exceptions from cache operations for deferred assertion. */
@@ -219,6 +269,64 @@ final class CacheFuzzer {
     void assertEmpty() {
       assertWithMessage("Unexpected exceptions during cache operations: %s", firstError)
           .that(count).isEqualTo(0);
+    }
+  }
+
+  /** Fails the callbacks at the calls that the input schedules. */
+  private static final class FailurePlan {
+    /** The index of the first call to fail, or -1 if none does. */
+    private final int first;
+    /** The calls from one failure to the next after the first, or 0 if only the first fails. */
+    private final int period;
+
+    @Var private boolean armed = true;
+    @Var private int calls;
+    @Var private int failures;
+
+    FailurePlan(FuzzedDataProvider data) {
+      first = data.consumeInt(-1, 1_000);
+      period = data.consumeInt(0, 64);
+    }
+
+    /** Throws if this call to the callback is scheduled to fail. */
+    void call(Callback callback) {
+      if (!armed || (first < 0)) {
+        return;
+      }
+      int sinceFirst = calls++ - first;
+      if ((sinceFirst == 0) || ((period > 0) && (sinceFirst > 0) && (sinceFirst % period == 0))) {
+        failures++;
+        throw new InjectedFailure(callback, first + sinceFirst);
+      }
+    }
+  }
+
+  /** A failure that the fuzzer injected into a callback. */
+  private static final class InjectedFailure extends RuntimeException {
+    private static final long serialVersionUID = 1L;
+
+    final Callback callback;
+
+    InjectedFailure(Callback callback, int call) {
+      super(callback + " failed at call " + call);
+      this.callback = callback;
+    }
+  }
+
+  /** A cache callback, and whether the cache contains its failure rather than passing it on. */
+  private enum Callback {
+    WEIGHER(/* contained= */ false),
+    EXPIRY(/* contained= */ false),
+    MAPPING_FUNCTION(/* contained= */ false),
+    REMOVAL_LISTENER(/* contained= */ true),
+    EVICTION_LISTENER(/* contained= */ true),
+    EXECUTOR(/* contained= */ true),
+    SCHEDULER(/* contained= */ true);
+
+    final boolean contained;
+
+    Callback(boolean contained) {
+      this.contained = contained;
     }
   }
 

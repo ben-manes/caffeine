@@ -533,10 +533,11 @@ fix is to delete the now-dead branch, not to test it.)
   fails with "No tests found for given includes"
 - Fuzz tests require `JAZZER_FUZZ=1` environment variable (set by the Gradle task)
 - Each `@FuzzTest` runs for two minutes when a push changes what it fuzzes; otherwise the build
-  cache skips the job. On JDK 11 CI runners every fuzzer's edge coverage was complete within 92
-  seconds, and two minutes reached 93-99% of the features a five-minute run found.
-  `-PfuzzDuration=1h` overrides the annotation (Jazzer prefers `JAZZER_MAX_DURATION`) and is a task
-  input, so a longer run is not served from the cache
+  cache skips the job. In one five-minute run on JDK 11 CI runners, every fuzzer's edge coverage
+  stopped growing within 92 seconds, and two minutes reached 93-99% of the features five found,
+  but an hour from an empty corpus found `CacheFuzzer`'s last edge at 15 minutes and
+  `WindowClimberFuzzer`'s at 44. `-PfuzzDuration=1h` overrides the annotation (Jazzer prefers
+  `JAZZER_MAX_DURATION`) and is a task input, so a longer run is not served from the cache
 - The weekly `fuzz.yml` workflow gives every fuzzer an hour on the minimum JDK. It finds the
   fuzzers itself (each file that declares a `@FuzzTest`, run as `--tests <File>*`), resumes from
   the `<File>-corpus` artifact of that fuzzer's last run on the branch, uploads the grown corpus
@@ -546,6 +547,18 @@ fix is to delete the now-dead branch, not to test it.)
   one supplies the depth: the stateful fuzzers (cache, reentrancy, window climber, deque) still
   found new features at five minutes, and OSS-Fuzz runs only its own copy of a
   `CaffeineSpec.parse` fuzzer
+- `CacheFuzzer` also fails the cache's callbacks at calls its input schedules, a first call and
+  an optional period, in the way SQLite fails each allocation in turn. Its oracle follows the
+  exception rules in `design-decisions.md`: a failure of the weigher, the expiry or a mapping
+  function may reach the caller, one of a listener, the executor or the scheduler must not, and
+  after any operation in which a callback failed the cache must pass `isValid()`, with injection
+  disarmed because that check calls the weigher. The ticker, key equality and JVM errors are not
+  failed, since the cache does not contain them. Ablations each failed within a minute: a
+  rethrowing eviction listener and a weight set before `remap`'s expiry call both left an invalid
+  cache (the latter in 43 seconds from an empty corpus), and a rethrowing scheduler guard reached
+  the caller of `merge`. The `@CacheSpec` matrix's failing callbacks fail on every call, which
+  tests only a first call failing; the fuzzer also fails a later call after earlier ones
+  succeeded, where half-updated state shows
 - A fuzz target runs every input in one JVM, so whatever an input leaves reachable accumulates
   for the whole run. Mockito's inline mock maker maps each mock weakly to a handler that holds
   its stubbing and the invocations it recorded, each with its stack location, so a mock whose
