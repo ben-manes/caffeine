@@ -28,6 +28,7 @@ full matrix sharded across 40 workers. See `.claude/rules/testing.md`.
 ### Specialized Test Suites
 
 ```bash
+./gradlew :caffeine:isolatedTest     # Tests tagged isolated, a fresh JVM per class
 ./gradlew :caffeine:frayTest         # Fray concurrency interleaving
 ./gradlew :caffeine:lincheckTest     # LinCheck linearizability
 ./gradlew :caffeine:fuzzTest         # Fuzzing (Jazzer)

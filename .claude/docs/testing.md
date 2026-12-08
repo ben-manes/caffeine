@@ -94,9 +94,27 @@ Processed by `Options.java`. Case-insensitive enum matching.
 ```
 
 `ShardedTestFilter` partitions at method granularity (FarmHash) for balanced CI. A class tagged
-`ShardedTestFilter.UNSHARDED` is left out of every shard and gets its own CI suite in
-`.github/workflows/build.yml`, so that it runs alone in a fresh JVM; `MultiThreadedTest` is the
-only one (see [Inline mocks slow the whole JVM](#inline-mocks-slow-the-whole-jvm)).
+`isolated` is left out of `test`, and so out of every shard, and runs in `isolatedTest` with a fresh
+JVM per class, as jcache's isolated tests do; run one locally with
+`./gradlew :caffeine:isolatedTest --tests 'Class.method'`. Unlike jcache's, the forks run one at a
+time: with `Issue568Test`'s 100 threads and `MultiThreadedTest`'s 20 saturating a 4-CPU runner from
+sibling JVMs, `ReferenceTest.put_async` once found none of its 50 weak-keyed entries removed after
+its forced collection, which it never did when it ran last in a shard on an idle machine. Three
+classes are tagged, because what ran before them in a shared JVM slowed them several-fold:
+
+- `MultiThreadedTest` saturates the cache's hot path, which an earlier test's inline mock leaves
+  instrumented (see [Inline mocks slow the whole JVM](#inline-mocks-slow-the-whole-jvm)).
+- `ReferenceTest` waits on a forced full collection per case. JUnit runs `@Isolated` classes
+  serially after the rest of a shard, against the heap it left, about 380 MB live, where each
+  collection took a median 0.13 s on JDK 27. On JDK 11 its 23,605 cases cost 93 minutes across
+  the shards, and the shards that drew its larger methods ran 14 to 21 minutes against a 6-minute
+  median; in `isolatedTest` they took 14 minutes, at 0.035 s a case.
+- `Issue568Test.resurrect` forces about a thousand full collections from 100 threads, which took
+  6.4 minutes at the end of its shard.
+
+The workflow lists those extra suites, longest first (Fray, then `isolatedTest`), ahead of the
+shards. GitHub runs 20 jobs at a time, so a long job that starts late is the run's tail, as Fray's
+21 minutes were when it started 27 minutes into a run whose shards took 4 to 6.
 
 ## Assertion Patterns
 
@@ -237,7 +255,7 @@ or spying a node instruments the cache's hot path. In the CI shard that ran
 `MultiThreadedTest.concurrent_expiryWrite` on JDK 27, that lookup took 57% of the JVM's CPU
 samples, and its unbounded cells took 37-78 s there against at most 5.4 s alone, past its
 timeout on a slow runner. A test that saturates the CPUs to look for races therefore runs in
-its own JVM: tag the class `ShardedTestFilter.UNSHARDED` and add a suite for it to the workflow.
+its own JVM: tag the class `isolated` (see [Sharding](#sharding)).
 
 ### Thread state polling for race coordination
 

@@ -85,7 +85,7 @@ method.
 - Eviction (size/weight, admission, hill climber) — `EvictionTest`, plus `BoundedLocalCacheTest` for white-box paths
 - Expiration — `ExpirationTest` for cross-cutting, plus `ExpireAfterAccessTest` / `ExpireAfterWriteTest` / `ExpireAfterVarTest` for the specific policy
 - Refresh — `RefreshAfterWriteTest`
-- Weak/soft references — `ReferenceTest`
+- Weak/soft references — `ReferenceTest`, in `:caffeine:isolatedTest`
 - Stats — tests under `stats/`
 - Scheduler — `SchedulerTest`
 - Async helpers — `AsyncTest`
@@ -115,7 +115,9 @@ method.
 ### Regressions and stress
 - Issue-specific regression tests live under `issues/` (e.g., `Issue568Test`) — search
   there when touching code named in a historical GitHub issue
-- Cross-feature stress — `MultiThreadedTest`
+- Cross-feature stress — `MultiThreadedTest`, in `:caffeine:isolatedTest`. Classes tagged
+  `isolated` run there, a fresh JVM each, and `:caffeine:test` skips them, so name that task
+  when running one (`./gradlew :caffeine:isolatedTest --tests 'MultiThreadedTest.method'`)
 - Concurrency interleavings — specialized suites (`frayTest`, `lincheckTest`, `jcstress`)
 
 ### Narrowing a class or suite run
