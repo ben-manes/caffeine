@@ -17,6 +17,7 @@ package com.github.benmanes.caffeine.cache;
 
 import static com.github.benmanes.caffeine.cache.CacheSubject.CleanUpSubject.CLEANUP_FACTORY;
 import static com.github.benmanes.caffeine.cache.LocalCacheSubject.syncLocal;
+import static com.github.benmanes.caffeine.cache.LocalCacheSubject.syncLocalInFlight;
 import static com.github.benmanes.caffeine.cache.ReserializableSubject.syncReserializable;
 import static com.github.benmanes.caffeine.testing.Awaits.awaitFullGc;
 import static com.github.benmanes.caffeine.testing.MapSubject.map;
@@ -144,6 +145,11 @@ public final class CacheSubject extends Subject {
   /** Fails if the cache is in an inconsistent state. */
   public void isValid() {
     check("cache").about(syncLocal()).that(actual).isValid();
+  }
+
+  /** Fails if the cache is in an inconsistent state, where refreshes may still be in flight. */
+  public void isValidInFlight() {
+    check("cache").about(syncLocalInFlight()).that(actual).isValid();
   }
 
   /** Propositions for the cache's size after fully cleaned up. */

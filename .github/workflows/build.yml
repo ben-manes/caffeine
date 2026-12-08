@@ -106,6 +106,7 @@ jobs:
             caffeine:fuzzTest --tests TimerWheelFuzzer
             caffeine:fuzzTest --tests PacerFuzzer*
             caffeine:fuzzTest --tests CacheFuzzer
+            caffeine:fuzzTest --tests LoadingCacheFuzzer
             caffeine:lincheckTest
             caffeine:eclipseTest
             caffeine:jctoolsTest

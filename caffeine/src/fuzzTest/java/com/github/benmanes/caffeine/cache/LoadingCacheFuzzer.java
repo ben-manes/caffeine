@@ -1,0 +1,524 @@
+/*
+ * Copyright 2026 Ben Manes. All Rights Reserved.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.github.benmanes.caffeine.cache;
+
+import static com.github.benmanes.caffeine.testing.Nullness.nullRef;
+import static java.util.Locale.US;
+import static java.util.Objects.requireNonNull;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+
+import org.jspecify.annotations.Nullable;
+
+import com.code_intelligence.jazzer.api.FuzzedDataProvider;
+import com.code_intelligence.jazzer.junit.FuzzTest;
+import com.github.benmanes.caffeine.cache.FailurePlan.CacheCallback;
+import com.github.benmanes.caffeine.cache.FailurePlan.InjectedFailure;
+import com.google.errorprone.annotations.Var;
+
+/**
+ * A fuzzer for the synchronous and asynchronous loading caches with automatic refresh. The cache
+ * runs its loads, reloads, maintenance and notifications on an executor that only queues tasks,
+ * and the input decides when each queued task runs and when each future that the loader handed
+ * out completes, with a value, with null, or with a failure. A single thread then replays orders
+ * of completion against reads, writes, invalidations and the clock that concurrent callers
+ * rarely produce.
+ * <p>
+ * Besides the structural invariants and the callback failures that {@link CacheFuzzer} checks, a
+ * reload's outcome must not replace a mapping written after the reload began, a failed reload must
+ * leave the mapping in place unless it is evicted, and once the clock passes every deadline,
+ * maintenance must leave nothing behind but the loads still in flight.
+ */
+final class LoadingCacheFuzzer {
+  private static final long MAX_DURATION = TimeUnit.MINUTES.toNanos(5);
+  private static final Operation[] OPERATIONS = Operation.values();
+  private static final Outcome[] OUTCOMES = Outcome.values();
+  private static final int KEYS = 8;
+
+  // These tests require the environment variable JAZZER_FUZZ=1 to try new input arguments
+
+  @FuzzTest(maxDuration = "2m")
+  void loadingCache(FuzzedDataProvider data) {
+    new Harness(data).run();
+  }
+
+  /** An input's cache, the tasks and futures it waits on, and the checks over its run. */
+  private static final class Harness {
+    final List<Pending> pending = new ArrayList<>();
+    final List<Runnable> tasks = new ArrayList<>();
+    final ErrorTracker errors = new ErrorTracker();
+    final @Nullable AsyncLoadingCache<Integer, Integer> asyncCache;
+    final @Nullable LoadingCache<Integer, Integer> cache;
+    final BoundedLocalCache<?, ?> local;
+    final FuzzedDataProvider data;
+    final FailurePlan plan;
+    final AtomicLong ticker;
+    final boolean expires;
+
+    /** The reload whose outcome is being delivered, if any. */
+    @Nullable Delivery delivery;
+    @Var int nextValue = 1_000_000;
+
+    Harness(FuzzedDataProvider data) {
+      this.data = data;
+      ticker = new AtomicLong(data.consumeLong(0, Long.MAX_VALUE));
+      plan = new FailurePlan(data);
+
+      var builder = Caffeine.newBuilder()
+          .ticker(ticker::get)
+          .executor(this::enqueue)
+          .refreshAfterWrite(Duration.ofNanos(data.consumeLong(1, MAX_DURATION)));
+
+      // Fuzz eviction: disabled, size-based, or weight-based
+      int evictionMode = data.consumeInt(0, 2);
+      if (evictionMode == 1) {
+        builder.maximumSize(data.consumeInt(0, 10));
+      } else if (evictionMode == 2) {
+        builder.maximumWeight(data.consumeInt(0, 40));
+        int maxWeight = data.consumeInt(0, 5);
+        builder.weigher((Integer key, Integer value) -> {
+          plan.call(CacheCallback.WEIGHER);
+          return Math.floorMod(value, maxWeight + 1);
+        });
+      }
+
+      // Fuzz expiration: fixed write, fixed access, variable, or none
+      int expiryMode = data.consumeInt(0, 3);
+      expires = (expiryMode != 0);
+      if (expiryMode == 1) {
+        builder.expireAfterWrite(Duration.ofNanos(data.consumeLong(0, MAX_DURATION)));
+      } else if (expiryMode == 2) {
+        builder.expireAfterAccess(Duration.ofNanos(data.consumeLong(0, MAX_DURATION)));
+      } else if (expiryMode == 3) {
+        long createNanos = data.consumeLong(0, MAX_DURATION);
+        long updateNanos = data.consumeLong(0, MAX_DURATION);
+        long readNanos = data.consumeLong(0, MAX_DURATION);
+        builder.expireAfter(new Expiry<Integer, Integer>() {
+          @Override public long expireAfterCreate(Integer key, Integer value, long currentTime) {
+            plan.call(CacheCallback.EXPIRY);
+            return createNanos;
+          }
+          @Override public long expireAfterUpdate(
+              Integer key, Integer value, long currentTime, long currentDuration) {
+            plan.call(CacheCallback.EXPIRY);
+            return updateNanos;
+          }
+          @Override public long expireAfterRead(
+              Integer key, Integer value, long currentTime, long currentDuration) {
+            plan.call(CacheCallback.EXPIRY);
+            return readNanos;
+          }
+        });
+      }
+
+      builder.evictionListener((key, value, cause) -> {
+        var current = delivery;
+        if ((current != null) && Integer.valueOf(current.reload.key).equals(key)) {
+          current.evicted = true;
+        }
+        plan.call(CacheCallback.EVICTION_LISTENER);
+      });
+      if (data.consumeBoolean()) {
+        builder.removalListener((key, value, cause) -> plan.call(CacheCallback.REMOVAL_LISTENER));
+      }
+
+      var loader = new Loader();
+      if (data.consumeBoolean()) {
+        AsyncLoadingCache<Integer, Integer> built = builder.buildAsync(loader);
+        local = (BoundedLocalCache<?, ?>) ((LocalAsyncCache<?, ?>) built).cache();
+        asyncCache = built;
+        cache = null;
+      } else {
+        LoadingCache<Integer, Integer> built = builder.build(loader);
+        local = (BoundedLocalCache<?, ?>) ((LocalManualCache<?, ?>) built).cache();
+        asyncCache = null;
+        cache = built;
+      }
+    }
+
+    void run() {
+      int operations = data.consumeInt(0, 300);
+      for (int i = 0; i < operations; i++) {
+        var op = OPERATIONS[data.consumeInt(0, OPERATIONS.length - 1)];
+        int failures = plan.failures();
+        perform(op);
+        if (plan.failures() != failures) {
+          checkValid();
+        }
+      }
+
+      drainTasks();
+      if (expires) {
+        checkExpired();
+      }
+      settle();
+      errors.assertEmpty();
+    }
+
+    /** Executes a single fuzzed operation against the cache. */
+    @SuppressWarnings({"CheckReturnValue", "FutureReturnValueIgnored"})
+    void perform(Operation op) {
+      int key = data.consumeInt(0, KEYS - 1);
+      try {
+        switch (op) {
+          case GET:
+            if (asyncCache == null) {
+              requireNonNull(cache).get(key);
+            } else {
+              asyncCache.get(key);
+            }
+            break;
+          case GET_IF_PRESENT:
+            if (asyncCache == null) {
+              requireNonNull(cache).getIfPresent(key);
+            } else {
+              asyncCache.getIfPresent(key);
+            }
+            break;
+          case PUT:
+            if (asyncCache == null) {
+              requireNonNull(cache).put(key, nextValue());
+            } else {
+              asyncCache.put(key, data.consumeBoolean()
+                  ? CompletableFuture.completedFuture(nextValue())
+                  : awaitCompletion(key, Kind.WRITE, /* start= */ null));
+            }
+            break;
+          case INVALIDATE:
+            synchronous().invalidate(key);
+            break;
+          case INVALIDATE_ALL:
+            synchronous().invalidateAll();
+            break;
+          case REFRESH:
+            synchronous().refresh(key);
+            break;
+          case CLEAN_UP:
+            synchronous().cleanUp();
+            break;
+          case ADVANCE_TICKER:
+            ticker.addAndGet(data.consumeLong(0, MAX_DURATION));
+            break;
+          case RUN_TASK:
+            runTask(data.consumeInt(0, Math.max(0, tasks.size() - 1)));
+            break;
+          case COMPLETE:
+            complete();
+            break;
+          case VALIDATE:
+            checkValid();
+            break;
+        }
+      } catch (RuntimeException e) {
+        if (!InjectedFailure.isPassedOn(e)) {
+          errors.record(op, key, e);
+        }
+      }
+    }
+
+    /** Returns the synchronous view, which none of the operations that use it block on. */
+    LoadingCache<Integer, Integer> synchronous() {
+      return (asyncCache == null) ? requireNonNull(cache) : asyncCache.synchronous();
+    }
+
+    /** Queues the cache's task, unless the plan fails this call. */
+    void enqueue(Runnable task) {
+      plan.call(CacheCallback.EXECUTOR);
+      tasks.add(task);
+    }
+
+    /** Queues the loader's task, unless the plan fails this call as the loader's failure. */
+    void enqueueForLoader(Runnable task) {
+      plan.call(CacheCallback.LOADER);
+      tasks.add(task);
+    }
+
+    /** Runs the queued task at the index, then checks the reload it delivered, if any. */
+    void runTask(int index) {
+      if (tasks.isEmpty()) {
+        return;
+      }
+      tasks.remove(index).run();
+      endDelivery();
+    }
+
+    /** Runs the queued tasks, including any that they queue, until none remain. */
+    void drainTasks() {
+      for (int i = 0; !tasks.isEmpty(); i++) {
+        if (i == 100_000) {
+          throw new AssertionError("The executor's queue never drained: " + tasks.size());
+        }
+        runTask(0);
+      }
+    }
+
+    /** Completes the pending future that the input selects, as the input decides. */
+    void complete() {
+      if (!pending.isEmpty()) {
+        var completion = pending.remove(data.consumeInt(0, pending.size() - 1));
+        complete(completion, OUTCOMES[data.consumeInt(0, OUTCOMES.length - 1)]);
+      }
+    }
+
+    /** Completes the future with the outcome, checking a reload's effect on its mapping. */
+    void complete(Pending completion, Outcome outcome) {
+      var result = (outcome == Outcome.VALUE) ? nextValue() : null;
+      if (completion.kind == Kind.RELOAD) {
+        beginDelivery(completion, outcome, result);
+      }
+      var future = requireNonNull(completion.future);
+      if (outcome == Outcome.FAILURE) {
+        future.completeExceptionally(new InjectedFailure(CacheCallback.LOADER));
+      } else {
+        future.complete((result == null) ? nullRef() : result);
+      }
+      endDelivery();
+    }
+
+    /** Returns a future for the key that the input completes later. */
+    CompletableFuture<Integer> awaitCompletion(int key, Kind kind, @Nullable Object start) {
+      var future = new CompletableFuture<Integer>();
+      pending.add(new Pending(future, key, kind, start));
+      return future;
+    }
+
+    /** Records the mapping before a reload's outcome takes effect. */
+    void beginDelivery(Pending reload, Outcome outcome, @Nullable Integer result) {
+      delivery = new Delivery(reload, mapping(reload.key),
+          outcome, result, plan.failures());
+    }
+
+    /** Checks the reload whose outcome just took effect, if any. */
+    void endDelivery() {
+      var current = delivery;
+      if (current != null) {
+        delivery = null;
+        checkDelivery(current);
+      }
+    }
+
+    /**
+     * Checks the mapping after a reload's outcome took effect. A reload commits only when the
+     * mapping is still the one it began from: it may then replace it with its value or remove it
+     * for a null, but it must otherwise leave the mapping as it was, unless the mapping was
+     * evicted meanwhile. An injected failure while the outcome took effect may change it.
+     */
+    void checkDelivery(Delivery current) {
+      Object before = current.before;
+      Object after = mapping(current.reload.key);
+      if ((before == null) || (after == before) || ((after == null) && current.evicted)
+          || (plan.failures() != current.failures)) {
+        return;
+      }
+      boolean committable = (before == current.reload.start);
+      boolean committed = committable && ((current.outcome == Outcome.VALUE)
+          ? holds(after, requireNonNull(current.result))
+          : ((current.outcome == Outcome.NULL) && (after == null)));
+      if (!committed) {
+        throw new AssertionError(String.format(US, "A reload of key %d with outcome %s turned %s "
+            + "into %s (began from it: %s)", current.reload.key, current.outcome,
+            describe(before), describe(after), committable));
+      }
+    }
+
+    /** Completes every pending future with a value, then validates the settled cache. */
+    void settle() {
+      for (int i = 0; !pending.isEmpty(); i++) {
+        if (i == 10_000) {
+          throw new AssertionError("The loads never settled: " + pending.size());
+        }
+        int last = pending.size() - 1;
+        complete(pending.remove(last), Outcome.VALUE);
+        drainTasks();
+      }
+      if (asyncCache == null) {
+        plan.disarmed(() -> CacheSubject.assertThat(requireNonNull(cache)).isValid());
+      } else {
+        plan.disarmed(() -> AsyncCacheSubject.assertThat(asyncCache).isValid());
+      }
+    }
+
+    /**
+     * Returns the key's mapping, including one that has expired but is not yet removed, as a value
+     * that a reload installs can be.
+     */
+    @Nullable Object mapping(int key) {
+      var node = local.data.get(local.nodeFactory.newLookupKey(key));
+      return ((node == null) || !node.isAlive()) ? null : node.getValue();
+    }
+
+    /** Checks that once the clock passes every deadline, only in-flight loads remain. */
+    void checkExpired() {
+      ticker.addAndGet(TimeUnit.DAYS.toNanos(1));
+      checkValid();
+      for (var node : local.data.values()) {
+        Object value = node.getValue();
+        if (!(value instanceof CompletableFuture<?>) || ((CompletableFuture<?>) value).isDone()) {
+          throw new AssertionError(String.format(US,
+              "Key %s outlived every deadline with %s", node.getKey(), describe(value)));
+        }
+      }
+    }
+
+    /**
+     * Validates the structural invariants, which calls the weigher, without injecting failures.
+     * Loads and refreshes may still be in flight.
+     */
+    void checkValid() {
+      if (asyncCache == null) {
+        plan.disarmed(() -> CacheSubject.assertThat(requireNonNull(cache)).isValidInFlight());
+      } else {
+        plan.disarmed(() -> AsyncCacheSubject.assertThat(asyncCache).isValidInFlight());
+      }
+    }
+
+    Integer nextValue() {
+      return nextValue++;
+    }
+
+    /** A loader whose outcomes the input chooses, and whose futures it completes in any order. */
+    final class Loader implements CacheLoader<Integer, Integer> {
+      @Override public Integer load(Integer key) {
+        var outcome = OUTCOMES[data.consumeInt(0, OUTCOMES.length - 1)];
+        return produce(outcome, (outcome == Outcome.VALUE) ? nextValue() : null);
+      }
+      @Override public CompletableFuture<Integer> asyncLoad(Integer key, Executor executor) {
+        return supply(key, Kind.LOAD, /* start= */ null);
+      }
+      @Override public CompletableFuture<Integer> asyncReload(
+          Integer key, Integer oldValue, Executor executor) {
+        return supply(key, Kind.RELOAD, mapping(key));
+      }
+
+      /**
+       * Fails now, returns a future that the input completes, or queues a task, on the loader's
+       * own executor so that a failure to queue it counts as the loader's.
+       */
+      CompletableFuture<Integer> supply(int key, Kind kind, @Nullable Object start) {
+        int mode = data.consumeInt(0, 2);
+        if (mode == 0) {
+          throw new InjectedFailure(CacheCallback.LOADER);
+        } else if (mode == 1) {
+          return awaitCompletion(key, kind, start);
+        }
+        var task = new Pending(/* future= */ null, key, kind, start);
+        return CompletableFuture.supplyAsync(() -> {
+          var outcome = OUTCOMES[data.consumeInt(0, OUTCOMES.length - 1)];
+          var result = (outcome == Outcome.VALUE) ? nextValue() : null;
+          if (kind == Kind.RELOAD) {
+            beginDelivery(task, outcome, result);
+          }
+          return produce(outcome, result);
+        }, Harness.this::enqueueForLoader);
+      }
+    }
+  }
+
+  /** Returns the outcome's value, or throws its failure. */
+  static Integer produce(Outcome outcome, @Nullable Integer result) {
+    if (outcome == Outcome.FAILURE) {
+      throw new InjectedFailure(CacheCallback.LOADER);
+    }
+    return (result == null) ? nullRef() : result;
+  }
+
+  /** Returns whether the mapping is the value, or a future completed with it. */
+  static boolean holds(@Nullable Object mapping, Integer value) {
+    if (mapping instanceof CompletableFuture<?>) {
+      var future = (CompletableFuture<?>) mapping;
+      return future.isDone() && !future.isCompletedExceptionally()
+          && Objects.equals(future.getNow(null), value);
+    }
+    return value.equals(mapping);
+  }
+
+  /** Returns a mapping's description, which shows a future's state. */
+  static String describe(@Nullable Object mapping) {
+    if (mapping instanceof CompletableFuture<?>) {
+      var future = (CompletableFuture<?>) mapping;
+      if (!future.isDone()) {
+        return "an in-flight future";
+      } else if (future.isCompletedExceptionally()) {
+        return "a failed future";
+      }
+      return "a future of " + future.getNow(null);
+    }
+    return String.valueOf(mapping);
+  }
+
+  /** A load, reload or write that the input completes, by its future or by running its task. */
+  static final class Pending {
+    final @Nullable CompletableFuture<Integer> future;
+    /** The mapping when a reload began, which its outcome may replace. */
+    final @Nullable Object start;
+    final Kind kind;
+    final int key;
+
+    Pending(@Nullable CompletableFuture<Integer> future,
+        int key, Kind kind, @Nullable Object start) {
+      this.future = future;
+      this.start = start;
+      this.kind = kind;
+      this.key = key;
+    }
+  }
+
+  /** A reload's outcome taking effect, with the mapping just before it. */
+  static final class Delivery {
+    final @Nullable Integer result;
+    final @Nullable Object before;
+    final Outcome outcome;
+    final Pending reload;
+    final int failures;
+
+    /** Whether the eviction listener saw the reload's key evicted while the outcome took effect. */
+    @Var boolean evicted;
+
+    Delivery(Pending reload, @Nullable Object before,
+        Outcome outcome, @Nullable Integer result, int failures) {
+      this.failures = failures;
+      this.outcome = outcome;
+      this.reload = reload;
+      this.before = before;
+      this.result = result;
+    }
+  }
+
+  enum Kind { LOAD, RELOAD, WRITE }
+
+  enum Outcome { VALUE, NULL, FAILURE }
+
+  private enum Operation {
+    GET,
+    GET_IF_PRESENT,
+    PUT,
+    INVALIDATE,
+    INVALIDATE_ALL,
+    REFRESH,
+    CLEAN_UP,
+    ADVANCE_TICKER,
+    RUN_TASK,
+    COMPLETE,
+    VALIDATE,
+  }
+}

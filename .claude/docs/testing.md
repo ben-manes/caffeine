@@ -137,6 +137,11 @@ from (`Walk.samples`, on an object that exists only while walking), sample-count
 including `sample.probationHits ≤ sample.hits − sample.windowHits`, and a finite, non-negative
 frozen probation baseline.
 
+`isValid()` expects settled async work: it fails on a future that is in flight or failed, and on
+any registered refresh. `isValidInFlight()`, on `CacheSubject` and `AsyncCacheSubject`, makes the
+same checks while loads and refreshes are pending, failing only on a completed refresh whose
+token remains. `LoadingCacheFuzzer` uses it, since pending work is the state it explores.
+
 ### Removal listener verification
 
 ```java
@@ -559,6 +564,19 @@ fix is to delete the now-dead branch, not to test it.)
   the caller of `merge`. The `@CacheSpec` matrix's failing callbacks fail on every call, which
   tests only a first call failing; the fuzzer also fails a later call after earlier ones
   succeeded, where half-updated state shows
+- `LoadingCacheFuzzer` covers the loading caches, synchronous and asynchronous, with
+  `refreshAfterWrite`, the surface with most of the project's historical bugs. Its executor only
+  queues tasks, and the input chooses which queued task runs next and how each future the loader
+  hands out completes (value, null, failure, or never), so a single thread replays orders of
+  completion that real threads rarely produce. Beyond `CacheFuzzer`'s checks it holds three: a
+  reload's outcome changes the mapping only when the mapping is still the one it began from (it
+  may then install its value or, for null, remove it); a failed reload leaves the mapping unless
+  it was evicted; and after the clock passes every deadline, maintenance leaves only loads in
+  flight. Mappings are read raw, since a reload can install a value that has already expired.
+  Ablations each failed within seconds: a commit guard reduced to `node.isAlive()` (a reload's
+  null removed a newer value), a failed reload that removes its entry, and the #373 mechanism
+  (a refresh holding the write time ten years ahead until it completes; 23 seconds from an empty
+  corpus)
 - A fuzz target runs every input in one JVM, so whatever an input leaves reachable accumulates
   for the whole run. Mockito's inline mock maker maps each mock weakly to a handler that holds
   its stubbing and the invocations it recorded, each with its stack location, so a mock whose
