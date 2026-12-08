@@ -31,7 +31,7 @@ full matrix sharded across 40 workers. See `.claude/rules/testing.md`.
 ./gradlew :caffeine:isolatedTest     # Tests tagged isolated, a fresh JVM per class
 ./gradlew :caffeine:frayTest         # Fray concurrency interleaving
 ./gradlew :caffeine:lincheckTest     # LinCheck linearizability
-./gradlew :caffeine:fuzzTest         # Fuzzing (Jazzer)
+./gradlew :caffeine:fuzzTest         # Fuzzing (Jazzer), 2 min each; -PfuzzDuration=1h for longer
 ./gradlew :caffeine:jcstress         # JCStress concurrency stress tests
 ./gradlew :caffeine:googleTest       # Guava collections tests
 ./gradlew :caffeine:apacheTest       # Apache Commons collections tests

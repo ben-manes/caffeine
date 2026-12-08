@@ -43,7 +43,7 @@ final class PacerFuzzer {
 
   static final class ScheduleTest {
 
-    @FuzzTest(maxDuration = "5m")
+    @FuzzTest(maxDuration = "2m")
     void pacer(FuzzedDataProvider data) {
       Executor executor = Runnable::run;
       var state = new SchedulerState();
@@ -73,7 +73,7 @@ final class PacerFuzzer {
 
   static final class MaySkipTest {
 
-    @FuzzTest(maxDuration = "5m")
+    @FuzzTest(maxDuration = "2m")
     void maySkip(FuzzedDataProvider data) {
       var pacer = new Pacer(DisabledScheduler.INSTANCE);
 

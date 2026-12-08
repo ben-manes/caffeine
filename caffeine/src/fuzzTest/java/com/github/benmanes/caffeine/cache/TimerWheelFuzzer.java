@@ -52,7 +52,7 @@ final class TimerWheelFuzzer {
 
   // These tests require the environment variable JAZZER_FUZZ=1 to try new input arguments
 
-  @FuzzTest(maxDuration = "5m")
+  @FuzzTest(maxDuration = "2m")
   @SuppressWarnings("GuardedBy")
   void timerWheel(FuzzedDataProvider data) {
     @Var long clock = data.consumeLong();

@@ -517,11 +517,11 @@ fix is to delete the now-dead branch, not to test it.)
   ```java
   final class MyFuzzer {
     static final class FuzzA {
-      @FuzzTest(maxDuration = "5m")
+      @FuzzTest(maxDuration = "2m")
       void fuzz(FuzzedDataProvider data) { ... }
     }
     static final class FuzzB {
-      @FuzzTest(maxDuration = "5m")
+      @FuzzTest(maxDuration = "2m")
       void fuzz(FuzzedDataProvider data) { ... }
     }
   }
@@ -532,6 +532,20 @@ fix is to delete the now-dead branch, not to test it.)
   `TimerWheelFuzzer` and the rest match bare. The bare name of a holder fuzzer matches no test and
   fails with "No tests found for given includes"
 - Fuzz tests require `JAZZER_FUZZ=1` environment variable (set by the Gradle task)
+- Each `@FuzzTest` runs for two minutes when a push changes what it fuzzes; otherwise the build
+  cache skips the job. On JDK 11 CI runners every fuzzer's edge coverage was complete within 92
+  seconds, and two minutes reached 93-99% of the features a five-minute run found.
+  `-PfuzzDuration=1h` overrides the annotation (Jazzer prefers `JAZZER_MAX_DURATION`) and is a task
+  input, so a longer run is not served from the cache
+- The weekly `fuzz.yml` workflow gives every fuzzer an hour on the minimum JDK. It finds the
+  fuzzers itself (each file that declares a `@FuzzTest`, run as `--tests <File>*`), resumes from
+  the `<File>-corpus` artifact of that fuzzer's last run on the branch, uploads the grown corpus
+  for 30 days, and uploads a failing run's `crash-*` inputs as `<File>-findings`. The corpus is
+  not kept in the Actions cache because the repository's 10 GB of Gradle caches keep it full, and
+  its least recently used entry was hours old. The per-push runs are a regression check and this
+  one supplies the depth: the stateful fuzzers (cache, reentrancy, window climber, deque) still
+  found new features at five minutes, and OSS-Fuzz runs only its own copy of a
+  `CaffeineSpec.parse` fuzzer
 - A fuzz target runs every input in one JVM, so whatever an input leaves reachable accumulates
   for the whole run. Mockito's inline mock maker maps each mock weakly to a handler that holds
   its stubbing and the invocations it recorded, each with its stack location, so a mock whose

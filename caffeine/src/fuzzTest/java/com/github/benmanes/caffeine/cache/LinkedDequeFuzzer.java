@@ -50,7 +50,7 @@ final class LinkedDequeFuzzer {
 
   // These tests require the environment variable JAZZER_FUZZ=1 to try new input arguments
 
-  @FuzzTest(maxDuration = "5m")
+  @FuzzTest(maxDuration = "2m")
   void deque(FuzzedDataProvider data) {
     var deque = data.consumeBoolean() ? new AccessOrderDeque<LinkedValue>()
         : new WriteOrderDeque<LinkedValue>();

@@ -38,7 +38,7 @@ final class CacheFuzzer {
 
   // These tests require the environment variable JAZZER_FUZZ=1 to try new input arguments
 
-  @FuzzTest(maxDuration = "5m")
+  @FuzzTest(maxDuration = "2m")
   @SuppressWarnings("GuardedBy")
   void cache(FuzzedDataProvider data) {
     var ticker = new AtomicLong(data.consumeLong(0, Long.MAX_VALUE));

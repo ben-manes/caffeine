@@ -42,7 +42,7 @@ final class WindowClimberFuzzer {
 
   // These tests require the environment variable JAZZER_FUZZ=1 to try new input arguments
 
-  @FuzzTest(maxDuration = "5m")
+  @FuzzTest(maxDuration = "2m")
   @SuppressWarnings("MathClampLong")
   void climb(FuzzedDataProvider data) {
     @Var long maximum = pickMaximum(data);

@@ -58,7 +58,7 @@ final class ReentrancyFuzzer {
 
   // These tests require the environment variable JAZZER_FUZZ=1 to try new input arguments
 
-  @FuzzTest(maxDuration = "5m")
+  @FuzzTest(maxDuration = "2m")
   void cache(FuzzedDataProvider data) throws InterruptedException {
     var worker = new AtomicReference<Thread>();
     var future = Threads.executor.submit(() -> {

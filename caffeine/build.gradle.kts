@@ -367,6 +367,12 @@ testing.suites {
           }
         }
         environment("JAZZER_FUZZ", "1")
+        // Jazzer prefers this to each fuzz test's maxDuration, e.g. -PfuzzDuration=1h
+        val fuzzDuration = providers.gradleProperty("fuzzDuration")
+        if (fuzzDuration.isPresent) {
+          inputs.property("fuzzDuration", fuzzDuration)
+          environment("JAZZER_MAX_DURATION", fuzzDuration.get())
+        }
         failFast = true
         forkEvery = 1
       }
