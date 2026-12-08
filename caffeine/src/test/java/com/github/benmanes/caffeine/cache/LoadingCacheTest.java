@@ -1054,6 +1054,9 @@ final class LoadingCacheTest {
     await().untilAsserted(() -> assertThat(coalesced.get()).isSameInstanceAs(future));
     assertThat(loads.get()).isEqualTo(1);
     future.complete(context.absentValue());
+
+    // Only the registering refresh completes the load, so it is recorded once
+    assertThat(context).stats().success(1).failures(0);
   }
 
   @ParameterizedTest

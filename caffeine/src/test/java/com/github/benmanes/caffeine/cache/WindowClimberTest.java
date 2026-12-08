@@ -925,6 +925,7 @@ final class WindowClimberTest {
     }
     assertThat(walkOf(density).isAudit).isTrue();
     density.anchor.held = true;
+    density.starvation.crashStreak = 1;
 
     @Var long walked = 2000 + climber.adjustment();
     for (int i = 0; i < PROBE_WALK_BUDGET; i++) {
@@ -938,6 +939,7 @@ final class WindowClimberTest {
     assertThat(walked).isNotEqualTo(2000);
     assertThat(density.auditClock.waitSamples).isEqualTo(AUDIT_WAIT_INITIAL);
     assertThat(density.starvation.rung).isEqualTo(1);
+    assertThat(density.starvation.crashStreak).isEqualTo(0);
 
     // the goal-validated position is the guard rail's anchor at once and the park holds it
     assertThat(density.anchor.window).isEqualTo(walked);

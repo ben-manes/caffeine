@@ -36,6 +36,7 @@ import static org.slf4j.event.Level.WARN;
 import java.lang.ref.WeakReference;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -228,13 +229,19 @@ final class SchedulerTest {
   void systemScheduler_cancel() {
     var executed = new AtomicBoolean();
     @Var Runnable command = () -> executed.set(true);
-    var future = Scheduler.systemScheduler().schedule(executor, command, 1, TimeUnit.DAYS);
+    @Var Future<?> future = Scheduler.systemScheduler()
+        .schedule(executor, command, 1, TimeUnit.DAYS);
 
     var signal = new WeakReference<>(command);
     command = null;
 
     assertThat(future.cancel(false)).isTrue();
+    var cancelled = new WeakReference<>(future);
+    future = null;
+
+    // The JDK's delayed task is removed, so nothing it holds outlives the cancel
     GcFinalization.awaitClear(signal);
+    GcFinalization.awaitClear(cancelled);
   }
 
   /* --------------- providers --------------- */

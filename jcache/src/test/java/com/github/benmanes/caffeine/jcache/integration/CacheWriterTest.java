@@ -39,6 +39,7 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.io.NotSerializableException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -248,6 +249,54 @@ final class CacheWriterTest {
     }
   }
 
+  @Test
+  void putAll_partialSuccess_writerError_storesNothing() throws IOException {
+    try (CloseableCacheWriter writer = Mockito.mock();
+         var fixture = jcacheFixture(writer)) {
+      // writeAll writes KEY_1 (removing it from the batch) then throws an Error, which propagates
+      // before the store loop, so the cache is left unchanged
+      var error = new AssertionError("writeAll");
+      doAnswer(invocation -> {
+        Collection<Cache.Entry<? extends Integer, ? extends Integer>> entries =
+            invocation.getArgument(0);
+        entries.removeIf(entry -> entry.getKey().equals(KEY_1));
+        throw error;
+      }).when(writer).writeAll(any());
+
+      var map = new HashMap<Integer, Integer>();
+      map.put(KEY_1, VALUE_1);
+      map.put(KEY_2, VALUE_2);
+
+      var thrown = assertThrows(AssertionError.class, () -> fixture.jcache().putAll(map));
+      assertThat(thrown).isSameInstanceAs(error);
+      assertThat(fixture.jcache().containsKey(KEY_1)).isFalse();
+      assertThat(fixture.jcache().containsKey(KEY_2)).isFalse();
+    }
+  }
+
+  @Test
+  void removeAll_partialSuccess_writerError_removesNothing() throws IOException {
+    try (CloseableCacheWriter writer = Mockito.mock();
+         var fixture = jcacheFixture(writer)) {
+      fixture.jcache().putAll(Map.of(KEY_1, VALUE_1, KEY_2, VALUE_2));
+
+      // deleteAll deletes KEY_1 (removing it from the batch) then throws an Error, which
+      // propagates before the removal loop, so the cache is left unchanged
+      var error = new AssertionError("deleteAll");
+      doAnswer(invocation -> {
+        Collection<?> keys = invocation.getArgument(0);
+        keys.remove(KEY_1);
+        throw error;
+      }).when(writer).deleteAll(any());
+
+      var thrown = assertThrows(AssertionError.class,
+          () -> fixture.jcache().removeAll(Set.of(KEY_1, KEY_2)));
+      assertThat(thrown).isSameInstanceAs(error);
+      assertThat(fixture.jcache().containsKey(KEY_1)).isTrue();
+      assertThat(fixture.jcache().containsKey(KEY_2)).isTrue();
+    }
+  }
+
   static Stream<Arguments> writerFailures() {
     // a checked exception may be thrown through the interface by another JVM language
     return Stream.of(
@@ -304,8 +353,9 @@ final class CacheWriterTest {
          var cache = fixture.cacheManager().createCache("non-serializable", config)) {
       // copyOf(value) fails before the writer runs, so a failed store-by-value putIfAbsent leaves
       // the write-through store untouched
-      assertThrows(CacheException.class,
+      var error = assertThrows(CacheException.class,
           () -> cache.putIfAbsent(KEY_1, new Object()));
+      assertThat(error).hasCauseThat().isInstanceOf(NotSerializableException.class);
       verifyNoInteractions(writer);
     }
   }
@@ -726,6 +776,28 @@ final class CacheWriterTest {
       cache.put(KEY_1, VALUE_1);
       doAnswer(invocation -> { throw new InterruptedException(); }).when(writer).write(any());
       doAnswer(invocation -> { throw new InterruptedException(); }).when(writer).writeAll(any());
+
+      // the writer's interruption is wrapped, so the thread's interrupt status must carry it
+      boolean interrupted;
+      try {
+        assertThrows(CacheException.class, () -> op.accept(cache));
+      } finally {
+        interrupted = Thread.interrupted();
+      }
+      assertThat(interrupted).isTrue();
+      assertThat(cache.get(KEY_1)).isEqualTo(VALUE_1);
+    }
+  }
+
+  @ParameterizedTest
+  @MethodSource("removalOps")
+  void removeOp_writerInterrupted_restoresInterruptStatus(Consumer<Cache<Integer, Integer>> op) {
+    CloseableCacheWriter writer = Mockito.mock();
+    try (var fixture = jcacheFixture(writer);
+         var cache = fixture.jcache()) {
+      cache.put(KEY_1, VALUE_1);
+      doAnswer(invocation -> { throw new InterruptedException(); }).when(writer).delete(any());
+      doAnswer(invocation -> { throw new InterruptedException(); }).when(writer).deleteAll(any());
 
       // the writer's interruption is wrapped, so the thread's interrupt status must carry it
       boolean interrupted;

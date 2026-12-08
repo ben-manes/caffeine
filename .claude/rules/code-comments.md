@@ -80,10 +80,12 @@ be self-contained: use descriptive topics and source/test references, not opaque
 local workspace contents.
 
 A test named as the pin for a rule must fail when the rule is broken. Show it with an ablation of
-the production code before citing it, and recheck the citation when the test changes. Audits close
-findings on these citations, so a pin that cannot fail closes the regression it names: one review
-found ten such citations across `design-decisions.md`, `ruled-out.md` and
-`jsr107-conformance.md`.
+the rule the document names, not of the test's own claim, before citing it, and recheck the
+citation when the test or the code it reaches changes. Audits close findings on these citations,
+so a pin that cannot fail closes the regression it names. A sweep from the documents found, in 25
+of 97 citing paragraphs, a cited test that passed with its rule broken or hung; two had gone blind
+when the test or the code under it changed (a test narrowed to strong keys, and a fuzzer whose
+synchronous caches the scans no longer reposition).
 
 ## Where the evidence goes
 

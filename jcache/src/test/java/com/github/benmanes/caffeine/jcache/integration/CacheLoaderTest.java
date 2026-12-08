@@ -190,8 +190,18 @@ final class CacheLoaderTest {
       Consumer<Cache<Integer, Integer>> operation, Set<Integer> keys) {
     ExpiryPolicy expiry = Mockito.mock(answer -> Duration.ETERNAL);
     CacheLoader<Integer, Integer> cacheLoader = Mockito.mock();
-    try (var fixture = jcacheFixture(expiry, cacheLoader);
+    var onCopy = new AtomicReference<Runnable>(() -> {});
+    var copier = new Copier() {
+      @Override public <T> T copy(T object, ClassLoader classLoader) {
+        if ((object instanceof Integer) && (((Integer) object) > 0)) {
+          onCopy.get().run();
+        }
+        return object;
+      }
+    };
+    try (var fixture = jcacheFixture(expiry, cacheLoader, copier);
          var cache = fixture.jcacheLoading()) {
+      onCopy.set(() -> fixture.ticker().advance(java.time.Duration.ofMillis(50)));
       when(cacheLoader.load(any())).thenAnswer(invocation -> {
         fixture.ticker().advance(java.time.Duration.ofMillis(100));
         throw new CacheLoaderException("load failed");
@@ -204,7 +214,7 @@ final class CacheLoaderTest {
 
       assertThat(getStatistics(cache).getCacheMisses()).isEqualTo(keys.size());
       assertThat(getStatistics(cache).getCacheHits()).isEqualTo(0L);
-      assertThat(getStatistics(cache).getAverageGetTime()).isEqualTo(0f);
+      assertThat(getStatistics(cache).getAverageGetTime()).isEqualTo(50_000f);
     }
   }
 
@@ -255,10 +265,16 @@ final class CacheLoaderTest {
         fixture.ticker().advance(java.time.Duration.ofMillis(100));
         return -1;
       });
+      when(cacheLoader.loadAll(anyIterable())).thenAnswer(invocation -> {
+        fixture.ticker().advance(java.time.Duration.ofMillis(100));
+        Iterable<Integer> loadedKeys = invocation.getArgument(0);
+        return Maps.toMap(loadedKeys, key -> -key);
+      });
       var nativeCache = (LoadingCache<Integer, Expirable<Integer>>)
           cache.unwrap(LoadingCache.class);
 
       assertThat(nativeCache.get(1)).isNotNull();
+      assertThat(nativeCache.getAll(Set.of(2, 3))).hasSize(2);
       assertThat(getStatistics(cache).getCacheGets()).isEqualTo(0L);
 
       assertThat(cache.get(1)).isEqualTo(-1);
@@ -575,6 +591,40 @@ final class CacheLoaderTest {
     }
   }
 
+  @Test
+  void reload_loaderInterrupted_restoresInterruptStatus() {
+    // A failed refresh keeps the entry, so with a direct executor the reader's interrupt status is
+    // the only trace of the interrupted reload
+    ExpiryPolicy expiry = Mockito.mock(answer -> Duration.ETERNAL);
+    CacheLoader<Integer, Integer> loader = Mockito.mock();
+    when(loader.load(1)).thenReturn(-1).thenAnswer(invocation -> {
+      throw new InterruptedException();
+    });
+    try (var fixture = JCacheFixture.builder()
+        .loading(config -> {
+          config.setReadThrough(true);
+          config.setCacheLoaderFactory(() -> loader);
+          config.setExpiryPolicyFactory(() -> expiry);
+          config.setExecutorFactory(MoreExecutors::directExecutor);
+          config.setRefreshAfterWrite(OptionalLong.of(TimeUnit.MINUTES.toNanos(1)));
+        }).build();
+        var cache = fixture.jcacheLoading()) {
+      assertThat(cache.get(1)).isEqualTo(-1);
+      fixture.ticker().advance(java.time.Duration.ofMinutes(2));
+
+      boolean interrupted;
+      Integer value;
+      try {
+        value = cache.get(1);
+      } finally {
+        interrupted = Thread.interrupted();
+      }
+      assertThat(interrupted).isTrue();
+      assertThat(value).isEqualTo(-1);
+      verify(loader, Mockito.times(2)).load(1);
+    }
+  }
+
   @ParameterizedTest
   @MethodSource("readOperations")
   void reload_expired_doesNotLoad(Consumer<Cache<Integer, Integer>> operation, Set<Integer> keys) {
@@ -861,6 +911,29 @@ final class CacheLoaderTest {
       when(expiry.getExpiryForCreation()).thenThrow(IllegalStateException.class);
       when(cacheLoader.load(any())).thenReturn(-1);
       assertThat(fixture.jcacheLoading().get(1)).isEqualTo(-1);
+    }
+  }
+
+  @Test
+  void load_expiryInterrupted_restoresInterruptStatus() {
+    // An interrupted creation expiry falls back to the default without failing the load, so the
+    // thread's interrupt status is the only trace of the interruption
+    ExpiryPolicy expiry = Mockito.mock(answer -> Duration.ZERO);
+    CacheLoader<Integer, Integer> cacheLoader = Mockito.mock();
+    try (var fixture = jcacheFixture(expiry, cacheLoader)) {
+      when(expiry.getExpiryForCreation()).thenAnswer(invocation -> {
+        throw new InterruptedException();
+      });
+      when(cacheLoader.load(any())).thenReturn(-1);
+      boolean interrupted;
+      Integer value;
+      try {
+        value = fixture.jcacheLoading().get(1);
+      } finally {
+        interrupted = Thread.interrupted();
+      }
+      assertThat(interrupted).isTrue();
+      assertThat(value).isEqualTo(-1);
     }
   }
 

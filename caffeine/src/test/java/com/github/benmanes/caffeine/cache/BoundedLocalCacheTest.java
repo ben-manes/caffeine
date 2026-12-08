@@ -3623,7 +3623,14 @@ final class BoundedLocalCacheTest {
     probes.set(0);
     var value = localCache.getIfPresent(Int.valueOf(1), /* recordStats= */ false);
     assertThat(value).isSameInstanceAs(future);
-    return probes.get();
+    int hitProbes = probes.getAndSet(0);
+
+    // the computeIfAbsent fast path's hit probes only where it consumes the answer too
+    var computed = localCache.computeIfAbsent(Int.valueOf(1),
+        key -> { throw new AssertionError(); }, /* recordStats= */ false, /* recordLoad= */ false);
+    assertThat(computed).isSameInstanceAs(future);
+    assertThat(probes.get()).isEqualTo(hitProbes);
+    return hitProbes;
   }
 
   @ParameterizedTest
@@ -4469,6 +4476,7 @@ final class BoundedLocalCacheTest {
     assertThat(cache.estimatedSize()).isEqualTo(residents);
     assertThat((long) local.frequencySketch().sampleSize).isLessThan(local.maximum());
     assertThat(local.windowMaximum()).isEqualTo(windowMaximum);
+    assertThat(cache).isValid();
   }
 
   @Test
@@ -6325,6 +6333,26 @@ final class BoundedLocalCacheTest {
     // A weigher throw aborts the creation without installing a value, unlike a clean value or null
     // return. Since nothing was mutated and an independent in-flight refresh may still populate the
     // absent key, the refresh is preserved (not discarded like remap's completion-path self-clean).
+    assertThrows(IllegalStateException.class, () ->
+        cache.doComputeIfAbsent(context.absentKey(), keyRef,
+            key -> context.absentValue(), new ComputeContext<>(), /* recordStats= */ false));
+
+    assertThat(cache.refreshes()).containsKey(keyRef);
+    cache.refreshes().remove(keyRef); // the artificial token has no completion to self-clean it
+  }
+
+  @ParameterizedTest
+  @CacheSpec(population = Population.EMPTY, keys = ReferenceType.STRONG,
+      expiry = CacheExpiry.MOCKITO, expiryTime = Expire.ONE_MINUTE)
+  void computeIfAbsent_absent_expiryThrows_keepsRefresh(
+      BoundedLocalCache<Int, Int> cache, CacheContext context) {
+    when(requireNonNull(context.expiry()).expireAfterCreate(any(), any(), anyLong()))
+        .thenThrow(new IllegalStateException("expiry failure"));
+    var keyRef = cache.nodeFactory.newReferenceKey(context.absentKey(), cache.keyReferenceQueue());
+    var future = new CompletableFuture<Int>();
+    cache.refreshes().put(keyRef, future);
+
+    // An expiry throw aborts the creation like a weigher throw, so the refresh is preserved
     assertThrows(IllegalStateException.class, () ->
         cache.doComputeIfAbsent(context.absentKey(), keyRef,
             key -> context.absentValue(), new ComputeContext<>(), /* recordStats= */ false));
