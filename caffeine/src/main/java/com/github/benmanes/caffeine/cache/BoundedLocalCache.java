@@ -925,8 +925,10 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     var last = requireNonNull(accessOrderDeque.peekLast());
     for (var node = head; (node != null) && (remaining > 0);) {
       var next = (node == last) ? null : node.getNextInAccessOrder();
-      if ((now - node.getAccessTime()) < duration) {
-        if (isComputingAsync(node.getValue())) {
+      long accessTime = node.getAccessTime();
+      if ((now - accessTime) < duration) {
+        if (isComputingAsync(node.getValue())
+            || (isAsync && ((accessTime - now) > MAXIMUM_EXPIRY))) {
           accessOrderDeque.moveToBack(node);
           node = next;
           continue;
@@ -963,11 +965,14 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     var last = requireNonNull(writeOrderDeque().peekLast());
     for (var node = head; (node != null) && (remaining > 0);) {
       var next = (node == last) ? null : node.getNextInWriteOrder();
-      if ((now - node.getWriteTime()) < duration) {
+      long writeTime = node.getWriteTime();
+      if ((now - writeTime) < duration) {
         boolean stalePosition = (next != null)
-            && ((last.getWriteTime() - node.getWriteTime()) < 0)
+            && ((last.getWriteTime() - writeTime) < 0)
             && ((now - next.getWriteTime()) >= duration);
-        if (stalePosition || isComputingAsync(node.getValue())) {
+        if (stalePosition
+            || isComputingAsync(node.getValue())
+            || (isAsync && ((writeTime - now) > MAXIMUM_EXPIRY))) {
           writeOrderDeque().moveToBack(node);
           node = next;
           continue;
