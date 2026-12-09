@@ -16,7 +16,8 @@ Each action names the code it models:
                for a getAll proxy that its caller completed early, once the bulk load ends.
   Tick         The ticker advances.
   Maintenance  Drains the write buffer (the reorders), then runs expireAfterAccessEntries or
-               expireAfterWriteEntries.
+               expireAfterWriteEntries. Pending reorders may run in any order, since handlers
+               mutate timestamps before publishing their UpdateTasks to the write buffer.
 
 isComputingAsync is !Async.isReady: an incomplete, failed or null future counts as computing,
 and a ready value does not, though its node keeps the sentinel until Handle.
@@ -24,13 +25,24 @@ and a ready value does not, though its node keeps the sentinel until Handle.
 Reaped is the delayed reaping that design-decisions.md (Expiration) accepts: after a scan, an
 expired entry remains only behind a live entry with a real deadline.
 
-Not modeled: reads and their lossy reorders (a deferral that Reaped allows), the expiration
-budget, re-entrant callbacks (ReentrancyFuzzer searches those), and a handler that runs within
-a scan step (each order of the two is covered).
+Maintenance is one atomic action. In the absence of concurrent changes and re-entrant callbacks,
+the snapshot walk below matches the code's restart from the deque head after an eviction: any
+rotated nodes are behind the captured last node, so the head is the next unvisited snapshot node.
+This covers a completion before or after a whole scan, not completion interleaved within it.
 
-AsyncExpiry-access.cfg and AsyncExpiry-write.cfg must pass. The -2035 configs restore the scans
-before #2035's fix and must fail. Each takes seconds at 3 keys, MaxTime 3 and Duration 2; the
-passing pair also held at 4 keys, MaxTime 5 and Duration 3 (25M states, about 2 minutes each).
+Not modeled: reads and their lossy reorders (a deferral that Reaped allows), the expiration
+budget, re-entrant callbacks (ReentrancyFuzzer searches those), replacement of present mappings,
+refresh registration, variable expiration, a duration changed through Policy, callback failures,
+or concurrent metadata changes during a scan. Without reads or a changing Duration an unfinalized
+entry keeps its sentinel, so Handle always finalizes, and the spec cannot reach a finalization
+that finds its entry expired. Clock arithmetic is unbounded integer arithmetic; the configs keep
+MaxTime below ASYNC - MAXEXP so the sentinel remains recognizable throughout the run.
+
+AsyncExpiry-access.cfg and AsyncExpiry-write.cfg check 3 keys, MaxTime 3 and Duration 2.
+The -clock configs widen MaxTime to 5 and Duration to 3; the -wide configs also use 4 keys.
+These checks must pass. The -2035 configs restore the scans before #2035's fix and must fail.
+All key bounds are below the source's EXPIRATION_THRESHOLD of 1000, so the omitted budget
+cannot truncate a modeled scan. These are finite safety checks, with no fairness assumption.
 *)
 EXTENDS Integers, Sequences, FiniteSets
 
@@ -62,6 +74,12 @@ Expired(k) == (now - ts[k]) >= Duration
 
 Remove(d, k) == SelectSeq(d, LAMBDA x : x # k)
 MoveToBack(d, k) == Append(Remove(d, k), k)
+
+\* UpdateTasks reorder in queue publication order, which need not match deque or Handle order.
+RECURSIVE Reorderings(_)
+Reorderings(pending) ==
+  IF pending = {} THEN {<< >>}
+  ELSE UNION { {Append(s, k) : s \in Reorderings(pending \ {k})} : k \in pending }
 
 Init == /\ now = 0
         /\ deque = << >>
@@ -141,8 +159,8 @@ ScanWrite(s, d, gone, last) ==
             ELSE ScanWrite(Tail(s), Remove(d, k), gone \cup {k}, last)
 
 Maintenance ==
-  LET d1 == SelectSeq(deque, LAMBDA x : x \notin reorder)
-              \o SelectSeq(deque, LAMBDA x : x \in reorder)
+  \E updates \in Reorderings(reorder) :
+  LET d1 == SelectSeq(deque, LAMBDA x : x \notin reorder) \o updates
       r == IF d1 = << >> THEN [d |-> d1, gone |-> {}]
            ELSE IF Order = "access" THEN ScanAccess(d1, d1, {})
            ELSE ScanWrite(d1, d1, {}, d1[Len(d1)])

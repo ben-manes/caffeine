@@ -57,6 +57,10 @@ production:
 Before assigning `high` or `critical`, re-run the witness with the defaults a user gets: the
 system ticker and the common pool. If the impact depends on harness effects absent from the
 claimed user configuration, identify those effects and do not attribute them to that configuration.
+On JDK 25.0.0 to 25.0.2 the common pool's own timers can fire late once ten are pending
+(JDK-8370887, fixed in 25.0.3 and 26), so a witness that times a pacer fire or an `EXPIRED`
+notification under `Scheduler.systemScheduler()` runs on another JDK, or judges by the cache's
+state rather than by wall-clock lateness.
 A mechanism that is real and an impact that is reachable are two separate claims, and the second
 is the one severity encodes.
 

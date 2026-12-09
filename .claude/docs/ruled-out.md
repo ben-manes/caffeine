@@ -541,9 +541,12 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
   task is not lost: `scheduleAfterWrite` runs after `offer` returns and re-arms. Where a
   weak-memory interleaving defeats that re-arm (the IDLE strand below), the task waits in the
   buffer for the next write, `cleanUp`, or a read that fills a stripe.
-- `clear()`'s write-buffer drain loop being unbounded under `evictionLock`. Its `AddTask`s can
-  accumulate sample observations without `climb`, so sample counters have no all-history bound;
-  no practical long-counter overflow or impact was established.
+- `clear()`'s write-buffer drain loop being unbounded under `evictionLock`. It limits itself:
+  every iteration applies a pending write, producers slower than the drain let the buffer empty,
+  and faster ones fill it, when `afterWrite`'s inline assist blocks each of them on the lock that
+  `clear()` holds. Thirteen writers making about 2.4 million puts left `clear()` returning in 30 to
+  90 ms. Its `AddTask`s can accumulate sample observations without `climb`, so sample counters
+  have no all-history bound; no practical long-counter overflow or impact was established.
 - The write buffer's backpressure is a capacity limit, not a CAS.
 - The constructor's read-buffer and access-policy conditions not naming `expiresVariable()`.
   Variable expiry shares the `A` classes with access expiry, and their `expiresAfterAccess()`
@@ -691,10 +694,13 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
   passes over that writer's slot, so the exit swap settles `IDLE` with the task buffered. It is the
   executor-run maintenance task's route to the same end state and heals the same way; jcstress
   reached it on aarch64 at about two per million racing pairs, where the direct `cleanUp` route
-  measured about four per ten thousand. Two unmeasured routes the JMM permits end the same way or
+  measured about four per ten thousand. Three unmeasured routes the JMM permits end the same way or
   milder: `scheduleDrainBuffers`' blind `PROCESSING_TO_IDLE` store erasing a `REQUIRED` that a
-  writer set after the store's status read, and `rescheduleCleanUpIfIncomplete`'s post-unlock
-  opaque read missing a writer's `REQUIRED`, which stays `REQUIRED` for the next read or write.
+  writer set after the store's status read; its opaque pre-check returning on a stale processing
+  status, reached from `scheduleAfterWrite`'s `REQUIRED` arm and after its `IDLE` swap; and
+  `rescheduleCleanUpIfIncomplete`'s post-unlock opaque read missing a writer's `REQUIRED`, which
+  stays `REQUIRED` for the next read or write. The rates are aarch64's. x86 permits the strand
+  too, since TSO lets the producer's slot store drain after its status load.
 - Weak key identity semantics. Historical cleared-reference aliasing was harmless to the
   interner's uniform values; cleared references now compare equal only to themselves. See
   [refresh internals](design-decisions.md#refresh-internals).

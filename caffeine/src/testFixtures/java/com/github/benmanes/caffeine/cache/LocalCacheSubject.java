@@ -30,7 +30,6 @@ import static com.google.common.truth.Truth.assertThat;
 import static java.util.Objects.requireNonNull;
 
 import java.lang.ref.Reference;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -39,6 +38,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 import org.jspecify.annotations.Nullable;
 
@@ -196,7 +196,12 @@ public final class LocalCacheSubject extends Subject {
       long end = System.nanoTime() + remainingNanos;
       try {
         if (bounded.evictionLock.tryLock(remainingNanos, TimeUnit.NANOSECONDS)) {
-          bounded.evictionLock.unlock();
+          try {
+            maintain(bounded);
+          } finally {
+            bounded.evictionLock.unlock();
+            bounded.rescheduleCleanUpIfIncomplete();
+          }
         } else {
           failWithActual("Maintenance lock cannot be acquired", bounded.evictionLock);
         }
@@ -210,6 +215,7 @@ public final class LocalCacheSubject extends Subject {
     if (bounded.evicts()) {
       bounded.evictionLock.lock();
       try {
+        maintain(bounded);
         check("weightedSize()").that(bounded.weightedSize()).isAtMost(bounded.maximum());
         check("windowWeightedSize()").that(bounded.windowWeightedSize())
             .isAtMost(bounded.windowMaximum());
@@ -219,6 +225,7 @@ public final class LocalCacheSubject extends Subject {
         checkHillClimber(bounded);
       } finally {
         bounded.evictionLock.unlock();
+        bounded.rescheduleCleanUpIfIncomplete();
       }
     }
 
@@ -235,6 +242,17 @@ public final class LocalCacheSubject extends Subject {
         checkNode(bounded, entry.getValue());
       }
     }
+  }
+
+  /**
+   * Runs the maintenance pass that a thread taking the eviction lock owes the cache, which the
+   * caller follows with a reschedule once it releases the lock, as the cache's own lock holders do.
+   * A maintenance task that finds a thread waiting for the lock defers to it, and a write whose
+   * submission lost the lock to the holder waits for later activity, so a holder that only reads
+   * would strand both.
+   */
+  private static void maintain(BoundedLocalCache<?, ?> bounded) {
+    bounded.cleanUp();
   }
 
   private <K, V> void checkFrequencySketch(BoundedLocalCache<K, V> bounded) {
@@ -327,6 +345,7 @@ public final class LocalCacheSubject extends Subject {
   private static <K, V> boolean doesTimerWheelMatch(BoundedLocalCache<K, V> bounded) {
     bounded.evictionLock.lock();
     try {
+      maintain(bounded);
       var seen = Collections.newSetFromMap(new IdentityHashMap<>(bounded.size()));
       for (int i = 0; i < bounded.timerWheel().wheel.length; i++) {
         for (int j = 0; j < bounded.timerWheel().wheel[i].length; j++) {
@@ -343,79 +362,97 @@ public final class LocalCacheSubject extends Subject {
       return (bounded.size() == seen.size());
     } finally {
       bounded.evictionLock.unlock();
+      bounded.rescheduleCleanUpIfIncomplete();
     }
   }
 
   private <K, V> void checkEvictionDeque(BoundedLocalCache<K, V> bounded) {
     if (bounded.evicts()) {
-      long mainProbation = bounded.weightedSize()
-          - bounded.windowWeightedSize() - bounded.mainProtectedWeightedSize();
-      var checks = List.of(
-          new DequeCheck<>("window", bounded.windowWeightedSize(),
-              bounded.accessOrderWindowDeque(), Node.WINDOW),
-          new DequeCheck<>("probation", mainProbation,
-              bounded.accessOrderProbationDeque(), Node.PROBATION),
-          new DequeCheck<>("protected", bounded.mainProtectedWeightedSize(),
-              bounded.accessOrderProtectedDeque(), Node.PROTECTED));
-      checkLinks(bounded, checks);
+      checkLinks(bounded, () -> {
+        long mainProbation = bounded.weightedSize()
+            - bounded.windowWeightedSize() - bounded.mainProtectedWeightedSize();
+        return List.of(
+            new DequeCheck<>("window", bounded.windowWeightedSize(),
+                bounded.accessOrderWindowDeque(), Node.WINDOW),
+            new DequeCheck<>("probation", mainProbation,
+                bounded.accessOrderProbationDeque(), Node.PROBATION),
+            new DequeCheck<>("protected", bounded.mainProtectedWeightedSize(),
+                bounded.accessOrderProtectedDeque(), Node.PROTECTED));
+      });
       check("accessOrderWindowDeque()").about(deque())
           .that(bounded.accessOrderWindowDeque()).isValid();
       check("accessOrderProbationDeque()").about(deque())
           .that(bounded.accessOrderProbationDeque()).isValid();
     } else if (bounded.expiresAfterAccess()) {
-      checkLinks(bounded, List.of(new DequeCheck<>("window",
+      checkLinks(bounded, () -> List.of(new DequeCheck<>("window",
           bounded.estimatedSize(), bounded.accessOrderWindowDeque(), Node.WINDOW)));
       check("accessOrderWindowDeque()").about(deque())
           .that(bounded.accessOrderWindowDeque()).isValid();
     }
 
     if (bounded.expiresAfterWrite()) {
-      long expectedSize = bounded.evicts() ? bounded.weightedSize() : bounded.estimatedSize();
-      checkLinks(bounded, List.of(
-          new DequeCheck<>("writeOrder", expectedSize, bounded.writeOrderDeque(), NO_QUEUE_TYPE)));
+      checkLinks(bounded, () -> List.of(new DequeCheck<>("writeOrder",
+          bounded.evicts() ? bounded.weightedSize() : bounded.estimatedSize(),
+          bounded.writeOrderDeque(), NO_QUEUE_TYPE)));
       check("writeOrderDeque()").about(deque())
           .that(bounded.writeOrderDeque()).isValid();
     }
   }
 
-  private <K, V> void checkLinks(BoundedLocalCache<K, V> bounded, List<DequeCheck<K, V>> checks) {
+  /**
+   * Checks the deques against expectations read under the same hold of the eviction lock as the
+   * scan, after its maintenance pass, since that pass can evict entries (such as those whose weak
+   * keys were collected) and so change what is expected.
+   */
+  private <K, V> void checkLinks(BoundedLocalCache<K, V> bounded,
+      Supplier<List<DequeCheck<K, V>>> checks) {
     if (!doLinksMatch(bounded, checks)) {
       await().pollInSameThread().until(() -> doLinksMatch(bounded, checks));
     }
 
-    @Var int totalSize = 0;
-    @Var long totalWeightedSize = 0;
-    Set<Node<K, V>> seen = Collections.newSetFromMap(
-        new IdentityHashMap<>(bounded.size()));
-    for (var dequeCheck : checks) {
-      long weightedSize = scanLinks(bounded, dequeCheck, seen);
-      check("%s: %s in %s", dequeCheck.name, dequeCheck.deque, bounded.data)
-          .that(weightedSize).isEqualTo(dequeCheck.expectedWeight);
-      totalSize += dequeCheck.deque.size();
-      totalWeightedSize += weightedSize;
-    }
-    check("linkSize").withMessage("cache.size() != links").that(bounded).hasSize(seen.size());
-    check("totalSize").withMessage("cache.size() == deque.size()").that(bounded).hasSize(totalSize);
+    bounded.evictionLock.lock();
+    try {
+      maintain(bounded);
+      @Var int totalSize = 0;
+      @Var long totalWeightedSize = 0;
+      Set<Node<K, V>> seen = Collections.newSetFromMap(
+          new IdentityHashMap<>(bounded.size()));
+      for (var dequeCheck : checks.get()) {
+        long weightedSize = scanLinks(bounded, dequeCheck, seen);
+        check("%s: %s in %s", dequeCheck.name, dequeCheck.deque, bounded.data)
+            .that(weightedSize).isEqualTo(dequeCheck.expectedWeight);
+        totalSize += dequeCheck.deque.size();
+        totalWeightedSize += weightedSize;
+      }
+      check("linkSize").withMessage("cache.size() != links").that(bounded).hasSize(seen.size());
+      check("totalSize").withMessage("cache.size() == deque.size()")
+          .that(bounded).hasSize(totalSize);
 
-    if (bounded.evicts()) {
-      check("linkWeight").withMessage("weightedSize != link weights")
-          .that(totalWeightedSize).isEqualTo(bounded.weightedSize());
-      check("nonNegativeWeight").that(totalWeightedSize).isAtLeast(0);
+      if (bounded.evicts()) {
+        check("linkWeight").withMessage("weightedSize != link weights")
+            .that(totalWeightedSize).isEqualTo(bounded.weightedSize());
+        check("nonNegativeWeight").that(totalWeightedSize).isAtLeast(0);
+      }
+    } finally {
+      bounded.evictionLock.unlock();
+      bounded.rescheduleCleanUpIfIncomplete();
     }
   }
 
   private <K, V> boolean doLinksMatch(BoundedLocalCache<K, V> bounded,
-      Collection<DequeCheck<K, V>> checks) {
+      Supplier<List<DequeCheck<K, V>>> checks) {
     bounded.evictionLock.lock();
     try {
+      maintain(bounded);
       Set<Node<K, V>> seen = Collections.newSetFromMap(
           new IdentityHashMap<>(bounded.size()));
-      for (var dequeCheck : checks) {
+      for (var dequeCheck : checks.get()) {
         scanLinks(bounded, dequeCheck, seen);
       }
       return (bounded.size() == seen.size());
     } finally {
       bounded.evictionLock.unlock();
+      bounded.rescheduleCleanUpIfIncomplete();
     }
   }
 
