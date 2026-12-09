@@ -1356,15 +1356,17 @@ the note that fits `CacheLoader.reload` and `evictionListener` would be noise on
 either, since `expireAfterUpdate` and `expireAfterRead` read the node's variable time under it and
 the compute-path invocations need the atomic context.
 
-**A `Policy` ordering snapshot or `setMaximum` inside an atomic scope re-enters maintenance on any
-executor.** Both take `evictionLock` and run a maintenance cycle, and `Cache.policy()` forbids
-policy operations within another operation's atomic scope. The eviction listener runs while its
-victim is still linked and counted, so a nested cycle there evicts the same victim again, through
-the reentrant lock, until `StackOverflowError`: one due eviction became 407, and the drifted
-counters let a `maximumSize(2)` cache hold 407 entries. From a remapping function the nested cycle
-corrupts the bin like an inline eviction (see *No recursive computations*) or deadlocks against
-maintenance. Not guarded: a held-lock check in `snapshot` would miss the listener's `cleanUp()`
-and the remapping-function arms.
+**A `Policy` ordering snapshot, `setMaximum`, or a fixed duration's `setExpiresAfter` inside an
+atomic scope re-enters maintenance on any executor.** Each takes `evictionLock` and runs a
+maintenance cycle, and `Cache.policy()` forbids policy operations within another operation's atomic
+scope. The eviction listener runs while its victim is still linked and counted, so a nested cycle
+there evicts the same victim again, through the reentrant lock, until `StackOverflowError`: one due
+eviction became 407, and the drifted counters let a `maximumSize(2)` cache hold 407 entries. From a
+remapping function the nested cycle corrupts the bin like an inline eviction (see *No recursive
+computations*) or deadlocks against maintenance: the computation holds its bin while it waits for
+`evictionLock`, and a cycle on another thread holds the lock while it waits for that bin. Not
+guarded: a held-lock check in `snapshot` would miss the listener's `cleanUp()` and the
+remapping-function arms.
 
 **`clear()`/`invalidateAll()` do not wait for an in-flight `computeIfAbsent` insert.** The insert
 is invisible to `clear()`'s `data.values()` snapshot (the CHM Traverser skips the in-flight
@@ -1745,7 +1747,7 @@ the queued task keeps that future for its full delay. Revisit when the JDK basel
 21 one future suffices (`completeOnTimeout`, with the task chained by `thenRunAsync`), and from 25
 `ForkJoinPool.commonPool().schedule` returns a cancellable future.
 
-**The system scheduler has three accepted consequences.** A cache that is dropped leaves its
+**The system scheduler has four accepted consequences.** A cache that is dropped leaves its
 pending timer queued until it fires. The cache is held weakly and remains collectable, but a
 process that churns caches with long expiries keeps about churn rate times remaining delay of
 those timers. The timer submits the task from the JDK's shared delay thread, so with a direct
@@ -1754,7 +1756,13 @@ other `orTimeout`, `completeOnTimeout` and `delayedExecutor` task in the JVM unt
 rejection at fire time loses that cycle only: the returned future is complete before the
 submission, so the next re-arm schedules normally, and the rejection is dropped in the timer's
 discarded stage. The `executor(Executor)` javadoc warns that an executor "that discards tasks or
-never runs them may experience non-deterministic behavior."
+never runs them may experience non-deterministic behavior." On JDK 25.0.0 to 25.0.2 the cancel's
+removal of the JDK task can trigger JDK-8370887: a removal from the interior of the common pool's
+delay heap only sifts down, so once ten timers are pending an earlier one can fire with a later
+one, and it may be any timer in the JVM. With ten caches on `systemScheduler()` and one
+invalidated, another cache's entry due at 4 s was notified at 20 s on 25.0.0 and 25.0.1, and on
+time on 26. The JDK fixed it in 25.0.3 and 26, so it is accepted rather than worked around (see
+ruled-out, *Core*).
 
 **`rescheduleCleanUpIfIncomplete` piggybacks an already-scheduled pacer fire, by design.** Its
 immediate resubmission is limited to `executor == ForkJoinPool.commonPool()`, since it cannot tell a
@@ -1786,21 +1794,39 @@ the delay costs a late `COLLECTED` notification rather than a stale read, while 
 half (a weak key's value, or a weak or soft value's key, node and table slot) stays reachable until
 a cycle polls it. A GC schedules no maintenance, `cleanUp()` polls at most `REFERENCE_THRESHOLD + 1`
 references per queue per call, and a cache with only reference collection has no pacer even with a
-`Scheduler`. The shape is a *write-buffer* backlog (`drainWriteBuffer`'s `WRITE_BUFFER_MAX` cap,
-reached only when a concurrent writer refills during the drain, or its `relaxedPoll` passing over a
-slot a producer has not published) on a cache whose next expiration is distant, that then goes idle:
-the buffered policy tasks — LRU/weight bookkeeping over CHM mappings
-that are *already committed and visible* — wait for that distant fire or any later write /
-read-stripe / `cleanUp`. If the pass over an unpublished slot instead settles `IDLE` (the accepted
-weak-memory strand) while no other entry is expiring, no fire is pending, and only a later operation
-drains the task. Worst observable is a transient over-`maximumSize` on an idle cache, the
-documented async-eviction contract — plus, under *variable* expiry, a deferred **expiration
-notification**: an entry whose `AddTask` is still buffered is not yet in the timer wheel, so it was
-invisible to the `getExpirationDelay` that armed the pending fire, and its removal listener waits
-for that fire (which can exceed the entry's own TTL, since the armed time came from the
-policy-visible entries) or the next cache operation. Reads stay correct throughout — lazy
+`Scheduler`. The shape is a *write-buffer* backlog on a cache whose next expiration is distant, that
+then goes idle. It forms when a write is published after a cycle's drain, so the cycle exits
+`REQUIRED`; when a `Policy` snapshot holds the lock across the user's function, so every write made
+meanwhile loses `tryLock`; when a stale copy's empty drain precedes a burst; at `drainWriteBuffer`'s
+`WRITE_BUFFER_MAX` cap, reached only when a concurrent writer refills during the drain; and when its
+`relaxedPoll` passes over a slot a producer has not published. The buffered policy tasks, LRU and
+weight bookkeeping over CHM mappings that are *already committed and visible*, wait for that
+distant fire or any later write, read-stripe or `cleanUp`. Audit witnesses on custom executors
+measured the transient at a few in a thousand isolated write pairs spaced within 300 µs, 0.5-3% of
+burst endings on a warm JVM, 5-8% on a cold JVM or a same-thread executor, and 0.085-0.145% of
+ten-put bursts after a `cleanUp()`; none on the default executor. If the pass over an unpublished
+slot instead settles `IDLE` (the accepted weak-memory strand) while no other entry is expiring, no
+fire is pending, and only a later operation drains the task. Worst observable is a transient
+over-`maximumSize` on an idle cache, the documented async-eviction contract — plus, under *variable*
+expiry, a deferred **expiration notification**: an entry whose `AddTask` is still buffered is not
+yet in the timer wheel, so it was invisible to the `getExpirationDelay` that armed the pending fire,
+and its removal listener waits for that fire (which can exceed the entry's own TTL, since the armed
+time came from the policy-visible entries) or the next cache operation. An async load that completes
+during a cycle parks its `UpdateTask` the same way, and when every other entry is in flight the
+armed fire is the timer wheel's top bucket: with `systemScheduler()` and a custom executor a witness
+measured 12.6 hours, and the span allows up to 6.5 days. Reads stay correct throughout — lazy
 `hasExpired` gates every read. Best-effort amortized maintenance; don't drop the gate to force a ~1s
-reschedule (it churns the distant fire's cancel+reschedule for a narrow, self-healing transient).
+reschedule (it churns the distant fire's cancel+reschedule for a self-healing transient).
+
+**A fixed duration's setter runs maintenance rather than riding the gate.** `setExpiresAfter` on
+`expireAfterAccess` or `expireAfterWrite` stores the duration and runs `maintenance` under
+`evictionLock`, then reschedules, as `setMaximum` does. Calling only `scheduleAfterWrite` met the
+gate whenever a cycle or a `Policy` snapshot held the lock, so a shortened duration took effect at
+the old duration's fire: entries it had already expired stayed resident and unnotified until then or
+the next operation. The call is administrative, so the pass costs no churn. Taking the lock gives
+the setters `setMaximum`'s restriction: one called within a computation can deadlock against a cycle
+waiting on that computation's bin, which `Cache.policy()` forbids (see *ConcurrentHashMap
+Constraints*). Pinned by `ExpirationTest.setExpiresAfter_duringSnapshot_expiresAtOnce`.
 
 **Without a `Scheduler`, maintenance is amortized onto callers, by design.** The immediate
 re-arm in `rescheduleCleanUpIfIncomplete` is restricted to `commonPool` because any other

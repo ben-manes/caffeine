@@ -3040,6 +3040,7 @@ final class BoundedLocalCacheTest {
   @CacheSpec(compute = Compute.SYNC, implementation = Implementation.Caffeine,
       population = Population.EMPTY, expireAfterAccess = Expire.FOREVER)
   void evict_resurrect_expireAfterAccess(Cache<Int, Int> cache, CacheContext context) {
+    var localCache = asBoundedLocalCache(cache);
     var started = new AtomicBoolean();
     var writing = new AtomicBoolean();
     var evictor = new AtomicReference<@Nullable Thread>();
@@ -3057,7 +3058,10 @@ final class BoundedLocalCacheTest {
       writing.set(true);
       var owner = Thread.currentThread();
       await().until(() -> isBlockedBy(evictor.get(), owner));
-      cache.policy().expireAfterAccess().orElseThrow().setExpiresAfter(Duration.ofHours(1));
+
+      // Stored directly, as a policy setter would wait for the evictor's cycle and must not be
+      // called within a computation
+      localCache.setExpiresAfterAccessNanos(Duration.ofHours(1).toNanos());
       return v;
     });
 
@@ -3070,6 +3074,7 @@ final class BoundedLocalCacheTest {
   @CacheSpec(compute = Compute.SYNC, implementation = Implementation.Caffeine,
       population = Population.EMPTY, expireAfterWrite = Expire.FOREVER)
   void evict_resurrect_expireAfterWrite(Cache<Int, Int> cache, CacheContext context) {
+    var localCache = asBoundedLocalCache(cache);
     var started = new AtomicBoolean();
     var writing = new AtomicBoolean();
     var evictor = new AtomicReference<@Nullable Thread>();
@@ -3087,7 +3092,10 @@ final class BoundedLocalCacheTest {
       await().untilTrue(started);
       var owner = Thread.currentThread();
       await().until(() -> isBlockedBy(evictor.get(), owner));
-      cache.policy().expireAfterWrite().orElseThrow().setExpiresAfter(Duration.ofHours(1));
+
+      // Stored directly, as a policy setter would wait for the evictor's cycle and must not be
+      // called within a computation
+      localCache.setExpiresAfterWriteNanos(Duration.ofHours(1).toNanos());
       return v;
     });
 

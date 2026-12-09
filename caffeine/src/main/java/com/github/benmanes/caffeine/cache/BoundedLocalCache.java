@@ -4640,8 +4640,14 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
       }
       @Override public void setExpiresAfter(long duration, TimeUnit unit) {
         requireArgument(duration >= 0, "duration cannot be negative: %s %s", duration, unit);
-        cache.setExpiresAfterAccessNanos(unit.toNanos(duration));
-        cache.scheduleAfterWrite();
+        cache.evictionLock.lock();
+        try {
+          cache.setExpiresAfterAccessNanos(unit.toNanos(duration));
+          cache.maintenance(/* ignored */ null);
+        } finally {
+          cache.evictionLock.unlock();
+          cache.rescheduleCleanUpIfIncomplete();
+        }
       }
       @Override public Map<K, V> oldest(int limit) {
         return oldest(new SizeLimiter<>(Math.min(limit, cache.size()), limit));
@@ -4685,8 +4691,14 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
       }
       @Override public void setExpiresAfter(long duration, TimeUnit unit) {
         requireArgument(duration >= 0, "duration cannot be negative: %s %s", duration, unit);
-        cache.setExpiresAfterWriteNanos(unit.toNanos(duration));
-        cache.scheduleAfterWrite();
+        cache.evictionLock.lock();
+        try {
+          cache.setExpiresAfterWriteNanos(unit.toNanos(duration));
+          cache.maintenance(/* ignored */ null);
+        } finally {
+          cache.evictionLock.unlock();
+          cache.rescheduleCleanUpIfIncomplete();
+        }
       }
       @Override public Map<K, V> oldest(int limit) {
         return oldest(new SizeLimiter<>(Math.min(limit, cache.size()), limit));

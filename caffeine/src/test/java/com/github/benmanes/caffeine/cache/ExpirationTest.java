@@ -527,6 +527,55 @@ final class ExpirationTest {
 
   @ParameterizedTest
   @CacheSpec(population = Population.EMPTY, scheduler = CacheScheduler.MOCKITO,
+      executor = CacheExecutor.DIRECT, removalListener = Listener.CONSUMING,
+      mustExpireWithAnyOf = { AFTER_ACCESS, AFTER_WRITE }, expiry = CacheExpiry.DISABLED,
+      expireAfterAccess = {Expire.DISABLED, Expire.ONE_MINUTE},
+      expireAfterWrite = {Expire.DISABLED, Expire.ONE_MINUTE},
+      maximumSize = Maximum.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG)
+  void setExpiresAfter_duringSnapshot_expiresAtOnce(Cache<Int, Int> cache, CacheContext context) {
+    when(context.scheduler().schedule(any(), any(), anyLong(), any()))
+        .then(invocation -> new CompletableFuture<>());
+    cache.put(context.absentKey(), context.absentValue());
+    context.ticker().advance(Duration.ofSeconds(30));
+
+    // A snapshot holds the eviction lock after its maintenance while another thread shortens the
+    // duration to one that the entry has already outlived
+    var inSnapshot = new CompletableFuture<Boolean>();
+    var release = new CompletableFuture<Boolean>();
+    var snapshot = CompletableFuture.supplyAsync(() -> {
+      var policy = cache.policy().expireAfterWrite()
+          .or(() -> cache.policy().expireAfterAccess()).orElseThrow();
+      return policy.oldest(entries -> {
+        inSnapshot.complete(true);
+        return release.orTimeout(10, TimeUnit.SECONDS).join();
+      });
+    }, executor);
+    await().until(inSnapshot::isDone);
+
+    var shortener = new AtomicReference<Thread>();
+    var shorten = CompletableFuture.runAsync(() -> {
+      shortener.set(Thread.currentThread());
+      cache.policy().expireAfterAccess().ifPresent(policy ->
+          policy.setExpiresAfter(Duration.ofSeconds(10)));
+      cache.policy().expireAfterWrite().ifPresent(policy ->
+          policy.setExpiresAfter(Duration.ofSeconds(10)));
+    }, executor);
+    await().until(() -> {
+      var thread = shortener.get();
+      return shorten.isDone()
+          || ((thread != null) && (thread.getState() != Thread.State.RUNNABLE));
+    });
+    release.complete(true);
+    assertThat(shorten.orTimeout(10, TimeUnit.SECONDS)).succeedsWithNull();
+    assertThat(snapshot).succeedsWith(true);
+
+    // No further cache call is made, so only the setter itself can expire the entry
+    assertThat(context).notifications().withCause(EXPIRED)
+        .contains(context.absentKey(), context.absentValue()).exclusively();
+  }
+
+  @ParameterizedTest
+  @CacheSpec(population = Population.EMPTY, scheduler = CacheScheduler.MOCKITO,
       executor = CacheExecutor.DIRECT, compute = Compute.ASYNC,
       mustExpireWithAnyOf = { AFTER_ACCESS, AFTER_WRITE }, expiry = CacheExpiry.DISABLED,
       expireAfterAccess = {Expire.DISABLED, Expire.ONE_MINUTE},

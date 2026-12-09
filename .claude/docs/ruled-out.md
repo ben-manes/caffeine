@@ -682,6 +682,12 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
   Clamping the delay avoids the freeze (`MAXIMUM_EXPIRY` suffices, and the timer wheel's 6.5-day
   span also bounds the retention) and was declined: the configuration is extremely rare, and the
   bug is the JDK's, fixed in 24, so an affected user should move to a current JDK.
+- The pacer's cancel triggering JDK-8370887 on JDK 25.0.0 to 25.0.2, where removing a task from
+  the interior of the common pool's delay heap can make an earlier timer anywhere in the JVM fire
+  late ([Pacer](design-decisions.md#pacer)). Keeping `delayedExecutor`'s non-removing shape on
+  those builds was declined: the bug is the JDK's, fixed in 25.0.3 and 26, and a JDK 25 user
+  updates for its security fixes anyway, while that shape queued every cancelled task until its
+  original fire time.
 
 **Node lifecycle and access modes**
 
