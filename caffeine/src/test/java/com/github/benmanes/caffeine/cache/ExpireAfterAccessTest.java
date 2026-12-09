@@ -425,6 +425,46 @@ final class ExpireAfterAccessTest {
     assertThat(result).succeedsWith(Map.of(k1, k1));
   }
 
+  @ParameterizedTest
+  @CacheSpec(population = Population.EMPTY, expireAfterAccess = Expire.ONE_MINUTE)
+  void getAll_earlyProxyCompletion_datesBulkValue(
+      AsyncCache<Int, Int> cache, CacheContext context) {
+    // A proxy that a caller completed early, then read, is dated when the bulk load obtrudes its
+    // own value onto it, as under expireAfterWrite
+    var bulk = new CompletableFuture<Map<Int, Int>>();
+    var result = cache.getAll(List.of(context.absentKey()), (keys, executor) -> bulk);
+    var proxy = requireNonNull(cache.asMap().get(context.absentKey()));
+    proxy.complete(context.absentKey());
+    assertThat(cache.synchronous().getIfPresent(context.absentKey()))
+        .isEqualTo(context.absentKey());
+
+    context.ticker().advance(Duration.ofSeconds(61));
+    bulk.complete(Map.of(context.absentKey(), context.absentValue()));
+    assertThat(result).succeedsWith(Map.of(context.absentKey(), context.absentValue()));
+    assertThat(cache.synchronous().getIfPresent(context.absentKey()))
+        .isEqualTo(context.absentValue());
+  }
+
+  @ParameterizedTest
+  @CacheSpec(population = Population.EMPTY, expireAfterAccess = Expire.ONE_MINUTE)
+  void getIfPresent_asyncCompletion_datesLoadedValue(
+      AsyncCache<Int, Int> cache, CacheContext context) {
+    var future = new CompletableFuture<Int>();
+    cache.put(context.absentKey(), future);
+
+    // Dependents run newest first, so this stage reads the ready value before the completion
+    // handler finalizes the entry, and it outlasts the access duration
+    var stage = future.thenRun(() -> {
+      assertThat(cache.synchronous().getIfPresent(context.absentKey()))
+          .isEqualTo(context.absentValue());
+      context.ticker().advance(Duration.ofSeconds(61));
+    });
+    future.complete(context.absentValue());
+    assertThat(stage).succeedsWithNull();
+    assertThat(cache.synchronous().getIfPresent(context.absentKey()))
+        .isEqualTo(context.absentValue());
+  }
+
   /* --------------- Map --------------- */
 
   @ParameterizedTest
@@ -553,6 +593,34 @@ final class ExpireAfterAccessTest {
     context.ticker().advance(Duration.ofSeconds(90));
     cache.cleanUp();
     assertThat(cache).hasSize(context.initialSize());
+  }
+
+  @ParameterizedTest
+  @SuppressWarnings("CheckReturnValue")
+  @CacheSpec(population = Population.EMPTY, implementation = Implementation.Caffeine,
+      compute = Compute.ASYNC, executor = CacheExecutor.DISCARDING,
+      expireAfterAccess = Expire.ONE_MINUTE, expireAfterWrite = Expire.ONE_MINUTE)
+  void setExpiresAfter_declinedCompletion(AsyncCache<Int, Int> cache, CacheContext context,
+      @ExpireAfterAccess FixedExpiration<Int, Int> expireAfterAccess) {
+    var future = new CompletableFuture<Int>();
+    cache.put(context.absentKey(), future);
+    var stage = future.thenRun(() -> {
+      assertThat(cache.synchronous().getIfPresent(context.absentKey()))
+          .isEqualTo(context.absentValue());
+      context.ticker().advance(Duration.ofSeconds(61));
+    });
+    future.complete(context.absentValue());
+    assertThat(stage).succeedsWithNull();
+
+    // The completion found the entry expired and declined to finalize it, and the extension lands
+    // before the maintenance that would evict it, which the discarding executor leaves to cleanUp
+    expireAfterAccess.setExpiresAfter(Duration.ofMinutes(2));
+    for (int i = 0; i < 4; i++) {
+      context.ticker().advance(Duration.ofSeconds(30));
+      cache.synchronous().getIfPresent(context.absentKey());
+    }
+    context.cleanUp();
+    assertThat(cache).doesNotContainKey(context.absentKey());
   }
 
   @ParameterizedTest

@@ -91,7 +91,8 @@ Details: [eviction](../docs/design-decisions.md#eviction),
   readiness using a value loaded after an expired verdict, and only where it is consumed.
   Do not reuse readiness across observations: completion or obtrusion may intervene.
 - The async expiry sentinel also means accounting is deferred. Both `expireAfterRead` and
-  `tryExpireAfterRead` preserve it. Completion checks readiness before installation and quiet
+  `tryExpireAfterRead` preserve it, and a read leaves the access time's sentinel to the
+  finalization (`setAccessTimeOnRead`). Completion checks readiness before installation and quiet
   replacement checks the sentinel again, so the completion neither skips a creation nor charges
   it again as an update. A write or read that lands on the sentinel after a synchronous-view
   caller has the value is accounted as meeting an in-flight load. Only a writer holding the node
@@ -115,7 +116,8 @@ Details: [eviction](../docs/design-decisions.md#eviction),
 - `TimerWheel.expire` detaches onto the field-backed, circular `pending` sentinel and re-reads
   its head each iteration. `advance` defers on the explicit `advancing` flag, even when
   `pending` is empty. Deque scans instead resume from their head and re-check their captured
-  tail after callbacks; access-order checks need both membership and queue type.
+  tail after callbacks; access-order checks need both membership and queue type. Size eviction
+  may continue from a successor read before `evictEntry`, since it never repositions that node.
 - The access-order scan moves only a head that holds the async sentinel (in flight, or completed
   but not yet finalized), while the write-order scan also moves a head fresher than the tail when
   the entry behind it has expired, so an aged tail is not walked to. The access-order deques are

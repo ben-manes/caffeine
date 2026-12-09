@@ -854,6 +854,16 @@ field-backed `pending` sentinel and rejects nested advances with `advancing`. Pi
 for membership, and `expireAfterAccess_transferredDuringScan_inFlight` for the queue type: a nested
 cycle transfers the tail into a non-empty probation while in-flight loads stay in the window.
 
+**Size eviction may continue from a successor read before the callback.** `evictAndAdvance` reads
+the node's successor before `evictEntry`, and `evictFromMain` continues from it, so a nested cycle
+may have evicted that successor or moved it to another queue. The walk never repositions it: it
+reads the node's links and weight and passes it to `evictEntry`, which checks identity, unlinks by
+queue type behind a membership test, and calls an idempotent `makeDead`. A moved successor
+therefore changes only which entry is evicted, a dead one passes through `evictEntry` without
+effect, and the null-terminated deques end the walk. `ReentrancyFuzzer` reaches both cases, and a
+run with its accumulated corpus failed within a minute once the walk moved the held node to the
+back of the queue it was in before the eviction. Don't reposition a node read before `evictEntry`.
+
 The wheel budget counts **only evictions**, never the cascade (rescheduling a non-expired
 node to a finer level) — mirroring the deque caps, which count `evictEntry` but not the
 `moveToBack` reorder. Cascading a densely-populated coarse bucket is O(n) and *not* sliced,
@@ -2430,9 +2440,19 @@ expiring until the handler dates it, so callers' synchronous stages on the compl
 its visibility by their run time. With a 1 s `expireAfterWrite` and a 200 ms load, 20 joined
 callers each running a 100 ms `thenApply` kept the value readable 3.0 s after the load (the same
 under `expireAfter`, and when the stages hang off `copy()`, whose dependents still run ahead of
-the handler; 2.9 s for a bulk load), and `thenApplyAsync` stages gave 1.0 s. A fixed
-`expireAfterAccess` is dated by any read in the window, and the finalization counts as one more
-access. The remedy is to run expensive dependent work as an async stage on an executor.
+the handler; 2.9 s for a bulk load), and `thenApplyAsync` stages gave 1.0 s. The remedy is to run
+expensive dependent work as an async stage on an executor.
+
+A fixed `expireAfterAccess` waits for the handler too: a read in the window leaves the access
+time's sentinel for the finalization to replace (`setAccessTimeOnRead`). When reads dated it, an
+access duration shorter than the window expired the entry before the handler ran, so the handler's
+`replace` found it expired and the loaded value was evicted without being served; a later read or
+a `setExpiresAfter` extension could then revive it unfinalized, at weight 0 and with the write
+sentinel, outside the size bound and the write lifetime. A read that passes the check just before
+another writer installs an in-flight future on the node can still store over that future's
+sentinel, like the other access-time store races. Pinned by
+`getIfPresent_asyncCompletion_datesLoadedValue`, `getAll_earlyProxyCompletion_datesBulkValue` and
+`setExpiresAfter_declinedCompletion` in `ExpireAfterAccessTest`.
 
 Neither repair was worth its price. Starting the write and variable lifetimes at the first read
 that finds the value ready bounds the overstay only when such a read lands in the window, not the
