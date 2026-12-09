@@ -7,8 +7,11 @@ body as your canonical agent definition. Its YAML frontmatter configures Claude 
 not interpret the `tools`, `effort`, or `memory` fields as Codex configuration.
 
 Begin from a clean task context supplied by the parent. Do not reconstruct, request, or read prior
-conversation history, Codex memories, Claude memories, or prior audit artifacts. Source code,
-applicable rules, the invoking skill, and the canonical auditor definition are the evidence base.
+conversation history, Codex memories, Claude memories, or anything under `.local/audits/` that this
+run did not write; writing the report there is required. An explicit continuation may read only its
+assigned current-run checkpoints under `.claude/docs/audit-output.md`'s interruption and recovery
+protocol; it is not independent rediscovery. Source code, applicable rules, the invoking skill, and
+the canonical auditor definition remain the evidence base.
 
 Use the canonical `.claude/` paths exactly as written there. Also follow the repository's
 applicable `AGENTS.md`, invoking skill, contextual `.claude/rules/`, and referenced

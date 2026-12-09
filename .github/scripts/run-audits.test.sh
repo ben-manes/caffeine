@@ -1,32 +1,37 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2034,SC2329  # the functions sourced from run-audits.sh use these
 #
-# Cases for run-audits.sh's quota detector. It runs unattended overnight, so both directions
-# matter: a missed quota stop wastes the night, and a false positive parks a lane for
-# QUOTA_MAX_WAIT. The nastiest false positive is a report that legitimately discusses rate
-# limiting -- see the last two cases.
+# Cases for run-audits.sh's event parsers, report metadata, and dispatch. Source text can discuss
+# quotas and screening diagnostics without being a terminal error, a report is not completion,
+# and the dispatch cases run with stub engines that cannot reach a real CLI.
 #
 #   bash .github/scripts/run-audits.test.sh
 set -u
 D=$(mktemp -d); trap 'rm -rf "$D"' EXIT
-# hit_quota depends on json_of/field_of, so extract all three (brace-aware: the one-liners end
-# on their own line, so a /^}/ range would swallow whatever follows).
-python3 - "$(dirname "${BASH_SOURCE[0]}")/run-audits.sh" > "$D/hq.sh" <<'EXTRACT'
+SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/run-audits.sh"
+# Extract the functions under test, not the script's main section (brace-aware: the one-liners
+# end on their own line, so a /^}/ range would swallow whatever follows).
+python3 - "$SCRIPT" > "$D/hq.sh" <<'EXTRACT'
 import re, sys
 # Brace counting is unusable here (json_of matches a literal '{' inside a quoted pattern), so:
-# a one-liner is a definition whose own line already closes it; otherwise read to a bare '}'.
+# a one-liner is a definition whose own line already closes it; otherwise read to a bare '}', or
+# a bare ')' for a function whose body is a subshell.
 src = open(sys.argv[1]).read().split('\n')
-want = {'json_of', 'field_of', 'hit_quota', 'refused_cyber', 'killed_background',
-        'session_of', 'resume_cmd'}
+want = {'json_of', 'field_of', 'hit_quota', 'refused_cyber', 'killed_background', 'report_status',
+        'session_of', 'resume_cmd', 'engine_completed', 'die', 'ts', 'log', 'report_path',
+        'last_status', 'workstream_artifacts', 'run_status', 'report_ok', 'record_report_exit',
+        'banked_count', 'counter', 'release_runs', 'run_one', 'run_lane', 'consolidate'}
 out, i = [], 0
 while i < len(src):
-    m = re.match(r'^(\w+)\(\)\s*\{', src[i])
+    m = re.match(r'^(\w+)\(\)\s*([{(])', src[i])
     if m and m.group(1) in want:
+        close = '}' if m.group(2) == '{' else ')'
         out.append(src[i])
-        if not src[i].rstrip().endswith('}'):
+        if not src[i].rstrip().endswith(close):
             i += 1
             while i < len(src):
                 out.append(src[i])
-                if src[i].rstrip() == '}':
+                if src[i].rstrip() == close:
                     break
                 i += 1
     i += 1
@@ -45,10 +50,14 @@ t '{"is_error":true,"subtype":"error_during_execution","result":"Claude usage li
 t '{"is_error":true,"subtype":"error","result":"5-hour limit reached; resets in 2h"}' QUOTA "resets-in, errored"
 t 'Error: 429 Too Many Requests' QUOTA "raw text, no JSON"
 t 'error: rate limit exceeded, retry later' QUOTA "raw text rate limit"
+limit="You've hit your session limit · resets 9pm (America/Los_Angeles)"
+t "{\"is_error\":true,\"result\":\"$limit\"}" QUOTA "session limit wording"
 printf "%s\n" "-- must NOT detect quota --"
 t '{"type":"result","subtype":"success","is_error":false,"result":"Audit complete."}' no "clean success"
 t '{"api_error_status":500,"is_error":true,"result":"internal server error"}' no "500 server error"
 t '{"is_error":true,"subtype":"error","result":"tool execution failed: file not found"}' no "genuine non-quota failure"
+t '{"is_error":true,"result":"Cannot launch cloud agent: this session limits what files can do"}' \
+  no "session limits prose"
 t 'zsh: command not found: claude' no "raw text, unrelated"
 t '' no "empty output"
 printf "%s\n" "-- the false positive that would park a lane for a week --"
@@ -69,6 +78,18 @@ c killed_background '{"is_error":false,"subtype":"success","subagent_stats":{"sp
 printf '%s\n' "-- codex: cybersecurity-policy refusal --"
 c refused_cyber '{"error":{"message":"This content was flagged for possible cybersecurity risk.","codex_error_info":"cyber_policy"}}' YES "cyber_policy record"
 c refused_cyber '{"subtype":"success","result":"Audit complete; no findings."}' no "healthy codex run"
+c refused_cyber '{"type":"turn.failed","error":{"message":"This content was flagged for possible cybersecurity risk.","codex_error_info":"cyber_policy"}}' YES "terminal Codex error"
+c refused_cyber '{"type":"error","message":"This content was flagged for possible cybersecurity risk."}' YES "terminal diagnostic without code"
+c refused_cyber '{"type":"result","is_error":true,"errors":["This content was flagged for possible cybersecurity risk."]}' YES "Claude terminal screening diagnostic"
+c refused_cyber '{"type":"item.completed","item":{"type":"agent_message","text":"Documentation mentions cyber_policy and flagged for possible cybersecurity risk."}}' no "assistant quotes policy text"
+c refused_cyber '{"type":"item.completed","item":{"type":"command_execution","aggregated_output":"{\"error\":{\"codex_error_info\":\"cyber_policy\"}}"}}' no "tool output quotes a diagnostic"
+c refused_cyber 'Source text: codex_error_info: cyber_policy' no "unstructured source text"
+c refused_cyber 'ERROR: This content was flagged for possible cybersecurity risk.' YES "CLI diagnostic before JSON starts"
+c refused_cyber 'Documentation quotes ERROR: This content was flagged for possible cybersecurity risk.' no "source quotes a CLI diagnostic"
+c refused_cyber '{"type":"turn.failed","error":{"message":"source file contains cyber_policy"}}' no "ordinary error mentions policy token"
+c refused_cyber '{"type":"error","message":"network error"}' no "ordinary terminal error"
+t '{"type":"turn.failed","error":{"message":"Usage limit reached; resets in 2h"}}' QUOTA "Codex structured quota"
+t '{"type":"item.completed","item":{"type":"agent_message","text":"quota resets in 2h"}}' no "Codex assistant discusses quota"
 
 # --- session capture: claude reports it as JSON, codex prints it in a header ------------------
 sid() { printf '%s' "$2" > "$D/c.json"; got=$(session_of "$D/c.json")
@@ -94,6 +115,36 @@ thread_id=019feecb-9850-7a43-9440-a4ca7a92b08d
 session id: 019ff7a3-f077-7841-b1bc-751de4600b6a' \
     "01a05389-0824-7803-b1d7-702d67700f6f"
 sid "no session id anywhere" 'some unrelated output' ""
+sid "codex, structured root session" \
+    '{"type":"thread.started","thread_id":"01a05389-0824-7803-b1d7-702d67700f6f"}
+{"type":"item.completed","item":{"thread_id":"019feecb-9850-7a43-9440-a4ca7a92b08d"}}
+{"type":"turn.completed"}' \
+    "01a05389-0824-7803-b1d7-702d67700f6f"
+
+printf '%s\n' "-- report completion metadata --"
+rs() { printf '%s' "$2" > "$D/report.md"; got=$(report_status "$D/report.md")
+       if [ "$got" = "$3" ]; then printf 'PASS  %s\n' "$1"
+       else printf 'FAIL  %s (got %s want %s)\n' "$1" "$got" "$3"; fails=$((fails+1)); fi; }
+rs "explicit completion" $'# Audit\nAudit status: complete\n\n## Coverage\nDone.' complete
+rs "unfinished checkpoint" $'Audit status: in-progress\n# Audit' in-progress
+rs "blocked checkpoint" $'Audit status: blocked\n# Audit' blocked
+rs "legacy status is unclassified" $'# Audit\nStatus: complete' unclassified
+rs "quoted marker is unclassified" $'# Audit\n> Audit status: complete' unclassified
+rs "code example is unclassified" $'# Audit\n```\nAudit status: complete\n```' unclassified
+rs "section example is unclassified" $'# Audit\n## Example\nAudit status: complete' unclassified
+rs "duplicate markers are unclassified" $'Audit status: complete\nAudit status: incomplete' unclassified
+rs "invalid marker is unclassified" $'Audit status: done' unclassified
+
+printf '%s\n' "-- ordinary terminal outcomes --"
+ec() { printf '%s' "$2" > "$D/c.json"
+       if engine_completed "$1" "$D/c.json"; then got=YES; else got=no; fi
+       if [ "$got" = "$3" ]; then printf 'PASS  %s\n' "$4"
+       else printf 'FAIL  %s (got %s want %s)\n' "$4" "$got" "$3"; fails=$((fails+1)); fi; }
+ec codex $'{"type":"error","message":"Reconnecting"}\n{"type":"turn.completed"}' YES "recoverable error before completion"
+ec codex $'{"type":"turn.completed"}\n{"type":"turn.failed","error":{"message":"failure"}}' no "final turn failure"
+ec codex '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}' no "missing terminal outcome"
+ec claude '{"type":"result","subtype":"success","is_error":false}' YES "Claude successful terminal result"
+ec claude '{"type":"result","subtype":"error_during_execution","is_error":true}' no "Claude terminal failure"
 
 if [ "$(resume_cmd codex ABC)" = "codex resume ABC" ]; then printf 'PASS  codex resume command\n'
 else printf 'FAIL  codex resume command\n'; fails=$((fails+1)); fi
@@ -101,7 +152,7 @@ if [ "$(resume_cmd claude ABC)" = "claude --resume ABC" ]; then printf 'PASS  cl
 else printf 'FAIL  claude resume command\n'; fails=$((fails+1)); fi
 
 # --- the /usage parser -------------------------------------------------------------------
-sed -n "/python3 -c '/,/^' 2>\/dev\/null/p" "$(dirname "${BASH_SOURCE[0]}")/run-audits.sh" \
+sed -n "/python3 -c '/,/^' 2>\/dev\/null/p" "$SCRIPT" \
   | sed "1s/.*python3 -c '//; \$d" > "$D/parse.py"
 u() { got=$(printf '%s' "$2" | MODEL="${MODEL:-}" python3 "$D/parse.py" 2>/dev/null)
       if [ "$got" = "$3" ]; then printf 'PASS  %s\n' "$1"
@@ -118,12 +169,143 @@ Current week (Fable): 98% used
 Current week (Opus): 87% used"                                        "4 87 0 0"
 MODEL=opus  u "unlabelled weekly gates all" "Current session: 4% used
 Current week: 91% used"                                               "4 91 0 0"
-u "unparseable input"      "some unrelated output"                    "0 0 0 0"
+u "unparsable input"      "some unrelated output"                    "0 0 0 0"
 
 printf '%s\n' "-- reset-time decoding (epoch varies, so check it is non-zero and ordered) --"
 a=$(printf 'Current session: 5%% used resets Aug 31 at 12:00am (X)' | python3 "$D/parse.py" | cut -d' ' -f3)
 b=$(printf 'Current session: 5%% used resets Aug 31 at 12:00pm (X)' | python3 "$D/parse.py" | cut -d' ' -f3)
 if [ "$a" -gt 0 ] && [ "$b" -gt "$a" ]; then printf 'PASS  12am decodes before 12pm\n'
 else printf 'FAIL  12am/12pm boundary (12am=%s 12pm=%s)\n' "$a" "$b"; fails=$((fails+1)); fi
+
+# --- dispatch, holds and release, with stub engines ---------------------------------------
+# run_claude and wait_for_quota are replaced below, and the claude and codex on PATH are stubs
+# that record any call, so nothing here can start a model session.
+check() { local name=$1; shift
+          if "$@"; then printf 'PASS  %s\n' "$name"
+          else printf 'FAIL  %s\n' "$name"; fails=$((fails+1)); fi; }
+eq() { [ "$1" = "$2" ] || { printf '      got "%s" want "%s"\n' "$1" "$2"; return 1; }; }
+R="$D/repo"; mkdir -p "$R/bin"
+for s in audit-jmm audit-liveness audit-adversarial audit-adversarial-input; do
+  mkdir -p "$R/.claude/skills/$s"; : > "$R/.claude/skills/$s/SKILL.md"
+done
+for c in claude codex; do
+  printf '#!/bin/sh\necho "%s $*" >> "%s/real-cli"\nexit 99\n' "$c" "$D" > "$R/bin/$c"
+  chmod +x "$R/bin/$c"
+done
+PATH="$R/bin:$PATH"; cd "$R" || exit 1
+OUT_ROOT=.local/audits; LOG_ROOT="$OUT_ROOT/logs"; MANIFEST="$LOG_ROOT/manifest.tsv"
+LANES_DEFAULT=("opus|claude|opus|max" "gpt-astra|codex||ultra"); LANES=("${LANES_DEFAULT[@]}")
+SKILLS=(audit-jmm audit-liveness); TOTAL_RUNS=4; DRY_RUN=0
+RUN_TIMEOUT=0; QUIET=1; RETRY_CLAUDE=1; RETRY_CODEX=1; QUOTA_SLEEP=0; QUOTA_MAX_WAIT=0
+wait_for_quota() { :; }
+sleep() { :; }
+fresh() { rm -rf "$OUT_ROOT"; mkdir -p "$LOG_ROOT" "$OUT_ROOT/opus" "$OUT_ROOT/gpt-astra"
+          printf 'started\tfinished\tlane\tskill\tstatus\n' > "$MANIFEST"; : > "$D/calls"; }
+INIT='{"type":"system","subtype":"init","session_id":"f01103eb-2bcd-4e4f-a1d9-71cf1377122c"}'
+WORK='{"type":"assistant","message":{"content":[{"type":"text","text":"tracing"}]}}'
+DONE='{"type":"result","subtype":"success","is_error":false}'
+JMM="$OUT_ROOT/opus/audit-jmm.md"
+
+printf '%s\n' "-- dispatch leaves the report to the auditor --"
+fresh
+run_claude() { [ -e "$AUDIT_REPORT_PATH" ] && echo precreated >> "$D/calls"
+               printf 'transient failure\n' > "$5"; return 1; }
+run_one opus claude opus max audit-jmm > "$D/run.log" 2>&1; rc=$?
+check "an attempt that did nothing fails" eq "$rc/$(last_status opus audit-jmm)" 1/failed
+check "the runner creates no report" eq "$(cat "$D/calls")" ""
+check "a failed run with no report gets none" test ! -e "$JMM"
+check "a run with no report skips the rewrite" eq "$(grep -c Traceback "$D/run.log")" 0
+fresh
+run_claude() { printf '%s\n%s\n%s\n' "$INIT" "$WORK" "$DONE" > "$5"; }
+run_one opus claude opus max audit-jmm > "$D/run.log"
+check "model activity without a report is incomplete" eq "$(last_status opus audit-jmm)" incomplete
+check "an incomplete run with no report gets none" test ! -e "$JMM"
+fresh
+run_claude() { printf '%s\n%s\n%s\n' "$INIT" "$WORK" "$DONE" > "$5"
+               printf 'Audit: audit-jmm\nAudit status: in-progress\n\n## Findings\nA\n' \
+                 > "$AUDIT_REPORT_PATH"; chmod 640 "$AUDIT_REPORT_PATH"; }
+run_one opus claude opus max audit-jmm > "$D/run.log"
+check "an unfinished report is marked incomplete" eq "$(report_status "$JMM")" incomplete
+check "the runner records its observation" grep -q '^Runner observation: CLI exited rc=0' "$JMM"
+check "the rewrite keeps the body" grep -qx A "$JMM"
+check "the rewrite keeps the file mode" test -n "$(find "$JMM" -perm 0640)"
+fresh
+run_claude() { printf '%s\n%s\n%s\n' "$INIT" "$WORK" "$DONE" > "$5"
+               printf 'Audit: audit-jmm\nAudit status: complete\n' > "$AUDIT_REPORT_PATH"; }
+run_one opus claude opus max audit-jmm > "$D/run.log"; rc=$?
+check "a complete report banks" eq "$rc/$(run_status opus audit-jmm)" 0/complete
+fresh
+printf 'Status: done\n' > "$JMM"
+run_claude() { echo launched >> "$D/calls"; }
+run_one opus claude opus max audit-jmm > "$D/run.log"; rc=$?
+check "a report present at dispatch holds the run" eq "$rc/$(cat "$D/calls")" 1/
+
+printf '%s\n' "-- an interrupt or TERM stops the battery --"
+for SIG in INT TERM; do
+  fresh
+  run_claude() { echo "launched $2" >> "$D/calls"; printf '%s\n' "$INIT" > "$5"
+                 kill -"$SIG" "$BASHPID"; }
+  ( run_lane "opus|claude|opus|max" ) > "$D/run.log" 2>&1; rc=$?
+  want=130; [ "$SIG" = TERM ] && want=143
+  check "$SIG exits the lane with $want" eq "$rc" "$want"
+  check "$SIG starts no later skill" eq "$(cat "$D/calls")" "launched audit-jmm"
+  check "$SIG records the run" eq "$(last_status opus audit-jmm)" incomplete
+done
+
+printf '%s\n' "-- another skill's report is not a workstream file --"
+fresh
+printf 'Audit status: complete\n' > "$OUT_ROOT/opus/audit-adversarial-input.md"
+check "a sibling skill's report is skipped" eq "$(workstream_artifacts opus audit-adversarial)" ""
+check "a sibling skill's report holds nothing" eq "$(run_status opus audit-adversarial)" missing
+: > "$OUT_ROOT/opus/audit-adversarial-group1.md"
+check "a workstream file is found" \
+  eq "$(workstream_artifacts opus audit-adversarial)" "$OUT_ROOT/opus/audit-adversarial-group1.md"
+check "a workstream file with no record holds" \
+  eq "$(run_status opus audit-adversarial)" unclassified
+
+printf '%s\n' "-- release --"
+fresh
+printf 'a\tb\topus\taudit-jmm\tfailed\n' >> "$MANIFEST"
+check "a failed run is held" eq "$(run_status opus audit-jmm)" failed
+release_runs opus/audit-jmm > /dev/null
+check "a released run with no report is dispatchable" eq "$(run_status opus audit-jmm)" missing
+printf 'Audit status: complete\n' > "$OUT_ROOT/opus/audit-liveness.md"
+printf 'a\tb\topus\taudit-liveness\tunclassified\n' >> "$MANIFEST"
+check "a stale row holds a complete report" eq "$(run_status opus audit-liveness)" unclassified
+release_runs opus/audit-liveness > /dev/null
+check "a released complete report banks" eq "$(run_status opus audit-liveness)" complete
+printf 'Audit status: blocked\n' > "$OUT_ROOT/gpt-astra/audit-jmm.md"
+release_runs gpt-astra/audit-jmm > /dev/null
+check "a blocked report still holds after release" eq "$(run_status gpt-astra audit-jmm)" blocked
+rows=$(wc -l < "$MANIFEST" | tr -d ' ')
+( release_runs opus/audit-jmm,nolane/audit-jmm ) > /dev/null 2>&1; rc=$?
+check "a bad pair releases nothing" eq "$rc/$(wc -l < "$MANIFEST" | tr -d ' ')" "1/$rows"
+fresh
+printf 'Audit status: complete\n' > "$JMM"
+printf 'a\tb\tshared\taudit-consolidated\tblocked\n' >> "$MANIFEST"
+DRY_RUN=1
+consolidate explicit > "$D/run.log"; rc=$?
+check "a blocked consolidation refuses --consolidate" eq "$rc" 1
+release_runs shared/audit-consolidated > /dev/null
+consolidate explicit > "$D/run.log"; rc=$?
+check "release lifts the consolidation gate" eq "$rc" 0
+check "the dry run stops before launching" grep -q 'would consolidate 1 reports' "$D/run.log"
+check "a dry run writes no inventory" \
+  eq "$(find "$LOG_ROOT" -name 'consolidation-sources.tsv.*' | wc -l | tr -d ' ')" 0
+printf 'Audit status: blocked\n' > "$OUT_ROOT/gpt-astra/audit-jmm.md"
+consolidate > "$D/run.log"
+check "a blocked source holds the automatic pass" \
+  grep -q 'automatic consolidation held' "$D/run.log"
+DRY_RUN=0
+
+printf '%s\n' "-- indented metadata --"
+rs "indented completion" $'    Audit: x\n    Audit status: complete\n    Date: y' complete
+rs "tab-indented completion" $'\tAudit status: complete' complete
+printf '    Audit: x\n    Audit status: complete\n\n## Body\nB\n' > "$JMM"
+record_report_exit "$JMM" incomplete test
+check "a rewrite replaces an indented status line" eq "$(grep -c 'Audit status:' "$JMM")" 1
+check "the rewritten status classifies" eq "$(report_status "$JMM")" incomplete
+
+check "no real CLI was called" test ! -e "$D/real-cli"
 
 exit $(( fails > 0 ))

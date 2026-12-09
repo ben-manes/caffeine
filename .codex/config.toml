@@ -21,6 +21,12 @@ The parent must still read the selected skill before delegation, wait for the fo
 return its result. These translations affect Codex orchestration only; do not edit the canonical
 Claude frontmatter.
 
+For audit workflows, the parent also follows `.claude/docs/audit-output.md` for explicit report
+status, per-workstream checkpoints, and interruption recovery. Read `AUDIT_REPORT_PATH` from the
+environment before deriving an output path; a non-empty value overrides the model's own name.
+Pass the assigned report and run workspace paths to children; preserve partial results without
+declaring the audit complete.
+
 Do not copy `.claude/rules/` into `.codex/rules/`; Codex reserves that directory for command
 permission rules written as `.rules` files.
 

@@ -77,6 +77,14 @@ Contributors must sign a CLA.
 
 ## Guidelines
 
+- Prioritize correctness and investigation depth over turnaround throughout this project. The
+  purpose is to find and fix issues before users encounter them. Use the reasoning and verification
+  needed for the requested scope, follow concrete leads, and complete authorized work without
+  waiting for repeated prompts to continue. Keep progress updates concise while work proceeds.
+  Judge completion by the evidence for the result and the paths covered. Respect explicit scope,
+  resource limits, and stopping instructions; additional work should resolve a concrete uncertainty.
+  Do not infer a short deadline or token budget from interactive chat. Take the time needed for
+  substantive investigation, including further passes when new evidence exposes a material gap.
 - Before suggesting dependency versions, Semgrep rulesets, or tool integrations, verify they exist (check Maven Central, registries, JDK release notes). Never recommend unverified tools. Use latest versions.
 - Stay focused on the specific task requested. Don't produce unsolicited broad recommendation plans or premature "ready for engineer follow-up" conclusions.
 - Lossy/best-effort semantics (read buffer drops, approximate frequency counts, eventual consistency) are intentional design trade-offs in the cache — not defects. Read `.claude/docs/design-decisions.md` before flagging these.
@@ -154,7 +162,12 @@ When to read which doc:
 
 - **Rules** (`.claude/rules/`): project conventions, loaded automatically when relevant. The module files also carry standing adjudications, so read the one for a module before raising a finding against it
 - **Skills** (`/review-change`): multi-layer parallel code review with blind + design-aware + regression pattern matching
-- **Skills** (`/audit-*`): snapshot-style deep analysis skills for concurrency, correctness, and performance, enumerated in the Audit Selection Guide below. Scope is repository-wide — the auditor agent's module map covers core, guava, jcache, simulator, and examples (`ruled-out.md` narrows the simulator's and the examples' scope); pass a module or path argument to focus a run
+- **Skills** (`/audit-*`): snapshot-style analysis of Caffeine's public API contracts,
+  concurrency and lifecycle correctness, cache accounting, expiration, performance, adapter
+  compatibility, and build/CI correctness, enumerated in the Audit Selection Guide below. Each
+  skill defines its questions and verification methods. Scope is repository-wide: the auditor
+  agent's module map covers core, guava, jcache, simulator, examples, and build/CI (`ruled-out.md`
+  narrows the simulator's and the examples' scope); pass a module or path argument to focus a run
 - **Skills** (`/audit-adversarial`): hostile full-codebase review with NO design context — finds bugs domain familiarity masks
 - **Skills** (`/audit-temporal-walk`): heavyweight history-mining audit. Walks every commit oldest-first, forward-tracking issues across the project's full history. Catches bugs snapshot-style audits cannot — half-fixes invisible from current state, latent+trigger pairs across multi-commit interactions. Manually-invoked CLI tool (`walker.py` + `verify.py`), hours-long, rare-run (every several months or before a major release). Ships focused variants over the same engine — diff-shape lenses (deletion/sibling/intent), a fix-commit walk, a test-coverage-regression walk, and a forward-tracked invariant ledger — orchestrated as a battery by `run.py`; invoking the skill presents the variant menu so they aren't forgotten
 - **Skills** (`/audit-jcache-conformance`): JSR-107 1.1.1 spec-conformance verification for the jcache adapter.

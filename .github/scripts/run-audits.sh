@@ -9,10 +9,12 @@
 #   .github/scripts/run-audits.sh --skills audit-jmm,audit-liveness
 #   .github/scripts/run-audits.sh --consolidate    # only the consolidation pass
 #   .github/scripts/run-audits.sh --status         # what is banked and what is outstanding
+#   .github/scripts/run-audits.sh --release opus/audit-jmm,shared/audit-consolidated
 #
-# Reports land in .local/audits/<model>/<skill>.md, per .claude/docs/audit-output.md. A run whose
-# report file is already present is skipped, so the script is resumable: re-run it after a quota
-# stall, a laptop sleep, or a Ctrl-C and it picks up the remainder.
+# Reports land in .local/audits/<model>/<skill>.md, per .claude/docs/audit-output.md. Only an
+# explicit "Audit status: complete" banks a run. Existing unfinished or unclassified reports
+# are held for reconciliation, preserving their findings and coverage limits. A held run stays
+# held until --release records that it was reconciled; audit-output.md §Batch runner says when.
 #
 # Lanes. Claude lanes run SEQUENTIALLY against each other because a Fable or Opus audit draws on
 # the same quota pool as an interactive session, and a mid-run exhaustion breaks the audit rather
@@ -21,9 +23,10 @@
 # Quota. Checked BEFORE each Claude run with `claude -p /usage`, which reports session and weekly
 # percentages and the reset time. Above AUDIT_QUOTA_LIMIT_PCT the lane sleeps until the stated
 # reset rather than starting an audit it cannot finish -- a mid-run exhaustion breaks the audit
-# instead of pausing it. Exhaustion hit mid-run is caught afterwards from the JSON envelope's
-# `api_error_status` / `is_error` as a backstop. A lane never skips ahead: the order is
-# value-descending, so a later cheap win is worth less than the run that was interrupted.
+# instead of pausing it. An attempt that hits the limit before doing any work is caught afterwards
+# from the JSON envelope's `api_error_status` / `is_error` and retried after a wait rather than
+# skipped: the order is value-descending, so a later cheap win is worth less. An attempt that had
+# started work when it stopped is recorded incomplete and held, like any other partial run.
 #
 # Two failure modes, needing opposite handling.
 #
@@ -34,18 +37,13 @@
 # not remove it. This failure is deterministic, so retrying only re-buys it: Claude lanes get one
 # attempt.
 #
-# Codex, cyber policy: a run can end with `codex_error_info: cyber_policy` ("flagged for possible
-# cybersecurity risk"). Auditing a cache for exploitable defects reads as security work, and the
-# classifier trips probabilistically -- roughly one session in nine. The run is NOT retried: the
-# session survives, so the useful move is to resume it and ask for the findings in a form the
-# classifier accepts. The script prints the resume command on failure. If it starts tripping
-# consistently rather than occasionally, the durable fix is enrolment in Trusted Access for Cyber.
+# A terminal screening error records a blocked run before any success or retry decision. The
+# runner preserves the report, logs, and session id and never redispatches that blocked run.
 #
 # Streaming. Claude lanes use `--output-format stream-json --verbose`, which emits one JSON event
 # per line as work happens instead of buffering everything to the end. The raw stream is what
-# lands in the log, so every parser below still reads the last line as the result envelope; a
-# compact human-readable view is echoed to the terminal alongside it. Set AUDIT_QUIET=1 to drop
-# the terminal view and keep only the log.
+# lands in the log; a compact human-readable view is echoed to the terminal alongside it.
+# Codex also emits structured JSON events. Set AUDIT_QUIET=1 to keep only the log.
 #
 # A long silent `claude -p` is usually throttle backoff, not a hang. Do not kill it.
 
@@ -119,9 +117,8 @@ RUN_TIMEOUT="${AUDIT_RUN_TIMEOUT:-0}"
 QUOTA_SLEEP="${AUDIT_QUOTA_SLEEP:-1800}"          # 30m between quota retries
 QUOTA_LIMIT_PCT="${AUDIT_QUOTA_LIMIT_PCT:-90}"    # pause a Claude lane at or above this %
 QUOTA_MAX_WAIT="${AUDIT_QUOTA_MAX_WAIT:-604800}"  # give up after a week of waiting
-# One attempt per run on both engines. A Claude failure is deterministic, and a codex refusal is
-# better resumed by hand than re-asked blind: the session is preserved and the script prints the
-# command to reopen it. Raise either only if you want blind re-asks.
+# Retry limits apply only to ordinary failures that wrote nothing and started no work.
+# Screening stops and runs with partial work are never retried automatically.
 QUIET="${AUDIT_QUIET:-0}"                         # 1 = log only, no live terminal view
 RETRY_CLAUDE="${AUDIT_RETRY_CLAUDE:-1}"
 RETRY_CODEX="${AUDIT_RETRY_CODEX:-1}"
@@ -129,7 +126,7 @@ RETRY_CODEX="${AUDIT_RETRY_CODEX:-1}"
 # Never kill a background subagent for taking too long; see the header note.
 export CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS="${CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS:-0}"
 
-DRY_RUN=0; SMOKE=0; CONSOLIDATE_ONLY=0; NO_CONSOLIDATE=0; STATUS_ONLY=0
+DRY_RUN=0; SMOKE=0; CONSOLIDATE_ONLY=0; NO_CONSOLIDATE=0; STATUS_ONLY=0; RELEASE=""
 LANES=("${LANES_DEFAULT[@]}"); SKILLS=("${SKILLS_DEFAULT[@]}")
 
 # --------------------------------------------------------------------------------------------
@@ -158,7 +155,10 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || die "--skills needs a value"
       arg=$2; shift
       IFS=',' read -ra SKILLS <<< "$arg" ;;
-    -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --release)
+      [ $# -ge 2 ] && [ -n "$2" ] || die "--release needs lane/skill[,lane/skill...]"
+      RELEASE=$2; shift ;;
+    -h|--help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
   shift
@@ -173,9 +173,15 @@ for s in "${SKILLS[@]}"; do
   [ -f ".claude/skills/$s/SKILL.md" ] || die "no such skill: .claude/skills/$s/SKILL.md"
 done
 
-command -v claude >/dev/null || die "claude CLI not on PATH"
-command -v codex  >/dev/null || die "codex CLI not on PATH"
 command -v jq     >/dev/null || die "jq not on PATH"
+command -v python3 >/dev/null || die "python3 not on PATH"
+if [ "$STATUS_ONLY" = 0 ] && [ "$DRY_RUN" = 0 ] && [ -z "$RELEASE" ]; then
+  for spec in "${LANES[@]}"; do
+    IFS='|' read -r lane engine model effort <<< "$spec"
+    command -v "$engine" >/dev/null || die "$engine CLI not on PATH"
+  done
+  [ "$NO_CONSOLIDATE" = 1 ] || command -v claude >/dev/null || die "claude CLI not on PATH"
+fi
 # shellcheck disable=SC2016  # the literal $skill is the codex invocation syntax
 [ -L .agents/skills ] || printf 'warning: .agents/skills symlink missing; codex may not resolve $skill names\n' >&2
 
@@ -197,12 +203,12 @@ json_of() { grep -a '^{' "$1" 2>/dev/null | tail -1; }
 # Ask one field of that object.
 field_of() { json_of "$1" | jq -r "$2" 2>/dev/null; }
 
-# The session id, so a run that did real work but wrote no report can be resumed by hand.
-# Claude reports it in the JSON envelope; codex prints it in its startup header. A codex log also
-# contains subagent thread ids, so anchor on the label and take the root session (the first).
+# Capture the root session, including older text logs kept for reconciliation.
 session_of() {
   local id
-  id=$(field_of "$1" '.session_id // empty')
+  id=$(jq -Rr 'fromjson? | select(type == "object") |
+    if .type == "thread.started" then .thread_id // empty
+    else .session_id // empty end' "$1" 2>/dev/null | head -1)
   [ -n "$id" ] && { printf '%s' "$id"; return; }
   grep -aoE '^session id: [0-9a-f-]{36}' "$1" 2>/dev/null | head -1 | awk '{print $3}'
 }
@@ -215,10 +221,25 @@ resume_cmd() {
   esac
 }
 
-# Did codex refuse on its cybersecurity classifier? The message is printed on the failing run,
-# and the session record carries `codex_error_info: cyber_policy`.
+# Inspect diagnostic fields of error events, never assistant text or tool/source output.
 refused_cyber() {
-  grep -qa 'cyber_policy\|flagged for possible cybersecurity risk' "$1" 2>/dev/null
+  jq -Rse 'def screened:
+      if type == "object" then
+        (.codex_error_info == "cyber_policy" or .code == "cyber_policy"
+         or ((.message // "") | strings |
+           startswith("This content was flagged for possible cybersecurity risk")))
+      elif type == "string" then
+        startswith("This content was flagged for possible cybersecurity risk")
+      else false end;
+    any(split("\n")[] | fromjson? | select(type == "object");
+      if .type == "error" or .type == "turn.failed"
+          or (.type == "result" and .is_error == true)
+          or (.type == null and (.error != null or .is_error == true)) then
+        ([., .error, .message, .result, (.errors // [])[]] | any(screened))
+      else false end)' "$1" >/dev/null 2>&1 && return 0
+  # A CLI may fail before JSON starts. Accept only its standalone error diagnostic here.
+  local flagged='This content was flagged for possible cybersecurity risk'
+  grep -qaE "^(ERROR|Error|error): $flagged([.[:space:]]|\$)" "$1" 2>/dev/null
 }
 
 # Did print mode kill background subagents at the wait ceiling? That exits 0 with subtype
@@ -227,13 +248,92 @@ killed_background() {
   local n; n=$(field_of "$1" '.subagent_stats.killed.system // 0')
   case "$n" in ''|*[!0-9]*) n=0 ;; esac
   [ "$n" -gt 0 ] && return 0
-  grep -qa 'Background tasks still running after' "$1" 2>/dev/null
+  grep -qa '^Background tasks still running after' "$1" 2>/dev/null
 }
 
-# A report that exists but is a stub is not a completed run.
+# Metadata belongs before the first section or code fence and within the first forty lines,
+# indented or not. A legacy "Status:" or a quoted/example marker does not classify an audit.
+report_status() {
+  [ -f "$1" ] || { printf 'missing'; return; }
+  awk '
+    NR > 40 || /^## / || /^```/ || /^~~~/ { exit }
+    /^[[:blank:]]*Audit status:/ { count++; value=$0 }
+    END {
+      sub(/^[[:blank:]]*/, "", value)
+      if (count == 1 && value ~ /^Audit status: (in-progress|complete|incomplete|blocked)$/) {
+        sub(/^Audit status: /, "", value); print value
+      } else print "unclassified"
+    }' "$1"
+}
+
+last_status() {
+  awk -F'\t' -v lane="$1" -v skill="$2" '$3 == lane && $4 == skill { status=$5 }
+    END { print status }' "$MANIFEST"
+}
+
+# The first of this run's per-workstream files. Another skill's report is not one of them, though
+# its name can share the prefix (audit-adversarial-input beside audit-adversarial).
+workstream_artifacts() {
+  local f name
+  for f in "$OUT_ROOT/$1/$2"-*; do
+    [ -e "$f" ] || continue
+    name=$(basename "$f" .md)
+    [ -d ".claude/skills/$name" ] && continue
+    printf '%s\n' "$f"
+    return 0
+  done
+}
+
+# Unreconciled runner outcomes hold even if the report was prematurely marked complete. A
+# released pair has no outcome on record, so its report and workstream files alone decide.
+run_status() {
+  local status recorded
+  status=$(report_status "$(report_path "$1" "$2")")
+  recorded=$(last_status "$1" "$2")
+  [ "$recorded" = released ] && recorded=""
+  if [ "$recorded" = blocked ] || [ "$status" = blocked ]; then
+    printf 'blocked'
+  elif [ "$status" = complete ] && [ -n "$recorded" ] &&
+      [ "$recorded" != complete ] && [ "$recorded" != ok ]; then
+    printf '%s' "$recorded"
+  elif [ "$status" != missing ]; then
+    printf '%s' "$status"
+  else
+    case "$recorded" in
+      blocked|in-progress|incomplete|failed|quota-exhausted) printf '%s' "$recorded" ;;
+      '')
+        if [ -n "$(workstream_artifacts "$1" "$2")" ]; then printf 'unclassified'
+        else printf 'missing'; fi ;;
+      *) printf 'unclassified' ;;
+    esac
+  fi
+}
+
+# Completion is an explicit claim by the audit workflow, never a byte-count heuristic.
 report_ok() {
-  local f; f=$(report_path "$1" "$2")
-  [ -f "$f" ] && [ "$(wc -c < "$f" | tr -d ' ')" -ge 800 ]
+  [ "$(run_status "$1" "$2")" = complete ]
+}
+
+# Change only this run's metadata and append the runner's observed outcome, preserving its body
+# and file mode. The report must exist; a run that wrote none leaves only its manifest row.
+record_report_exit() {
+  python3 - "$1" "$2" "$3" <<'PY'
+import os, pathlib, re, stat, sys, tempfile
+path, status, reason = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+lines = path.read_text().splitlines(keepends=True)
+header_end = next((i for i, line in enumerate(lines[:40])
+                   if line.startswith(("## ", "```", "~~~"))), min(40, len(lines)))
+marker = re.compile(r"[ \t]*Audit status:")
+body = [line for i, line in enumerate(lines) if not (i < header_end and marker.match(line))]
+text = "Audit status: " + status + "\n" + "".join(body)
+text += "\n\nRunner observation: " + reason + "\n"
+mode = stat.S_IMODE(path.stat().st_mode)
+fd, tmp = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
+with os.fdopen(fd, "w") as output:
+    output.write(text)
+os.chmod(tmp, mode)
+os.replace(tmp, path)
+PY
 }
 
 # Progress is derived from the filesystem rather than a variable, so it stays correct across the
@@ -252,7 +352,9 @@ outstanding_list() {
   local spec lane s
   for spec in "${LANES[@]}"; do
     lane=${spec%%|*}
-    for s in "${SKILLS[@]}"; do report_ok "$lane" "$s" || printf '  %s/%s\n' "$lane" "$s"; done
+    for s in "${SKILLS[@]}"; do
+      report_ok "$lane" "$s" || printf '  %-14s %s/%s\n' "$(run_status "$lane" "$s")" "$lane" "$s"
+    done
   done
 }
 
@@ -266,13 +368,33 @@ show_status() {
     printf 'outstanding:\n'; outstanding_list
   fi
   if [ -f "$MANIFEST" ]; then
-    local bad; bad=$(awk -F'\t' '$5=="failed" || $5=="quota-exhausted"' "$MANIFEST" | wc -l | tr -d ' ')
-    [ "$bad" -gt 0 ] && { printf 'failed:\n'
-      awk -F'\t' '$5=="failed" || $5=="quota-exhausted" {
-        printf "  %s/%s (%s)\n", $3, $4, $5
-        if ($10 != "") printf "      resume: %s\n", $10
-      }' "$MANIFEST"; }
+    printf 'latest runner outcomes (report metadata above determines coverage):\n'
+    awk -F'\t' 'NR > 1 { rows[$3 "/" $4]=$0 }
+      END { for (key in rows) { split(rows[key], row, "\t")
+        printf "  %s (%s, session %s)\n", key, row[5], row[9]
+      }}' "$MANIFEST"
   fi
+}
+
+# Appends a released row for each lane/skill pair, or shared/audit-consolidated, once its held
+# artifacts are reconciled. run_status then lets the report and workstream files alone decide.
+release_runs() {
+  local pair lane skill spec known
+  local -a pairs
+  IFS=',' read -ra pairs <<< "$1"
+  for pair in "${pairs[@]}"; do
+    [ "$pair" = shared/audit-consolidated ] && continue
+    lane=${pair%%/*}; skill=${pair#*/}; known=0
+    for spec in "${LANES_DEFAULT[@]}"; do [ "${spec%%|*}" = "$lane" ] && known=1; done
+    if [ "$known" = 0 ] || [ "$skill" = "$pair" ] || [ ! -f ".claude/skills/$skill/SKILL.md" ]; then
+      die "--release takes lane/skill or shared/audit-consolidated, not: $pair"
+    fi
+  done
+  for pair in "${pairs[@]}"; do
+    printf '%s\t%s\t%s\t%s\treleased\t0\t0\t0\t-\t\n' \
+      "$(ts)" "$(ts)" "${pair%%/*}" "${pair#*/}" >> "$MANIFEST"
+    log "released $pair"
+  done
 }
 
 # Read the live quota for ONE model. Echoes
@@ -373,7 +495,21 @@ wait_for_quota() {
 # Did this attempt hit a usage limit? Checks the JSON envelope first, then the raw text, so it
 # still works when the CLI fails before emitting JSON.
 hit_quota() {
-  local out=$1 status err text
+  local out=$1 status err text diagnostic
+  # "You've hit your session limit · resets 9pm (America/Los_Angeles)" is the CLI's current text
+  local pattern='rate.?limit|usage limit|hit your session limit|quota|too many requests|429'
+  pattern+='|resets? (at|in)|upgrade to increase|out of (credit|usage)'
+  diagnostic=$(jq -Rsc '[split("\n")[] | fromjson? | select(type == "object") |
+    select(.type == "error" or .type == "turn.failed") |
+    {is_error: true, result: (.message // .error.message // ""),
+     api_error_status: (.error.status // .status)}] | last // empty' "$out" 2>/dev/null)
+  if [ -n "$diagnostic" ]; then
+    status=$(printf '%s' "$diagnostic" | jq -r '.api_error_status // empty')
+    case "$status" in 429|529) return 0 ;; esac
+    text=$(printf '%s' "$diagnostic" | jq -r '.result')
+    printf '%s' "$text" | grep -qiE "$pattern"
+    return $?
+  fi
   status=$(field_of "$out" '.api_error_status // empty')
   case "$status" in 429|529) return 0 ;; esac
 
@@ -383,12 +519,12 @@ hit_quota() {
   err=$(field_of "$out" 'if .is_error == true then "yes" else "no" end')
   case "$err" in
     no)  return 1 ;;                                    # valid JSON, ran cleanly: not a quota stop
-    yes) text=$(field_of "$out" '(.result // "") + " " + (.subtype // "") + " " + (.terminal_reason // "")') ;;
+    yes) text=$(field_of "$out" \
+           '(.result // "") + " " + (.subtype // "") + " " + (.terminal_reason // "")') ;;
     *)   text=$(head -c 4000 "$out") ;;                 # no parsable JSON at all
   esac
 
-  printf '%s' "$text" | grep -qiE \
-    'rate.?limit|usage limit|quota|too many requests|429|resets? (at|in)|upgrade to increase|out of (credit|usage)'
+  printf '%s' "$text" | grep -qiE "$pattern"
 }
 
 # One line per interesting stream event, so a long run is observable. Anything unrecognized is
@@ -428,121 +564,192 @@ run_claude() {
 
 run_codex() {
   local lane=$1 skill=$2 model=$3 effort=$4 out=$5
-  # Model and reasoning effort come from ~/.codex/config.toml (gpt-6-astra / ultra); passed
-  # explicitly so the run does not silently change if that config is edited.
-  local -a cmd=(codex exec "\$$skill"
+  # Keep the configured model and pin this lane's reasoning effort explicitly.
+  local -a cmd=(codex exec "\$$skill" --json
                  --dangerously-bypass-approvals-and-sandbox
                  -c model_reasoning_effort="$effort")
   [ "$RUN_TIMEOUT" -gt 0 ] && cmd=(timeout "$RUN_TIMEOUT" "${cmd[@]}")
-  "${cmd[@]}" > "$out" 2>&1
+  "${cmd[@]}" < /dev/null > "$out" 2>&1
 }
 
-# One (lane, skill), with quota waiting and bounded retries. Returns 0 on a banked report.
-run_one() {
+# Recoverable diagnostics do not override the final ordinary outcome. Screening is checked first.
+engine_completed() {
+  jq -Rse --arg engine "$1" '[split("\n")[] | fromjson? | select(type == "object") |
+      select(if $engine == "codex" then .type == "turn.completed" or .type == "turn.failed"
+        else .type == "result" end)] | last |
+    if $engine == "codex" then .type == "turn.completed"
+    else .subtype == "success" and .is_error == false end' "$2" >/dev/null 2>&1
+}
+
+# One (lane, skill). The subshell keeps exit/signal recovery local to this dispatch.
+run_one() (
   local lane=$1 engine=$2 model=$3 effort=$4 skill=$5
-  local out="$LOG_ROOT/$lane.$skill.log"
+  local out="$LOG_ROOT/$lane.$skill.log" attempt_out="" status report
   local retry_max; [ "$engine" = codex ] && retry_max=$RETRY_CODEX || retry_max=$RETRY_CLAUDE
-  local started attempts=0 waited=0 rc t0 t1
+  local started attempts=0 failures=0 waited=0 rc t0 t1 finalized=0
 
-  if report_ok "$lane" "$skill"; then
-    log "$(counter) skip  $lane/$skill"
-    return 0
+  report=$(report_path "$lane" "$skill")
+  status=$(run_status "$lane" "$skill")
+  # Record held legacy artifacts without changing their contents or claiming an execution.
+  local recorded bytes=0
+  recorded=$(last_status "$lane" "$skill")
+  if [ "$status" != missing ] && { [ -z "$recorded" ] || [ "$recorded" = ok ]; }; then
+    [ -f "$report" ] && bytes=$(wc -c < "$report" | tr -d ' ')
+    printf '%s\t%s\t%s\t%s\t%s\t0\t0\t%s\t-\t\n' \
+      "$(ts)" "$(ts)" "$lane" "$skill" "$status" "$bytes" >> "$MANIFEST"
   fi
+  case "$status" in
+    complete) log "$(counter) skip  $lane/$skill (complete)"; return 0 ;;
+    missing) ;;
+    *) log "$(counter) hold  $lane/$skill ($status; reconcile existing artifacts)"; return 1 ;;
+  esac
 
-  # The lane directory is this script's name for the run, not the agent's name for itself. An
-  # auditor told only to use "your own short model id" writes to that id, so a lane label the
-  # model does not share (gpt-6-astra against a model that calls itself gpt-6) banks the report
-  # where nothing looks for it, and a finished audit reads as a failure. Both engines take the
-  # destination from the environment; see .claude/docs/audit-output.md.
-  export AUDIT_REPORT_PATH
-  AUDIT_REPORT_PATH=$(report_path "$lane" "$skill")
+  # The assigned lane destination is independent of the model's self-reported name. Only the
+  # auditor creates the report there: audit-report-guard.sh takes any non-empty file at that path
+  # as the written report, and the in-progress manifest row below already records the launch.
+  export AUDIT_REPORT_PATH="$report"
+  started=$(ts); t0=$(date +%s)
 
-  started=$(ts)
-  while :; do
-    attempts=$((attempts + 1))
-    [ "$engine" = claude ] && wait_for_quota "$lane" "$model"
-    t0=$(date +%s)
-    log "$(counter) start $lane/$skill${attempts:+ (attempt $attempts)}"
+  write_manifest() {
+    local outcome=$1 sid bytes=0 resume=""
+    sid=""
+    [ -n "$attempt_out" ] && sid=$(session_of "$attempt_out")
+    [ -f "$AUDIT_REPORT_PATH" ] && bytes=$(wc -c < "$AUDIT_REPORT_PATH" | tr -d ' ')
+    [ -n "$sid" ] && [ "$outcome" != blocked ] && resume=$(resume_cmd "$engine" "$sid")
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$started" "$(ts)" "$lane" "$skill" "$outcome" "$(( $(date +%s) - t0 ))" \
+      "$attempts" "$bytes" "${sid:--}" "$resume" >> "$MANIFEST"
+  }
 
-    if [ "$engine" = claude ]; then
-      run_claude "$lane" "$skill" "$model" "$effort" "$out"; rc=$?
+  finish_run() {
+    local outcome=$1 reason=$2 report_state=incomplete evidence="no attempt log; model not launched"
+    [ -n "$attempt_out" ] && evidence="log: $attempt_out"
+    [ "$outcome" = blocked ] && report_state=blocked
+    if [ "$outcome" != complete ] && [ -f "$AUDIT_REPORT_PATH" ]; then
+      record_report_exit "$AUDIT_REPORT_PATH" "$report_state" "$reason; $evidence"
+    fi
+    write_manifest "$outcome"
+    finalized=1
+    log "$(counter) $outcome $lane/$skill ($reason)"
+  }
+
+  # shellcheck disable=SC2329  # Invoked by the EXIT trap.
+  interrupted_run() {
+    [ "$finalized" = 1 ] && return
+    if { [ -n "$attempt_out" ] && refused_cyber "$attempt_out"; } ||
+        [ "$(report_status "$AUDIT_REPORT_PATH")" = blocked ]; then
+      finish_run blocked "terminal screening error; affected work stopped"
     else
-      run_codex  "$lane" "$skill" "$model" "$effort" "$out"; rc=$?
+      finish_run incomplete "runner interrupted; reconcile saved coverage before continuing"
+    fi
+  }
+  trap interrupted_run EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  write_manifest in-progress
+
+  while :; do
+    [ "$engine" = claude ] && wait_for_quota "$lane" "$model"
+    attempts=$((attempts + 1))
+    # Attempt files are never overwritten, including those from older runner invocations.
+    local log_index=$attempts
+    while [ -e "$out.attempt$log_index" ]; do log_index=$((log_index + 1)); done
+    attempt_out="$out.attempt$log_index"
+    log "$(counter) start $lane/$skill (attempt $attempts)"
+    if [ "$engine" = claude ]; then
+      run_claude "$lane" "$skill" "$model" "$effort" "$attempt_out"; rc=$?
+    else
+      run_codex "$lane" "$skill" "$model" "$effort" "$attempt_out"; rc=$?
     fi
     t1=$(date +%s)
-    # Keep this attempt's output; a retry would otherwise overwrite the only evidence of why
-    # the previous one failed.
-    [ -f "$out" ] && cp "$out" "$out.attempt$attempts"
+    # Keep the conventional log path as a view of the latest immutable attempt.
+    if [ -f "$out" ] && [ "$attempts" = 1 ]; then
+      cp "$out" "$(mktemp "$out.previous.XXXXXX")"
+    fi
+    cp "$attempt_out" "$out"
 
-    if report_ok "$lane" "$skill"; then
-      local bytes; bytes=$(wc -c < "$(report_path "$lane" "$skill")" | tr -d ' ')
-      log "$(counter) done  $lane/$skill in $(( (t1 - t0) / 60 ))m (${bytes}B)"
-      printf '%s\t%s\t%s\t%s\tok\t%s\t%s\t%s\t%s\n' \
-        "$started" "$(ts)" "$lane" "$skill" "$((t1 - t0))" "$attempts" "$bytes" \
-        "$(session_of "$out")" >> "$MANIFEST"
+    # A policy stop wins even over a prematurely complete report or a quota diagnostic.
+    if refused_cyber "$attempt_out" || [ "$(report_status "$AUDIT_REPORT_PATH")" = blocked ]; then
+      finish_run blocked "terminal screening stop; no automatic retry or redispatch"
+      return 1
+    fi
+    if killed_background "$attempt_out"; then
+      finish_run incomplete "background workstreams were terminated"
+      return 1
+    fi
+    if [ "$rc" -eq 0 ] && [ "$(report_status "$AUDIT_REPORT_PATH")" = complete ] &&
+        engine_completed "$engine" "$attempt_out"; then
+      finish_run complete "workflow marked complete in $(( (t1 - t0) / 60 ))m"
       return 0
     fi
 
-    # No report. Quota, or a real failure?
-    if hit_quota "$out"; then
+    # A report, a workstream file or model activity in the log is partial work to reconcile,
+    # even after an ordinary failure.
+    if [ -e "$AUDIT_REPORT_PATH" ] ||
+        [ -n "$(workstream_artifacts "$lane" "$skill")" ] ||
+        jq -Rse 'any(split("\n")[] | fromjson? | select(type == "object");
+          .type == "assistant" or .type == "item.started" or .type == "item.updated"
+          or .type == "item.completed")' "$attempt_out" >/dev/null 2>&1; then
+      finish_run incomplete "CLI exited rc=$rc without a verified workflow completion"
+      return 1
+    fi
+    if hit_quota "$attempt_out"; then
       if [ "$waited" -ge "$QUOTA_MAX_WAIT" ]; then
-        log "$(counter) ABORT $lane/$skill: still quota-limited after $((waited / 3600))h"
-        printf '%s\t%s\t%s\t%s\tquota-exhausted\t%s\t%s\t0\t%s\n' \
-          "$started" "$(ts)" "$lane" "$skill" "$((t1 - t0))" "$attempts" "$(session_of "$out")" >> "$MANIFEST"
+        finish_run quota-exhausted "quota wait exhausted after $((waited / 3600))h"
         return 2
       fi
       log "  quota  $lane/$skill: limit hit, sleeping ${QUOTA_SLEEP}s (waited $((waited / 60))m)"
       sleep "$QUOTA_SLEEP"; waited=$((waited + QUOTA_SLEEP))
-      attempts=$((attempts - 1))   # a quota wait is not a failed attempt
       continue
     fi
-
-    if [ "$attempts" -ge "$retry_max" ]; then
-      local sid; sid=$(session_of "$out")
-      log "$(counter) FAIL  $lane/$skill (rc=$rc, no report); log: $out"
-      if killed_background "$out"; then
-        log "        cause: background subagents killed at the print wait ceiling"
-        log "        this run did real work before it was cut off -- resume and ask for the report"
-      elif refused_cyber "$out"; then
-        log "        cause: codex cyber-policy refusal; usually clears on a re-ask"
-      fi
-      # A report under some other model directory means the run finished and misfiled it, which
-      # is a different problem from a run that produced nothing.
+    failures=$((failures + 1))
+    if [ "$failures" -ge "$retry_max" ]; then
+      finish_run failed "CLI exited rc=$rc without writing a report or starting work"
+      # A recent file in another lane is only a candidate, never evidence of attribution.
       local stray
-      stray=$(find "$OUT_ROOT" -mindepth 2 -maxdepth 2 -name "$skill.md" -newermt "$started" \
-                ! -path "$(report_path "$lane" "$skill")" 2>/dev/null | head -1)
-      if [ -n "$stray" ]; then
-        log "        cause: report written to $stray, not $(report_path "$lane" "$skill")"
-        log "        the audit finished; move it into place rather than re-running"
-      fi
-      [ -n "$sid" ] && log "        resume: $(resume_cmd "$engine" "$sid")"
-      printf '%s\t%s\t%s\t%s\tfailed\t%s\t%s\t0\t%s\t%s\n' \
-        "$started" "$(ts)" "$lane" "$skill" "$((t1 - t0))" "$attempts" "${sid:--}" \
-        "$([ -n "$sid" ] && resume_cmd "$engine" "$sid")" >> "$MANIFEST"
+      while IFS= read -r stray; do
+        [ -n "$stray" ] &&
+          log "  unverified candidate report: $stray (ownership and coverage not checked)"
+      done < <(find "$OUT_ROOT" -mindepth 2 -maxdepth 2 -name "$skill.md" -newermt "$started" \
+        ! -path "$AUDIT_REPORT_PATH" 2>/dev/null)
       return 1
     fi
-    log "  retry  $lane/$skill (rc=$rc, no report written)"
+    log "  retry  $lane/$skill (ordinary failure rc=$rc; nothing written)"
     sleep 60
   done
-}
+)
 
 run_lane() {
-  local spec=$1 lane engine model effort
+  local spec=$1 lane engine model effort failed=0 rc
   IFS='|' read -r lane engine model effort <<< "$spec"
   mkdir -p "$OUT_ROOT/$lane"
   log "$(counter) lane $lane starting ($engine${model:+ $model} @ $effort)"
+  # run_one returns 130 or 143 once it has recorded an interrupt or TERM. Exiting here stops the
+  # lane, and in the main shell the battery, before another skill or lane starts.
   local s
   for s in "${SKILLS[@]}"; do
-    run_one "$lane" "$engine" "$model" "$effort" "$s"
+    run_one "$lane" "$engine" "$model" "$effort" "$s"; rc=$?
+    case "$rc" in
+      0) ;;
+      130|143) log "$(counter) lane $lane stopped by a signal at $lane/$s (rc=$rc)"; exit "$rc" ;;
+      *) failed=1 ;;
+    esac
   done
-  log "$(counter) lane $lane complete"
+  log "$(counter) lane $lane finished"
+  return "$failed"
 }
 
 # --------------------------------------------------------------------------------------------
 # Consolidation
 
 consolidate() {
-  local target="$OUT_ROOT/shared/audit-consolidated.md"
+  local target="$OUT_ROOT/shared/audit-consolidated.md" mode=${1:-automatic}
+  # A blocked consolidation refuses every later one until a released row follows it.
+  if [ "$(last_status shared audit-consolidated)" = blocked ]; then
+    log "  hold consolidation: prior terminal screening stop; reconcile its artifacts, then"
+    log "  run --release shared/audit-consolidated"
+    return 1
+  fi
   mkdir -p "$OUT_ROOT/shared"
   log "consolidating into $target"
 
@@ -550,6 +757,31 @@ consolidate() {
                  ! -path "$LOG_ROOT/*" | wc -l | tr -d ' ')
   [ "$n" -gt 0 ] || { log "  no reports to consolidate"; return 1; }
   log "  $n reports"
+
+  local rows inventory="(not written on a dry run)"
+  rows=$(printf 'report\taudit_status\trunner_outcome\n'
+    find "$OUT_ROOT" -mindepth 2 -maxdepth 2 -name '*.md' \
+        ! -path "$OUT_ROOT/shared/*" ! -path "$LOG_ROOT/*" | sort |
+      while IFS= read -r source; do
+        lane=$(basename "$(dirname "$source")"); skill=$(basename "$source" .md)
+        printf '%s\t%s\t%s\n' "$source" "$(run_status "$lane" "$skill")" \
+          "$(last_status "$lane" "$skill")"
+      done)
+  if [ "$DRY_RUN" = 0 ]; then
+    inventory=$(mktemp "$LOG_ROOT/consolidation-sources.tsv.XXXXXX") || return 1
+    printf '%s\n' "$rows" > "$inventory"
+  fi
+  # A blocked report anywhere in the tree, or a pair whose last manifest row is blocked, holds the
+  # automatic pass. It clears once the report is reconciled into the queue, archived out of
+  # .local/audits/<model>/, and its pair released; --consolidate runs regardless.
+  if [ "$mode" = automatic ] && {
+      printf '%s\n' "$rows" | awk -F'\t' '$2 == "blocked" { found=1 } END { exit !found }' ||
+      awk -F'\t' 'NR > 1 { state[$3 "/" $4]=$5 }
+        END { for (key in state) if (state[key] == "blocked") exit 0; exit 1 }' "$MANIFEST";
+    }; then
+    log "  automatic consolidation held after screening stop; status inventory: $inventory"
+    return 0
+  fi
 
   # general-purpose, NOT the auditor: the auditor carries a mandatory-report-write gate that will
   # pick a canonical filename and overwrite a source report it was asked to read.
@@ -565,6 +797,14 @@ section grouping. Put detailed claims, sources, and evidence in item files, not 
 
 Read every source report, including its corrections and evaluator follow-ups; do not sample.
 Exclude shared and logs from the source-report inventory.
+Retain claims from incomplete, in-progress, blocked, and unclassified reports with their exact
+provenance, verification state, and missing phases. Only explicit complete reports count as
+completed audit coverage. A blocked run remains blocked even if its report says complete.
+Do not retry, rephrase, split, reroute, or change models for screened work during consolidation.
+For blocked sources, retain only already-recorded permitted evidence. Do not reconstruct a
+screened response or execute pending blocked verification through the consolidation model.
+Record source statuses and missing coverage in queue/history.md and an index coverage summary;
+do not silently discard verified findings because their containing report is unfinished.
 Use focused section workstreams if needed, then verify coverage across the whole report set.
 Read any existing index and update matching items before allocating new IDs. Preserve source
 reports, existing IDs, statuses, decisions, and counterarguments; do not recreate the queue.
@@ -594,16 +834,28 @@ the index focused on continuing work. Historical measurements are not new verifi
 Consolidation does not authorize production fixes or commits.
 PROMPT
 )
+  prompt+=$'\n\nRead the runner status inventory: '
+  prompt+="$inventory"
+  prompt+=$'\nRead the runner manifest for attempts with missing reports: '
+  prompt+="$MANIFEST"
 
-  local out="$LOG_ROOT/consolidate.log"
   local -a cmd=(claude -p "$prompt" --model opus --effort max
                  --permission-mode bypassPermissions --output-format json)
   [ "$RUN_TIMEOUT" -gt 0 ] && cmd=(timeout "$RUN_TIMEOUT" "${cmd[@]}")
 
   if [ "$DRY_RUN" = 1 ]; then log "  [dry-run] would consolidate $n reports"; return 0; fi
 
-  "${cmd[@]}" > "$out" 2>&1
-  if [ -f "$target" ]; then
+  local rc out started
+  out=$(mktemp "$LOG_ROOT/consolidate.log.XXXXXX") || return 1
+  started=$(ts)
+  "${cmd[@]}" > "$out" 2>&1; rc=$?
+  if refused_cyber "$out"; then
+    printf '%s\t%s\tshared\taudit-consolidated\tblocked\t0\t1\t0\t%s\t\n' \
+      "$started" "$(ts)" "$(session_of "$out")" >> "$MANIFEST"
+    log "  consolidation blocked by terminal screening error; preserved sources and log: $out"
+    return 1
+  fi
+  if [ "$rc" -eq 0 ] && engine_completed claude "$out" && [ -f "$target" ]; then
     log "  consolidated -> $target ($(wc -l < "$target" | tr -d ' ') lines)"
   else
     log "  FAILED: no $target written; see $out"
@@ -616,8 +868,9 @@ PROMPT
 
 TOTAL_RUNS=$(( ${#LANES[@]} * ${#SKILLS[@]} ))
 
+if [ -n "$RELEASE" ]; then release_runs "$RELEASE"; exit 0; fi
 if [ "$STATUS_ONLY" = 1 ]; then show_status; exit 0; fi
-if [ "$CONSOLIDATE_ONLY" = 1 ]; then consolidate; exit $?; fi
+if [ "$CONSOLIDATE_ONLY" = 1 ]; then consolidate explicit; exit $?; fi
 
 banked=$(banked_count)
 log "plan: ${#LANES[@]} lanes x ${#SKILLS[@]} skills = $TOTAL_RUNS runs; $banked banked, $((TOTAL_RUNS - banked)) outstanding"
@@ -631,7 +884,12 @@ if [ "$DRY_RUN" = 1 ]; then
   for spec in "${LANES[@]}"; do
     lane=${spec%%|*}
     for s in "${SKILLS[@]}"; do
-      report_ok "$lane" "$s" && printf '  have %s/%s\n' "$lane" "$s" || printf '  RUN  %s/%s\n' "$lane" "$s"
+      status=$(run_status "$lane" "$s")
+      case "$status" in
+        complete) printf '  have %s/%s (complete)\n' "$lane" "$s" ;;
+        missing) printf '  RUN  %s/%s\n' "$lane" "$s" ;;
+        *) printf '  hold %s/%s (%s; reconciliation required)\n' "$lane" "$s" "$status" ;;
+      esac
     done
   done
   [ "$NO_CONSOLIDATE" = 1 ] || consolidate
@@ -639,6 +897,7 @@ if [ "$DRY_RUN" = 1 ]; then
 fi
 
 start_all=$(date +%s)
+run_failed=0
 
 # Codex draws on a separate quota pool, so it runs alongside the Claude lanes. The Claude lanes
 # run one after another, because a mid-run exhaustion breaks an audit rather than pausing it.
@@ -652,17 +911,18 @@ done
 
 for spec in "${LANES[@]}"; do
   [ "$(printf '%s' "$spec" | cut -d'|' -f2)" = codex ] && continue
-  run_lane "$spec"
+  run_lane "$spec" || run_failed=1
 done
 
 if [ -n "$codex_pid" ]; then
   log "waiting for the codex lane"
-  wait "$codex_pid"
+  wait "$codex_pid" || run_failed=1
 fi
 
 log "all lanes finished in $(( ($(date +%s) - start_all) / 60 ))m"
 
 show_status
 
-[ "$NO_CONSOLIDATE" = 1 ] || consolidate
+[ "$NO_CONSOLIDATE" = 1 ] || consolidate || run_failed=1
 log "done"
+exit "$run_failed"

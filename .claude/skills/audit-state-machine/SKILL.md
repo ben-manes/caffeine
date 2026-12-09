@@ -7,7 +7,7 @@ agent: auditor
 disable-model-invocation: true
 ---
 
-Audit the cache's explicit state machines for **illegal transitions**, **missed
+Audit Caffeine's in-process cache state machines for **illegal transitions**, **missed
 transitions** (lost wakeups), and **ABA across transitions**. The snapshot audits
 trace fields and methods one at a time; this one builds the full transition table
 for each machine and asks whether every reachable interleaving keeps the machine
@@ -16,6 +16,12 @@ illegal transition resurrects a dead node or strands a future.
 
 Scope: `$ARGUMENTS` names one machine (`drain`, `node` or `async`), otherwise all three.
 
+Trace the selected machines and the callers, callbacks, and maintenance tasks that can change
+them. Source analysis, local Java regression and concurrency tests, and TLA+ models check
+maintenance progress, node lifecycle, weight accounting, and async completion and expiration.
+Test harnesses and model counterexamples provide diagnostic evidence for these cache properties
+under the recorded configurations and bounds.
+
 The drain/maintenance path was recently changed ("assist maintenance directly when
 the write buffer is full"), so Machine 1 is the priority.
 
@@ -23,7 +29,10 @@ the write buffer is full"), so Machine 1 is the priority.
 
 States: `IDLE`, `REQUIRED`, `PROCESSING_TO_IDLE`, `PROCESSING_TO_REQUIRED`.
 Transition sites: `afterWrite`, `scheduleAfterWrite`, `scheduleDrainBuffers`,
-`maintenance`, `rescheduleCleanUpIfIncomplete`, `performCleanUp`. Access via
+`maintenance` and the budget re-arms inside its cycle, `rescheduleCleanUpIfIncomplete`,
+`performCleanUp`, and `clear`, which resets a pending status and runs no maintenance under its lock.
+`PerformCleanupTask.run` writes no status but decides who drives the exit: a copy returns when
+another thread waits for the eviction lock. Access via
 `drainStatusOpaque`/`drainStatusAcquire`, `casDrainStatus`,
 `setDrainStatusOpaque`/`setDrainStatusRelease`.
 
@@ -45,6 +54,14 @@ inline-assist path runs — what is the next state and who drives it? Then attac
 4. **Pacer coupling**: `rescheduleCleanUpIfIncomplete` gates on `REQUIRED &&
    !pacer.isScheduled()`. Can `REQUIRED` coexist with no scheduled pacer and no in-flight
    maintenance — i.e. the cache wedged until the next user operation happens to drive it?
+
+[specs/DrainMachine.tla](specs/DrainMachine.tla) models this machine under sequential
+consistency: the write buffer's claim-then-publish offer, the eviction lock's wait set, queued
+copies of the maintenance task, `cleanUp`, `clear` and a read that nudges. It cannot reach the
+weak-memory strand, the pacer arm, a rejecting or same-thread executor, reentrant maintenance or a
+throw inside a cycle, so attacks 3 and 4 are still settled by reading and by the tools under
+*Output*. A new taker of the eviction lock, or a change to what a copy defers to, needs an action
+there before its checks mean anything.
 
 ## Machine 2: Node lifecycle
 
@@ -76,10 +93,13 @@ The cache dates an async entry's node in a step apart from its future's completi
 `handleCompletion`'s quiet replace finalizes a load or put, and `fillProxies` a `getAll` proxy
 that its caller completed early, which stays ready but not finalized for the whole bulk load.
 Dependents run newest first, so a stage that a caller chained onto the future runs before the
-cache's handler, and maintenance it triggers sees the third state. Sites: `isComputingAsync`
-(`!Async.isReady`), `ASYNC_EXPIRY` and the `MAXIMUM_EXPIRY` tests of a timestamp, `refreshes()`,
-the refresh bit in `writeTime` (`& 1L`). [specs/AsyncExpiry.tla](specs/AsyncExpiry.tla) models
-the expiration scans over these states.
+cache's handler, and maintenance it triggers sees the third state. The read paths leave the
+access time's sentinel to the finalization (`setAccessTimeOnRead`), as `tryExpireAfterRead` does
+for the variable time. When they did not, a read in the third state let `expireAfterAccess` expire
+the entry before finalization, and the finalizing replace took its `garbage` exit. Sites:
+`isComputingAsync` (`!Async.isReady`), `ASYNC_EXPIRY` and the `MAXIMUM_EXPIRY` tests of a
+timestamp, `refreshes()`, the refresh bit in `writeTime` (`& 1L`).
+[specs/AsyncExpiry.tla](specs/AsyncExpiry.tla) models the expiration scans over these states.
 
 1. Can an entry be treated as both computing-async and expired/evicted in a way that
    strands the future or the `ASYNC_EXPIRY` timestamp? (Historical: timestamp stuck
