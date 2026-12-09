@@ -38,6 +38,6 @@ public final class AddExpireAfterWrite implements Rule<LocalCacheContext> {
         .addStatement("return true")
         .returns(boolean.class)
         .build());
-    context.addAcquireReleaseField(long.class, "expiresAfterWriteNanos");
+    context.addPlainAndAcquireField(long.class, "expiresAfterWriteNanos");
   }
 }

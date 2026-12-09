@@ -101,8 +101,9 @@ Details: [eviction](../docs/design-decisions.md#eviction),
   obtrusion and the `VarExpiration.putIfAbsent` duration.
 - Weak/soft references' `keyReference` accessors are opaque, not plain or volatile. Preserve
   the fence between publishing a replacement value reference and clearing the old one.
-- Outside `evictionLock`, use `maximumAcquire` / `weightedSizeAcquire`. Plain long reads can
-  tear on 32-bit JVMs; accessor names alone do not establish the caller's lock state.
+- Outside `evictionLock`, use `maximumAcquire`, `weightedSizeAcquire` and the
+  `expiresAfter*NanosAcquire` readers. Plain long reads can tear on 32-bit JVMs; accessor names
+  alone do not establish the caller's lock state.
 - `scheduleAfterWrite` retries a failed IDLE-state CAS against the observed status. Scheduling
   from the stale read can miss an in-flight drain that already passed the write's task.
 - A wheel tick is `2^30` ns (~1.074s). Queries filter expired entries immediately; physical

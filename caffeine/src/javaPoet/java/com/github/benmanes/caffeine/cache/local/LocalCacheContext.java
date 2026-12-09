@@ -40,10 +40,35 @@ public final class LocalCacheContext extends RuleContext {
     this.constructor = MethodSpec.constructorBuilder();
   }
 
+  /** Adds a field that is read with acquire and written with release semantics. */
   public void addAcquireReleaseField(Class<?> type, String name) {
     addVarHandle(LOCAL_CACHE_FACTORY, name, TypeName.get(type));
     classSpec.addField(FieldSpec.builder(type, name, Modifier.VOLATILE).build());
     classSpec.addMethod(MethodSpec.methodBuilder(name)
+        .addModifiers(protectedFinalModifiers())
+        .addStatement("return ($L) $L.getAcquire(this)", type, varHandleName(name))
+        .returns(type)
+        .build());
+    classSpec.addMethod(MethodSpec.methodBuilder("set" + capitalize(name))
+        .addModifiers(protectedFinalModifiers())
+        .addParameter(type, name)
+        .addStatement("$L.setRelease(this, $N)", varHandleName(name), name)
+        .build());
+  }
+
+  /**
+   * Adds a field that is written with release semantics and read either plainly, by callers that
+   * hold the eviction lock, or with acquire semantics through its {@code Acquire} reader.
+   */
+  public void addPlainAndAcquireField(Class<?> type, String name) {
+    addVarHandle(LOCAL_CACHE_FACTORY, name, TypeName.get(type));
+    classSpec.addField(FieldSpec.builder(type, name, Modifier.VOLATILE).build());
+    classSpec.addMethod(MethodSpec.methodBuilder(name)
+        .addModifiers(protectedFinalModifiers())
+        .addStatement("return ($L) $L.get(this)", type, varHandleName(name))
+        .returns(type)
+        .build());
+    classSpec.addMethod(MethodSpec.methodBuilder(name + "Acquire")
         .addModifiers(protectedFinalModifiers())
         .addStatement("return ($L) $L.getAcquire(this)", type, varHandleName(name))
         .returns(type)

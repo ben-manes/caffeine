@@ -508,6 +508,11 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     throw new UnsupportedOperationException();
   }
 
+  /** Returns how long after the last access to an entry the map will retain that entry. */
+  protected long expiresAfterAccessNanosAcquire() {
+    throw new UnsupportedOperationException();
+  }
+
   protected void setExpiresAfterAccessNanos(long expireAfterAccessNanos) {
     throw new UnsupportedOperationException();
   }
@@ -519,6 +524,11 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
 
   /** Returns how long after the last write to an entry the map will retain that entry. */
   protected long expiresAfterWriteNanos() {
+    throw new UnsupportedOperationException();
+  }
+
+  /** Returns how long after the last write to an entry the map will retain that entry. */
+  protected long expiresAfterWriteNanosAcquire() {
     throw new UnsupportedOperationException();
   }
 
@@ -1048,8 +1058,8 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
       return false;
     }
     boolean expired =
-        (expiresAfterAccess() && (now - node.getAccessTime() >= expiresAfterAccessNanos()))
-        | (expiresAfterWrite() && (now - node.getWriteTime() >= expiresAfterWriteNanos()))
+        (expiresAfterAccess() && (now - node.getAccessTime() >= expiresAfterAccessNanosAcquire()))
+        | (expiresAfterWrite() && (now - node.getWriteTime() >= expiresAfterWriteNanosAcquire()))
         | (expiresVariable() && (now - node.getVariableTime() >= 0));
     VarHandle.loadLoadFence();
     return expired;
@@ -1565,7 +1575,8 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     }
     long tolerance = EXPIRE_TOLERANCE;
     long accessTime = node.getAccessTime();
-    if ((expiresAfterAccessNanos() <= tolerance) || (Math.abs(now - accessTime) > tolerance)) {
+    if ((expiresAfterAccessNanosAcquire() <= tolerance)
+        || (Math.abs(now - accessTime) > tolerance)) {
       node.setAccessTime(now);
     }
   }
@@ -1584,7 +1595,8 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
       return;
     }
     long tolerance = EXPIRE_TOLERANCE;
-    if ((expiresAfterAccessNanos() <= tolerance) || (Math.abs(now - accessTime) > tolerance)) {
+    if ((expiresAfterAccessNanosAcquire() <= tolerance)
+        || (Math.abs(now - accessTime) > tolerance)) {
       node.setAccessTime(now);
     }
   }
@@ -1615,7 +1627,8 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     long tolerance = EXPIRE_TOLERANCE;
     return
         (expiresAfterWrite()
-            && ((expiresAfterWriteNanos() <= tolerance) || (Math.abs(now - writeTime) > tolerance)))
+            && ((expiresAfterWriteNanosAcquire() <= tolerance)
+                || (Math.abs(now - writeTime) > tolerance)))
         || (refreshAfterWrite()
             && ((refreshAfterWriteNanos() <= tolerance) || (Math.abs(now - writeTime) > tolerance)))
         || (expiresVariable() && (Math.abs(varTime - variableTime) > tolerance));
@@ -3548,11 +3561,11 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     @Var long expiresAfter = Long.MAX_VALUE;
     if (expiresAfterAccess()) {
       expiresAfter = Math.min(expiresAfter,
-          expiresAfterAccessNanos() - Math.max(0L, now - node.getAccessTime()));
+          expiresAfterAccessNanosAcquire() - Math.max(0L, now - node.getAccessTime()));
     }
     if (expiresAfterWrite()) {
       expiresAfter = Math.min(expiresAfter,
-          expiresAfterWriteNanos() - Math.max(0L, toWriteTime(now) - writeTimeOf(node)));
+          expiresAfterWriteNanosAcquire() - Math.max(0L, toWriteTime(now) - writeTimeOf(node)));
     }
     if (expiresVariable()) {
       expiresAfter = node.getVariableTime() - now;
@@ -3576,10 +3589,10 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     proxy.removalListener = cache.removalListener();
     proxy.ticker = cache.expirationTicker();
     if (cache.expiresAfterAccess()) {
-      proxy.expiresAfterAccessNanos = cache.expiresAfterAccessNanos();
+      proxy.expiresAfterAccessNanos = cache.expiresAfterAccessNanosAcquire();
     }
     if (cache.expiresAfterWrite()) {
-      proxy.expiresAfterWriteNanos = cache.expiresAfterWriteNanos();
+      proxy.expiresAfterWriteNanos = cache.expiresAfterWriteNanosAcquire();
     }
     if (cache.expiresVariable()) {
       proxy.expiry = cache.expiry();
@@ -4636,7 +4649,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
             : OptionalLong.of(unit.convert(age, TimeUnit.NANOSECONDS));
       }
       @Override public long getExpiresAfter(TimeUnit unit) {
-        return unit.convert(cache.expiresAfterAccessNanos(), TimeUnit.NANOSECONDS);
+        return unit.convert(cache.expiresAfterAccessNanosAcquire(), TimeUnit.NANOSECONDS);
       }
       @Override public void setExpiresAfter(long duration, TimeUnit unit) {
         requireArgument(duration >= 0, "duration cannot be negative: %s %s", duration, unit);
@@ -4687,7 +4700,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
             : OptionalLong.of(unit.convert(age, TimeUnit.NANOSECONDS));
       }
       @Override public long getExpiresAfter(TimeUnit unit) {
-        return unit.convert(cache.expiresAfterWriteNanos(), TimeUnit.NANOSECONDS);
+        return unit.convert(cache.expiresAfterWriteNanosAcquire(), TimeUnit.NANOSECONDS);
       }
       @Override public void setExpiresAfter(long duration, TimeUnit unit) {
         requireArgument(duration >= 0, "duration cannot be negative: %s %s", duration, unit);

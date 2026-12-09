@@ -15,11 +15,9 @@
  */
 package com.github.benmanes.caffeine.cache.local;
 
-import static com.github.benmanes.caffeine.cache.RuleContext.varHandleName;
 import static com.github.benmanes.caffeine.cache.Specifications.ASYNC_CACHE_LOADER_PARAM;
 import static com.github.benmanes.caffeine.cache.Specifications.BUILDER_PARAM;
 import static com.github.benmanes.caffeine.cache.Specifications.FREQUENCY_SKETCH;
-import static com.github.benmanes.caffeine.cache.Specifications.LOCAL_CACHE_FACTORY;
 import static com.github.benmanes.caffeine.cache.Specifications.WINDOW_CLIMBER;
 import static com.github.benmanes.caffeine.cache.Specifications.kTypeVar;
 import static com.github.benmanes.caffeine.cache.Specifications.vTypeVar;
@@ -139,8 +137,8 @@ public final class AddMaximum implements Rule<LocalCacheContext> {
   }
 
   private static void addMaximumSize(LocalCacheContext context) {
-    addPlainAndAcquireField(context, long.class, "maximum");
-    addPlainAndAcquireField(context, long.class, "weightedSize");
+    context.addPlainAndAcquireField(long.class, "maximum");
+    context.addPlainAndAcquireField(long.class, "weightedSize");
 
     addField(context, long.class, "windowMaximum");
     addField(context, long.class, "windowWeightedSize");
@@ -191,27 +189,6 @@ public final class AddMaximum implements Rule<LocalCacheContext> {
         .addModifiers(context.protectedFinalModifiers())
         .addParameter(type, name)
         .addStatement("this.$1L = $1L", name)
-        .build());
-  }
-
-  private static void addPlainAndAcquireField(RuleContext context, Class<?> type, String name) {
-    context.addVarHandle(LOCAL_CACHE_FACTORY, name, TypeName.get(type));
-    context.classSpec.addField(FieldSpec.builder(type, name, Modifier.VOLATILE).build());
-    context.classSpec.addMethod(MethodSpec.methodBuilder(name)
-        .addModifiers(context.protectedFinalModifiers())
-        .addStatement("return ($L) $L.get(this)", type, varHandleName(name))
-        .returns(type)
-        .build());
-    context.classSpec.addMethod(MethodSpec.methodBuilder(name + "Acquire")
-        .addModifiers(context.protectedFinalModifiers())
-        .addStatement("return ($L) $L.getAcquire(this)",
-            type, varHandleName(name))
-        .returns(type)
-        .build());
-    context.classSpec.addMethod(MethodSpec.methodBuilder("set" + capitalize(name))
-        .addModifiers(context.protectedFinalModifiers())
-        .addParameter(type, name)
-        .addStatement("$L.setRelease(this, $N)", varHandleName(name), name)
         .build());
   }
 }

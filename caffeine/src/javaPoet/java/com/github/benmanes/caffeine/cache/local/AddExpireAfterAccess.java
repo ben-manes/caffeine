@@ -44,7 +44,7 @@ public final class AddExpireAfterAccess implements Rule<LocalCacheContext> {
   private static void fixedExpiration(LocalCacheContext context) {
     context.constructor.addStatement(
         "setExpiresAfterAccessNanos(builder.getExpiresAfterAccessNanos())");
-    context.addAcquireReleaseField(long.class, "expiresAfterAccessNanos");
+    context.addPlainAndAcquireField(long.class, "expiresAfterAccessNanos");
     context.classSpec.addMethod(MethodSpec.methodBuilder("expiresAfterAccess")
         .addModifiers(context.protectedFinalModifiers())
         .addStatement("return (timerWheel == null)")

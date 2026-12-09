@@ -37,8 +37,9 @@ paths:
   continues through the proxies and fails the aggregate `getAll` future if it encounters an error.
   Failure cleanup preserves a distinct successor future in both single and bulk completions;
   the two `AsyncCacheTest.*weigherFails_preservesConcurrentReplacement` methods pin that boundary.
-  Reinserting the same future creates no separate cleanup owner; its earlier failing finalizer
-  may still remove it. Do not add per-insertion generation tracking for that case.
+  Reinserting the same future creates no separate owner: its earlier finalizer may still remove
+  it on failure, or move its fixed access and write times on success. Do not add per-insertion
+  generation tracking for that case.
 - Read `handleCompletion`'s `deferred` flag **before storing the future**. A later readiness
   check could miss completion after insertion and leave weight 0 and the sentinel indefinitely.
   The flag is conservative: the future can complete before insertion reads it, so a quiet
@@ -62,9 +63,15 @@ paths:
 - A bulk proxy belongs to `AsyncBulkCompleter`, not `handleCompletion`. Cancellation leaves it
   mapped until `fillProxies` obtrudes the loaded value, and a caller's own completion of the proxy
   (`completeOnTimeout`) is served, without expiring, until then. This is accepted: cancellation may
-  abandon dependent actions without making the value uncacheable, and dropping the mapping
-  would prevent its eventual value from reaching a removal listener. Do not add cancellation
-  cleanup to the bulk path.
+  abandon dependent actions without making the value uncacheable, and dropping the mapping would
+  prevent its eventual value from reaching a removal listener. Do not add cancellation cleanup to
+  the bulk path, or let a caller's earlier completion win: the likeliest one is a timeout that
+  caller meant for itself. A caller that completes the proxy and writes it back with `put` dates its
+  own value, and the fill keeps that variable deadline for the loaded value. This is accepted too; a
+  caller that wants its own value replaces the mapping with a distinct future.
+- A single-key load's future is the loader's result, so a caller's `completeOnTimeout` on it becomes
+  the cached value and its `orTimeout` discards the load. Accepted: storing a cache-owned future per
+  load is declined, and callers apply a timeout to a `copy()`.
 - If bulk setup fails before loader dispatch, remove only that call's installed proxies and
   complete them exceptionally. A read-expiry throw on another key must not leave those futures
   ownerless; conditional removal preserves a concurrent replacement. Propagate the original

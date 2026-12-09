@@ -1002,8 +1002,17 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
 - `AsyncAsMapView.computeIfAbsent` stats diverging from `AsyncCache.get`.
 - `AsyncBulkCompleter.fillProxies` using 3-arg `replace` while `handleCompletion` uses the
   4-arg form with `shouldDiscardRefresh=false`.
-- `AsyncBulkCompleter.fillProxies`'s `obtrudeValue` overriding a caller's `cancel()` on a
-  shared proxy future.
+- `AsyncBulkCompleter.fillProxies`'s `obtrudeValue` overriding a caller's `cancel()`, `orTimeout`,
+  `completeOnTimeout` or `complete` on a shared proxy future. Letting the first completion win was
+  declined (Ben, 2026-12-09).
+- A caller's `completeOnTimeout` on a single-key load's shared future becoming the cached value, or
+  its `orTimeout` discarding the load (Ben, 2026-12-09). The future is the loader's result; see
+  [async put re-registration](design-decisions.md#async-put-re-registration).
+- `fillProxies` keeping the variable deadline that a caller's `put` gave a bulk proxy it completed
+  early, so the loaded value skips its own `expireAfterCreate` (Ben, 2026-12-09); see
+  [async put re-registration](design-decisions.md#async-put-re-registration).
+- An old successful finalizer moving a same-future reinsertion's fixed access and write times to
+  its own time. Reinsertion is not a new owner, and generation tracking is declined.
 - `AsyncBulkCompleter` double-evaluating a lazy bulk-load result.
 - `LocalAsyncCache.put(k, null-future)` calling unconditional `cache().remove(key)`.
 - `AsyncCache.asMap().entrySet()`'s `WriteThroughEntry.setValue(incompleteFuture)`

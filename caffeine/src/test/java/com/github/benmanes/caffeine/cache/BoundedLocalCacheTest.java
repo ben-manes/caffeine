@@ -8860,8 +8860,10 @@ final class BoundedLocalCacheTest {
     assertThrows(type, cache::accessOrderProtectedDeque);
     assertThrows(type, cache::writeOrderDeque);
     assertThrows(type, cache::expiresAfterAccessNanos);
+    assertThrows(type, cache::expiresAfterAccessNanosAcquire);
     assertThrows(type, () -> cache.setExpiresAfterAccessNanos(1L));
     assertThrows(type, cache::expiresAfterWriteNanos);
+    assertThrows(type, cache::expiresAfterWriteNanosAcquire);
     assertThrows(type, () -> cache.setExpiresAfterWriteNanos(1L));
     assertThrows(type, cache::refreshAfterWriteNanos);
     assertThrows(type, () -> cache.setRefreshAfterWriteNanos(1L));

@@ -1100,14 +1100,18 @@ runtime via `requireArgument`.
 
 ## Concurrency
 
-**`maximum` and `weightedSize` have a plain reader and an acquire reader, and no public-facing path
-may use the plain one.** `AddMaximum.addPlainAndAcquireField` emits `maximum` as a `VarHandle.get`,
-which guarantees bitwise atomicity only up to 32 bits, so a plain read of the 64-bit field can tear
-against `setMaximum`'s release write on a 32-bit JVM. The plain reader is for callers already
-holding `evictionLock`; everything reachable from the public API takes
-`maximumAcquire`/`weightedSizeAcquire`. There is no way to assert an access mode in a test, so this
-is a review-time invariant: check the call site's lock state, not the accessor's name. The three
-duration fields need no such care, since `addAcquireReleaseField` emits only an acquire reader.
+**`maximum`, `weightedSize` and the fixed expiration durations have a plain reader and an acquire
+reader, and no public-facing path may use the plain one.**
+`LocalCacheContext.addPlainAndAcquireField` emits the plain reader as a `VarHandle.get`, which
+guarantees bitwise atomicity only up to 32 bits, so a plain read of a 64-bit field can tear against
+its setter's release write on a 32-bit JVM. The plain reader is for callers already holding
+`evictionLock`, where maintenance reads these fields on every cycle; everything reachable without
+the lock takes the `Acquire` reader (`maximumAcquire`, `weightedSizeAcquire`,
+`expiresAfterAccessNanosAcquire`, `expiresAfterWriteNanosAcquire`). The durations qualify because
+`setExpiresAfter` stores them under the lock. The refresh duration's setter stores without it, so
+`addAcquireReleaseField` gives that field only an acquire reader. There is no way to assert an
+access mode in a test, so this is a review-time invariant: check the call site's lock state, not the
+accessor's name.
 
 **No debug-mode assertions.** Runtime invariant assertions are impractical for
 concurrent code — too hard to assert on a running system. Correctness relies on
@@ -2501,20 +2505,20 @@ read-side start broke.
 
 ## Async Put Re-registration
 
-**`AsyncCache.put(k, future)` re-registers a completion handler whenever the prior
-mapping differs by identity, so re-inserting an already-registered future
-double-fires `handleCompletion`.** The dedup in `LocalAsyncCache.put` only skips a
-*consecutive* same-instance put (`prior == castedFuture`), so `put(k, f1);
-put(k, f2); put(k, f1)` leaves two `whenComplete` handlers on `f1`. A single
-completion then replays `replace` + `recordLoadSuccess` once per handler. Accepted,
-because there is no correct dedup: we cannot inspect a future's already-registered
-dependent actions, and tracking our own registration history would be wrong (unbounded,
-and stale the moment the entry is replaced). It is benign regardless. Re-inserting a
-specific future instance after replacing it is unusual, and the second
-`replace(k, f1, f1)` is idempotent: `notifyOnReplace` suppresses on identity, and the
-quiet write preserves the expiration because the first handler already cleared the async
-sentinel, so the user's `Expiry` sees one creation rather than a creation and an update.
-The load is still counted once per handler. Pinned by
+**`AsyncCache.put(k, future)` re-registers a completion handler whenever the prior mapping differs
+by identity, so re-inserting an already-registered future double-fires `handleCompletion`.** The
+dedup in `LocalAsyncCache.put` only skips a *consecutive* same-instance put
+(`prior == castedFuture`), so `put(k, f1); put(k, f2); put(k, f1)` leaves two `whenComplete`
+handlers on `f1`. A single completion then replays `replace` + `recordLoadSuccess` once per handler.
+Accepted, because there is no correct dedup: we cannot inspect a future's already-registered
+dependent actions, and tracking our own registration history would be wrong (unbounded, and stale
+the moment the entry is replaced). It is benign regardless. Re-inserting a specific future instance
+after replacing it is unusual, and the second `replace(k, f1, f1)` changes neither the value nor the
+variable deadline: `notifyOnReplace` suppresses on identity, and because the first handler already
+cleared the async sentinel, the user's `Expiry` sees one creation rather than a creation and an
+update. A second handler that runs past the timestamp tolerance still moves the fixed access and
+write times to its own time, as an old finalizer does for a reinsertion (below). The load is still
+counted once per handler. Pinned by
 `AsyncCacheTest.put_reregisteredInstance_completionRegisteredTwice`.
 
 **A skipped registration re-finalizes a completion that the write raced.** `put` and both
@@ -2527,14 +2531,18 @@ afterwards, `handleRewrite` repeats the quiet `replace`, in `put` and the `asMap
 and `replace`s. Pinned by `AsyncCacheTest.put_sameInstance_completesDuringWrite`, its
 `AsyncAsMapTest` twins, and `AsyncCacheFrayTest.completion_concurrentSameInstancePut`.
 
-**Failure cleanup is scoped to the future, not to each insertion.** A deferred finalizer that
-fails its weigher or expiry removes `(key, future)` conditionally. If the same completed future
-was removed and reinserted meanwhile, that cleanup can remove it again: reinsertion does not
-create a new computation or cleanup owner. A distinct successor survives, as pinned by
-`AsyncCacheTest.handleCompletion_weigherFails_preservesConcurrentReplacement` and its `getAll`
-twin. Do not add an insertion-generation token for the same-future case. Repurposing that future
-with `obtrudeValue` does not establish an independent computation lifetime either; use a distinct
-future for that. This does not change the intentional bulk-proxy obtrusion below.
+**Finalization is scoped to the future, not to each insertion.** A deferred finalizer that fails its
+weigher or expiry removes `(key, future)` conditionally. If the same completed future was removed
+and reinserted meanwhile, that cleanup can remove it again: reinsertion does not create a new
+computation or cleanup owner. A finalizer that succeeds acts on the reinsertion the same way: its
+quiet `replace` finds the same future and moves the reinsertion's fixed access and write times to
+its own later time, while a variable deadline that the reinsertion set is kept. Both are the ABA of
+a reused future, which the cache cannot tell apart cheaply, and both outcomes are accepted as fair
+(Ben, 2026-12-09). A distinct successor survives, as pinned by
+`AsyncCacheTest.handleCompletion_weigherFails_preservesConcurrentReplacement` and its `getAll` twin.
+Do not add an insertion-generation token for the same-future case. Repurposing that future with
+`obtrudeValue` does not establish an independent computation lifetime either; use a distinct future
+for that. This does not change the intentional bulk-proxy obtrusion below.
 
 **A cancelled bulk proxy stays mapped, and the completer re-asserts its lifecycle.**
 `getAll` installs a proxy per absent key and gives its lifecycle to `AsyncBulkCompleter`
@@ -2562,6 +2570,41 @@ leave the completer's `replace` unable to install the loaded value. `Completable
 no API that satisfies every case and there is no clean decision matrix, so don't add
 cancel-aware completion logic to the bulk path, and don't screen the cancelled future out of
 `LocalAsyncCache.get`'s present branch, which the adopt-the-found-future decision covers.
+
+**The bulk fill overrides a caller's completion of its proxy; a single-key load does not.**
+`fillProxies` obtrudes the loaded value even when a caller completed the proxy first, because the
+cache was asked for the load and holds its result apart from the future it handed out. The likeliest
+such completion is a timeout the caller meant for itself: `orTimeout` and `completeOnTimeout`
+complete the future they are called on, and here that future is shared. Measured with either on the
+in-flight future: a bulk load still installs its value and returns it from `getAll`, while a
+single-key load caches the caller's fallback or, after `orTimeout`, discards the load. If the first
+completion won, one caller's timeout would decide the mapping for every reader, and each outcome
+would need its own decision: finalize a value the cache did not load, or remove the entry and drop
+the load. Ordering does not favor the caller either, since completing a returned future is not a
+cache operation and the fill takes effect after it. A `REPLACED` notification would need a choice of
+which value, and a failure the caller sets leaves the proxy without a handler to remove it, so the
+fill ignores the caller's completion as the choice least likely to leak or mishandle the entry (Ben,
+2026-12-09). The cost is the hazard `obtrudeValue` documents: the caller's `complete` returns true,
+and dependents that ran before the fill keep its outcome while later readers see the load's; those
+dependents keep it under either rule. A change to the mapping still beats the load on both paths,
+since a `put` of a distinct future or an `invalidate` leaves the completion's conditional `replace`
+nothing to finalize; a caller that wants its own value replaces the mapping with a distinct future.
+
+On a single-key load the mapped future is the loader's result, so `handleCompletion` cannot tell a
+caller's completion from the loader's and keeps the first. Overriding it would need the result
+recorded apart from the future, which the cache could do only for the futures it creates
+(`get(key, Function)` and the default `CacheLoader` paths), not for `AsyncCacheLoader` or
+`get(key, BiFunction)`, and storing a cache-owned future instead changes the returned future's
+identity and cancellation. Both objections are recorded in *Async Synchronous View*. Accepted (Ben,
+2026-12-09): a caller that wants a timeout applies it to `future.copy()`, the JDK's defensive copy
+against client completion.
+
+**A bulk proxy that the caller completes and writes back keeps the caller's deadline.** When the
+caller that completed the proxy also writes it back with `put`, that write dates the caller's value
+with `expireAfterCreate` and clears the sentinel, so the fill's quiet `replace` keeps that variable
+deadline and the loaded value never gets its own `expireAfterCreate`: one whose creation duration is
+shorter overstays by the difference. Without the write the proxy still carries the sentinel, and the
+fill dates the loaded value itself. Accepted with the override (Ben, 2026-12-09).
 
 ## TimerWheel
 
