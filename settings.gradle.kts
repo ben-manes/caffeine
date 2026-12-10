@@ -1,16 +1,7 @@
 @file:Suppress("UnstableApiUsage")
 pluginManagement {
   includeBuild("gradle/plugins")
-  repositories {
-    if (providers.environmentVariable("CI").isPresent) {
-      maven {
-        name = "googleMavenCentralMirror"
-        url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
-        mavenContent { releasesOnly() }
-      }
-    }
-    gradlePluginPortal()
-  }
+  apply(from = "$rootDir/gradle/repositories.settings.gradle.kts")
 }
 plugins {
   id("com.gradle.develocity") version "4.6.2"
@@ -21,13 +12,6 @@ plugins {
 
 dependencyResolutionManagement {
   repositories {
-    if (providers.environmentVariable("CI").isPresent) {
-      maven {
-        name = "googleMavenCentralMirror"
-        url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
-        mavenContent { releasesOnly() }
-      }
-    }
     mavenCentral()
   }
 }
