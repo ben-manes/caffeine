@@ -20,7 +20,7 @@ Generators (where field declarations and method shapes for evicting caches
 actually live): `caffeine/src/javaPoet/java/com/github/benmanes/caffeine/cache/`
 
 When auditing a field or method that appears in a generated class
-(`PS.java`, `WSSMS.java`, etc.), trace it back to the corresponding
+(`PS.java`, `WSSM.java`, etc.), trace it back to the corresponding
 `AddX.java` generator before drawing conclusions about its type or
 storage. Sample counters, weight fields, queue links, and many other
 core fields are declared in the generators, not in `BoundedLocalCache`.
