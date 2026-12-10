@@ -20,6 +20,7 @@ import static org.ops4j.pax.exam.CoreOptions.bundle;
 import static org.ops4j.pax.exam.CoreOptions.junitBundles;
 import static org.ops4j.pax.exam.CoreOptions.mavenBundle;
 import static org.ops4j.pax.exam.CoreOptions.options;
+import static org.ops4j.pax.exam.CoreOptions.repositories;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -48,7 +49,8 @@ public final class OSGiTest {
         bundle("file:" + System.getProperty("caffeine.osgi.jar")),
         bundle("file:" + System.getProperty("caffeine-guava.osgi.jar")),
         mavenBundle("com.google.guava", "failureaccess", "1.0.3"),
-        mavenBundle("com.google.guava", "guava", System.getProperty("guava.osgi.version")));
+        mavenBundle("com.google.guava", "guava", System.getProperty("guava.osgi.version")),
+        repositories("https://maven-central.storage-download.googleapis.com/maven2/"));
   }
 
   @Test

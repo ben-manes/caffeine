@@ -22,6 +22,7 @@ import static org.ops4j.pax.exam.CoreOptions.bundle;
 import static org.ops4j.pax.exam.CoreOptions.junitBundles;
 import static org.ops4j.pax.exam.CoreOptions.mavenBundle;
 import static org.ops4j.pax.exam.CoreOptions.options;
+import static org.ops4j.pax.exam.CoreOptions.repositories;
 
 import javax.cache.Caching;
 import javax.cache.spi.CachingProvider;
@@ -65,7 +66,8 @@ public final class OSGiTest {
         mavenBundle().groupId("org.osgi").artifactId("org.osgi.util.function")
             .version(System.getProperty("osgiUtil.function")),
         mavenBundle().groupId("org.osgi").artifactId("org.osgi.util.promise")
-            .version(System.getProperty("osgiUtil.promise")));
+            .version(System.getProperty("osgiUtil.promise")),
+        repositories("https://maven-central.storage-download.googleapis.com/maven2/"));
   }
 
   @Test

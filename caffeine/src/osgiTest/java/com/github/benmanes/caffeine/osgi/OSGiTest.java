@@ -19,6 +19,7 @@ import static org.junit.Assert.assertEquals;
 import static org.ops4j.pax.exam.CoreOptions.bundle;
 import static org.ops4j.pax.exam.CoreOptions.junitBundles;
 import static org.ops4j.pax.exam.CoreOptions.options;
+import static org.ops4j.pax.exam.CoreOptions.repositories;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -43,7 +44,8 @@ public final class OSGiTest {
   public Option[] config() {
     return options(
         junitBundles(),
-        bundle("file:" + System.getProperty("caffeine.osgi.jar")));
+        bundle("file:" + System.getProperty("caffeine.osgi.jar")),
+        repositories("https://maven-central.storage-download.googleapis.com/maven2/"));
   }
 
   @Test
