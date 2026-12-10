@@ -686,8 +686,15 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     }
 
     if ((frequencySketch() != null) && !isWeighted() && (weightedSize() >= (max >>> 1))) {
-      // Lazily initialize when close to the maximum size
-      frequencySketch().ensureCapacity(max);
+      initFrequencySketch(max);
+    }
+  }
+
+  /** Initializes the frequency sketch and read buffer if the capacity is positive. */
+  @GuardedBy("evictionLock")
+  void initFrequencySketch(long capacity) {
+    if (capacity > 0) {
+      frequencySketch().ensureCapacity(capacity);
       recordReads();
     }
   }
@@ -2076,11 +2083,8 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
         if (weightedSize() >= (maximum >>> 1)) {
           if (weightedSize() > MAXIMUM_CAPACITY) {
             evictEntries(expirationTicker().read());
-          } else {
-            // Lazily initialize when close to the maximum
-            long capacity = isWeighted() ? data.mappingCount() : maximum;
-            frequencySketch().ensureCapacity(capacity);
-            recordReads();
+          } else if ((maximum > 0) || (isWeighted() && (weight == 0))) {
+            initFrequencySketch(isWeighted() ? data.mappingCount() : maximum);
           }
         }
 

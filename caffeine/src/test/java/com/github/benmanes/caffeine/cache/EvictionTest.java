@@ -1267,6 +1267,37 @@ final class EvictionTest {
     assertThat(eviction.getMaximum()).isEqualTo(Long.MAX_VALUE - Integer.MAX_VALUE); // impl detail
   }
 
+  @ParameterizedTest
+  @CacheSpec(implementation = Implementation.Caffeine, population = Population.EMPTY,
+      initialCapacity = {InitialCapacity.DEFAULT, InitialCapacity.FULL},
+      maximumSize = Maximum.ZERO, weigher = {CacheWeigher.DISABLED, CacheWeigher.TEN})
+  void maximumSize_increase_fromZero(Cache<Int, Int> cache,
+      CacheContext context, Eviction<Int, Int> eviction) {
+    cache.put(context.absentKey(), context.absentValue());
+    assertThat(cache).isEmpty();
+
+    long unit = context.isWeighted() ? CacheWeigher.TEN.unitsPerEntry() : 1;
+    eviction.setMaximum(100 * unit);
+    assertThat(eviction.getMaximum()).isEqualTo(100 * unit);
+
+    // Populate past half capacity so the sketch initializes before the measured entries arrive
+    for (int i = 0; i < 50; i++) {
+      cache.put(Int.valueOf(i), Int.valueOf(i));
+    }
+    cache.invalidateAll();
+
+    for (int i = 100; i < 200; i++) {
+      cache.put(Int.valueOf(i), Int.valueOf(i));
+    }
+    for (int i = 0; i < 3; i++) {
+      assertThat(cache.getIfPresent(Int.valueOf(199))).isEqualTo(Int.valueOf(199));
+    }
+    cache.cleanUp();
+    cache.put(Int.valueOf(200), Int.valueOf(200));
+    assertThat(cache).containsKey(Int.valueOf(199));
+    assertThat(cache).doesNotContainKey(Int.valueOf(100));
+  }
+
   /* --------------- Policy: Coldest --------------- */
 
   @ParameterizedTest

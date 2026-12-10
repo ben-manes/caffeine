@@ -3566,6 +3566,78 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
+  @CacheSpec(compute = Compute.SYNC, population = Population.EMPTY,
+      initialCapacity = {InitialCapacity.DEFAULT, InitialCapacity.FULL},
+      maximumSize = Maximum.ZERO, weigher = {CacheWeigher.DISABLED, CacheWeigher.TEN},
+      expireAfterAccess = Expire.DISABLED, expireAfterWrite = Expire.DISABLED,
+      expiry = CacheExpiry.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG)
+  void fastpath_zeroMaximum(BoundedLocalCache<Int, Int> cache, CacheContext context) {
+    assertThat(cache.frequencySketch().isNotInitialized()).isTrue();
+    assertThat(cache.readBuffer).isSameInstanceAs(Buffer.disabled());
+
+    assertThat(cache.put(context.absentKey(), context.absentValue())).isNull();
+    cache.cleanUp();
+    assertThat(cache.frequencySketch().isNotInitialized()).isTrue();
+    assertThat(cache.readBuffer).isSameInstanceAs(Buffer.disabled());
+  }
+
+  @ParameterizedTest
+  @CacheSpec(compute = Compute.SYNC, population = Population.EMPTY,
+      initialCapacity = {InitialCapacity.DEFAULT, InitialCapacity.FULL},
+      maximumSize = Maximum.ZERO, weigher = CacheWeigher.ZERO,
+      expireAfterAccess = Expire.DISABLED, expireAfterWrite = Expire.DISABLED,
+      expiry = CacheExpiry.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG)
+  void fastpath_zeroMaximum_zeroWeightRetained(
+      BoundedLocalCache<Int, Int> cache, CacheContext context) {
+    assertThat(cache.frequencySketch().isNotInitialized()).isTrue();
+    assertThat(cache.readBuffer).isSameInstanceAs(Buffer.disabled());
+
+    assertThat(cache.put(context.absentKey(), context.absentValue())).isNull();
+    cache.cleanUp();
+    assertThat(cache.frequencySketch().isNotInitialized()).isFalse();
+    assertThat(cache.readBuffer).isInstanceOf(BoundedBuffer.class);
+  }
+
+  @ParameterizedTest
+  @CacheSpec(compute = Compute.SYNC, population = Population.EMPTY,
+      initialCapacity = {InitialCapacity.DEFAULT, InitialCapacity.FULL},
+      maximumSize = Maximum.ZERO, weigher = {CacheWeigher.DISABLED, CacheWeigher.TEN},
+      expireAfterAccess = Expire.DISABLED, expireAfterWrite = Expire.DISABLED,
+      expiry = CacheExpiry.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG)
+  void fastpath_zeroMaximum_grow(
+      BoundedLocalCache<Int, Int> cache, Eviction<Int, Int> eviction) {
+    assertThat(cache.frequencySketch().isNotInitialized()).isTrue();
+    assertThat(cache.readBuffer).isSameInstanceAs(Buffer.disabled());
+
+    long max = cache.isWeighted() ? 20 : 2;
+    eviction.setMaximum(max);
+    assertThat(cache.put(Int.valueOf(1), Int.valueOf(-1))).isNull();
+    cache.cleanUp();
+    assertThat(cache.frequencySketch().isNotInitialized()).isFalse();
+    assertThat(cache.readBuffer).isInstanceOf(BoundedBuffer.class);
+
+    assertThat(cache.get(Int.valueOf(1))).isNotNull();
+    assertThat(cache.readBuffer.writes()).isEqualTo(1);
+    cache.cleanUp();
+    assertThat(cache.readBuffer.reads()).isEqualTo(1);
+  }
+
+  @ParameterizedTest
+  @CacheSpec(compute = Compute.SYNC, population = Population.EMPTY,
+      maximumSize = Maximum.FULL, weigher = CacheWeigher.DISABLED,
+      expireAfterAccess = Expire.DISABLED, expireAfterWrite = Expire.DISABLED,
+      expiry = CacheExpiry.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG)
+  void fastpath_setMaximum_zero(
+      BoundedLocalCache<Int, Int> cache, Eviction<Int, Int> eviction) {
+    assertThat(cache.frequencySketch().isNotInitialized()).isTrue();
+    assertThat(cache.readBuffer).isSameInstanceAs(Buffer.disabled());
+
+    eviction.setMaximum(0);
+    assertThat(cache.frequencySketch().isNotInitialized()).isTrue();
+    assertThat(cache.readBuffer).isSameInstanceAs(Buffer.disabled());
+  }
+
+  @ParameterizedTest
   @CacheSpec(implementation = Implementation.Caffeine, compute = Compute.SYNC,
       population = Population.EMPTY, maximumSize = Maximum.FULL,
       weigher = {CacheWeigher.DISABLED, CacheWeigher.TEN}, expiry = CacheExpiry.DISABLED,
