@@ -1,10 +1,6 @@
 @file:Suppress("PackageDirectoryMismatch")
 import net.ltgt.gradle.errorprone.errorprone
 import net.ltgt.gradle.nullaway.nullaway
-import org.gradle.api.tasks.PathSensitivity.RELATIVE
-import java.net.URI
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 
 plugins {
   `java-library`
@@ -12,11 +8,15 @@ plugins {
   id("net.ltgt.errorprone")
 }
 
+// ErrorProne depends on Caffeine, which the caffeine project's own configurations resolve to the
+// project itself, so the processor path takes the released jar from a detached configuration
+val releasedCaffeine = configurations.detachedConfiguration(
+  dependencies.create(libs.caffeine.get())).apply { isTransitive = false }
+
 sourceSets.configureEach {
   configurations.named(annotationProcessorConfigurationName) {
     exclude(group = libs.caffeine.get().group)
-    dependencies.add(project.dependencies.create(
-      layout.buildDirectory.files("errorprone/caffeine-${libs.versions.caffeine.get()}.jar")))
+    dependencies.add(project.dependencies.create(project.files(releasedCaffeine)))
   }
 }
 
@@ -27,30 +27,7 @@ dependencies {
   errorprone(libs.bundles.errorprone.support)
 }
 
-// Gradle rewrites ErrorProne's dependency on Caffeine to a project dependency, which then fails.
-// Instead, we have to download and trick the build to put the jar on the compiler's classpath.
-val downloadCaffeine = tasks.register("downloadCaffeine") {
-  val version = libs.versions.caffeine.get()
-  inputs.property("version", version)
-
-  val library = file(layout.buildDirectory.file("errorprone/caffeine-$version.jar"))
-  outputs.cacheIf { true }
-  outputs.file(library)
-
-  doFirst {
-    library.parentFile.mkdirs()
-    val uri = URI.create("https://repo1.maven.org/maven2/"
-      + "com/github/ben-manes/caffeine/caffeine/$version/caffeine-$version.jar")
-    uri.toURL().openStream().buffered().use {
-      Files.copy(it, library.toPath(), REPLACE_EXISTING)
-    }
-  }
-}
-
 tasks.withType<JavaCompile>().configureEach {
-  inputs.files(downloadCaffeine.map { it.outputs.files })
-    .withPathSensitivity(RELATIVE)
-
   options.apply {
     errorprone {
       enabled = isEarlyAccess().zip(isLintEnabled()) { earlyAccess, lint -> !earlyAccess && lint }
