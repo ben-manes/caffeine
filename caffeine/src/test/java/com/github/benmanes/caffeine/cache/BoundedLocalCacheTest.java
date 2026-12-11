@@ -4940,7 +4940,8 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
-  @CacheSpec(compute = Compute.ASYNC, population = Population.EMPTY, keys = ReferenceType.STRONG)
+  @CacheSpec(compute = Compute.ASYNC, population = Population.EMPTY,
+      keys = ReferenceType.STRONG, loader = Loader.NEGATIVE)
   void asyncCompletion_removesRefresh(AsyncCache<Int, Int> cache, CacheContext context) {
     var localCache = ((LocalAsyncCache<Int, Int>) cache).cache();
     var keyRef = localCache.referenceKey(context.absentKey());
