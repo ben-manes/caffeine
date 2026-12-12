@@ -140,7 +140,10 @@ frozen probation baseline.
 `isValid()` expects settled async work: it fails on a future that is in flight or failed, and on
 any registered refresh. `isValidInFlight()`, on `CacheSubject` and `AsyncCacheSubject`, makes the
 same checks while loads and refreshes are pending, failing only on a completed refresh whose
-token remains. `LoadingCacheFuzzer` uses it, since pending work is the state it explores.
+token remains. `LoadingCacheFuzzer` uses it, since pending work is the state it explores. Both
+also fail if an unbounded cache without a loader has allocated its refresh map, even an empty one:
+the writes it sends straight to `ConcurrentHashMap` skip the refresh discard, which is safe only
+while it can hold no refresh.
 
 ### Removal listener verification
 

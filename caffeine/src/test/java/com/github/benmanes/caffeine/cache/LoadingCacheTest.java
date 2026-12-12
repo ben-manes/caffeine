@@ -1634,7 +1634,7 @@ final class LoadingCacheTest {
   @ParameterizedTest
   @CacheSpec(implementation = Implementation.Caffeine, population = Population.SINGLETON,
       compute = Compute.SYNC, loader = Loader.ASYNC_INCOMPLETE,
-      removalListener = Listener.CONSUMING)
+      removalListener = { Listener.CONSUMING, Listener.DISABLED })
   void refresh_discard_put(LoadingCache<Int, Int> cache, CacheContext context) {
     var future = cache.refresh(context.firstKey());
     assertThat(cache.policy().refreshes()).containsKey(context.firstKey());
@@ -1653,9 +1653,28 @@ final class LoadingCacheTest {
 
   @CheckNoEvictions
   @ParameterizedTest
+  @CacheSpec(implementation = Implementation.Caffeine, population = Population.EMPTY,
+      compute = Compute.SYNC, loader = Loader.ASYNC_INCOMPLETE,
+      removalListener = { Listener.CONSUMING, Listener.DISABLED })
+  void refresh_discard_putIfAbsent(LoadingCache<Int, Int> cache, CacheContext context) {
+    var future = cache.refresh(context.absentKey());
+    assertThat(cache.policy().refreshes()).containsKey(context.absentKey());
+    assertThat(cache.asMap().putIfAbsent(context.absentKey(), context.absentValue())).isNull();
+    assertThat(cache.policy().refreshes()).isEmpty();
+    future.complete(context.absentKey());
+
+    assertThat(cache).containsEntry(context.absentKey(), context.absentValue());
+    assertThat(context).removalNotifications().withCause(REPLACED)
+        .contains(context.absentKey(), context.absentKey())
+        .exclusively();
+    assertThat(context).stats().success(1);
+  }
+
+  @CheckNoEvictions
+  @ParameterizedTest
   @CacheSpec(implementation = Implementation.Caffeine, population = Population.SINGLETON,
       compute = Compute.SYNC, loader = Loader.ASYNC_INCOMPLETE,
-      removalListener = Listener.CONSUMING)
+      removalListener = { Listener.CONSUMING, Listener.DISABLED })
   void refresh_discard_replace(LoadingCache<Int, Int> cache, CacheContext context) {
     var future = cache.refresh(context.firstKey());
     assertThat(cache.policy().refreshes()).containsKey(context.firstKey());
@@ -1676,7 +1695,7 @@ final class LoadingCacheTest {
   @ParameterizedTest
   @CacheSpec(implementation = Implementation.Caffeine, population = Population.SINGLETON,
       compute = Compute.SYNC, loader = Loader.ASYNC_INCOMPLETE,
-      removalListener = Listener.CONSUMING)
+      removalListener = { Listener.CONSUMING, Listener.DISABLED })
   void refresh_discard_replaceConditionally(
       LoadingCache<Int, Int> cache, CacheContext context) {
     var future = cache.refresh(context.firstKey());
@@ -1721,7 +1740,7 @@ final class LoadingCacheTest {
   @ParameterizedTest
   @CacheSpec(implementation = Implementation.Caffeine, population = Population.SINGLETON,
       compute = Compute.SYNC, loader = Loader.ASYNC_INCOMPLETE,
-      removalListener = Listener.CONSUMING)
+      removalListener = { Listener.CONSUMING, Listener.DISABLED })
   void refresh_discard_remove(LoadingCache<Int, Int> cache, CacheContext context) {
     var future = cache.refresh(context.firstKey());
     assertThat(cache.policy().refreshes()).containsKey(context.firstKey());
@@ -1743,7 +1762,7 @@ final class LoadingCacheTest {
   @ParameterizedTest
   @CacheSpec(implementation = Implementation.Caffeine, population = Population.SINGLETON,
       compute = Compute.SYNC, loader = Loader.ASYNC_INCOMPLETE,
-      removalListener = Listener.CONSUMING)
+      removalListener = { Listener.CONSUMING, Listener.DISABLED })
   void refresh_discard_removeConditionally(
       LoadingCache<Int, Int> cache, CacheContext context) {
     var future = cache.refresh(context.firstKey());
@@ -1767,7 +1786,49 @@ final class LoadingCacheTest {
   @ParameterizedTest
   @CacheSpec(implementation = Implementation.Caffeine, population = Population.SINGLETON,
       compute = Compute.SYNC, loader = Loader.ASYNC_INCOMPLETE,
-      removalListener = Listener.CONSUMING)
+      removalListener = { Listener.CONSUMING, Listener.DISABLED })
+  void refresh_discard_invalidateAll(LoadingCache<Int, Int> cache, CacheContext context) {
+    var future = cache.refresh(context.firstKey());
+    assertThat(cache.policy().refreshes()).containsKey(context.firstKey());
+    cache.invalidateAll();
+    assertThat(cache.policy().refreshes()).isEmpty();
+    future.complete(context.firstKey());
+
+    assertThat(cache).doesNotContainKey(context.firstKey());
+    assertThat(context).removalNotifications().withCause(EXPLICIT)
+        .contains(
+            entry(context.firstKey(), requireNonNull(context.original().get(context.firstKey()))),
+            entry(context.firstKey(), context.firstKey()))
+        .exclusively();
+    assertThat(context).removalNotifications().hasSize(2);
+    assertThat(context).stats().success(1);
+  }
+
+  @CheckNoEvictions
+  @ParameterizedTest
+  @CacheSpec(implementation = Implementation.Caffeine, population = Population.EMPTY,
+      compute = Compute.SYNC, loader = Loader.ASYNC_INCOMPLETE,
+      removalListener = { Listener.CONSUMING, Listener.DISABLED })
+  void refresh_discard_computeIfAbsent(LoadingCache<Int, Int> cache, CacheContext context) {
+    var future = cache.refresh(context.absentKey());
+    assertThat(cache.policy().refreshes()).containsKey(context.absentKey());
+    assertThat(cache.asMap().computeIfAbsent(context.absentKey(), key -> context.absentValue()))
+        .isEqualTo(context.absentValue());
+    assertThat(cache.policy().refreshes()).isEmpty();
+    future.complete(context.absentKey());
+
+    assertThat(cache).containsEntry(context.absentKey(), context.absentValue());
+    assertThat(context).removalNotifications().withCause(REPLACED)
+        .contains(context.absentKey(), context.absentKey())
+        .exclusively();
+    assertThat(context).stats().success(2);
+  }
+
+  @CheckNoEvictions
+  @ParameterizedTest
+  @CacheSpec(implementation = Implementation.Caffeine, population = Population.SINGLETON,
+      compute = Compute.SYNC, loader = Loader.ASYNC_INCOMPLETE,
+      removalListener = { Listener.CONSUMING, Listener.DISABLED })
   void refresh_discard_computeIfPresent(LoadingCache<Int, Int> cache, CacheContext context) {
     var future = cache.refresh(context.firstKey());
     assertThat(cache.policy().refreshes()).containsKey(context.firstKey());
@@ -1788,7 +1849,7 @@ final class LoadingCacheTest {
   @ParameterizedTest
   @CacheSpec(implementation = Implementation.Caffeine, population = Population.SINGLETON,
       compute = Compute.SYNC, loader = Loader.ASYNC_INCOMPLETE,
-      removalListener = Listener.CONSUMING)
+      removalListener = { Listener.CONSUMING, Listener.DISABLED })
   void refresh_discard_compute(LoadingCache<Int, Int> cache, CacheContext context) {
     var future = cache.refresh(context.firstKey());
     assertThat(cache.policy().refreshes()).containsKey(context.firstKey());
@@ -1809,7 +1870,7 @@ final class LoadingCacheTest {
   @ParameterizedTest
   @CacheSpec(implementation = Implementation.Caffeine, population = Population.SINGLETON,
       compute = Compute.SYNC, loader = Loader.ASYNC_INCOMPLETE,
-      removalListener = Listener.CONSUMING)
+      removalListener = { Listener.CONSUMING, Listener.DISABLED })
   void refresh_discard_merge(LoadingCache<Int, Int> cache, CacheContext context) {
     var future = cache.refresh(context.firstKey());
     assertThat(cache.policy().refreshes()).containsKey(context.firstKey());

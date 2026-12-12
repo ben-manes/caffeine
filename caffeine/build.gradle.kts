@@ -80,7 +80,6 @@ dependencies {
   jmh(libs.jamm)
   jmh(libs.tcache)
   jmh(libs.cache2k)
-  jmh(libs.ehcache3)
   jmh(libs.hazelcast)
   jmh(libs.jackrabbit)
   jmh(libs.ascii.table)
@@ -88,6 +87,9 @@ dependencies {
   jmh(libs.bundles.coherence)
   jmh(libs.java.`object`.layout)
   jmh(libs.concurrentlinkedhashmap)
+  jmh(libs.ehcache3) {
+    exclude(group = "org.glassfish.jaxb", module = "jaxb-runtime")
+  }
 
   javaPoetImplementation(libs.guava)
   javaPoetImplementation(libs.javapoet)

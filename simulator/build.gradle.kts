@@ -23,7 +23,6 @@ dependencies {
   implementation(libs.cache2k)
   implementation(libs.fastcsv)
   implementation(libs.picocli)
-  implementation(libs.ehcache3)
   implementation(libs.fastutil)
   implementation(libs.hazelcast)
   implementation(libs.jfreechart)
@@ -38,6 +37,9 @@ dependencies {
   implementation(libs.infer.annotations)
   implementation(libs.spotbugs.annotations)
   implementation(libs.zero.allocation.hashing)
+  implementation(libs.ehcache3) {
+    exclude(group = "org.glassfish.jaxb", module = "jaxb-runtime")
+  }
 
   runtimeOnly(libs.zstd)
   runtimeOnly(libs.bundles.slf4j.jdk)

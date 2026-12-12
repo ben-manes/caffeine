@@ -1372,15 +1372,21 @@ computations*) or deadlocks against maintenance: the computation holds its bin w
 guarded: a held-lock check in `snapshot` would miss the listener's `cleanUp()` and the
 remapping-function arms.
 
-**`clear()`/`invalidateAll()` do not wait for an in-flight `computeIfAbsent` insert.** The insert
-is invisible to `clear()`'s `data.values()` snapshot (the CHM Traverser skips the in-flight
-`ReservationNode`), so it survives and serializes *after* the clear. CHM blocks per-bin and removes
-it, but both orderings are linearizable, and the layered design can't see CHM's internal per-bin state
-to block (a fix would require forking CHM). Inserts only — an in-flight *update* on an existing node
-**is** waited for (`clear()`'s `removeNode` goes through `computeIfPresent` + `synchronized(node)`).
-Documented user-facing on the `invalidateAll()` javadoc ("behavior … is undefined for an entry that is
-being loaded (or reloaded) and is otherwise not present") + the wiki. Don't flag the clear-vs-in-flight-
-insert divergence.
+**`clear()`/`invalidateAll()` make no promise about an in-flight `computeIfAbsent` insert.** A
+clear that walks the keys or nodes cannot see an insert into an empty bin (the CHM Traverser skips
+the in-flight `ReservationNode`), so that insert survives and serializes *after* the clear. An
+insert into a bin that holds another entry makes the clear wait instead, since removing that entry
+takes the bin lock the load holds, so whether a clear blocks depends on hashing. Once the load
+finishes, a clear that copied the keys or nodes first keeps the new entry, but one over the live
+key set (the unbounded cache with a loader and no removal listener) removes it when two or more
+entries precede it in the bin, because CHM's iterator reads each node's successor as it returns
+that node. An in-flight *update* on an existing node is always waited for, because removing its
+key takes the same lock. The unbounded cache without a loader or removal listener delegates to
+`ConcurrentHashMap.clear()`, which waits for every in-flight insert and removes it; the other paths
+can't see CHM's per-bin state to do the same (a fix would require forking CHM). Both orderings are
+linearizable, and the `invalidateAll()` javadoc ("behavior … is undefined for an entry that is
+being loaded (or reloaded) and is otherwise not present") and the wiki leave it undefined so that
+neither is relied on. Don't flag the divergence.
 
 **Eviction is async, not immediate.** After `put`, the cache may temporarily exceed
 `maximumSize` until the executor runs maintenance. Use `executor(Runnable::run)` for
@@ -2223,8 +2229,10 @@ no-op that "raced nothing," so it preserves the refresh (like `remove(k, wrongVa
 present key). The traversal-based bulk removals (`removeIf` and `retainAll` on the key, value
 and entry views) and `computeIfPresent` also preserve the node-less registration: the key is not
 an element of any view, so they match nothing for it, and only a purge (`remove(k)`,
-`invalidate`, `invalidateAll`, `clear()`, `compute -> null`) discards it. Don't move the
-absent-key discard back outside the bin lock.
+`invalidate`, `invalidateAll`, `clear()`, `compute -> null`) discards it. An unbounded cache
+without a loader never registers a refresh, so when no removal listener is configured its
+`remove(Object)` and `clear()` call `ConcurrentHashMap` directly. Don't move the absent-key discard
+back outside the bin lock.
 
 **A sync `refresh(k)` on an absent key is an isolated side-load; the async view makes it a
 first-class in-flight entry — a structurally-forced divergence, not a bug.**
@@ -2331,6 +2339,9 @@ so it can afford the correct behavior. Adding the `finally` here would make a *f
 **Quick reference — `discardRefresh` across the compute family** (verified consistent, both
 siblings). `compute`/`merge`/`computeIfPresent`/`replaceAll` all route through `remap`;
 `computeIfAbsent` uses `doComputeIfAbsent` (BLC) or a direct `data.computeIfAbsent` lambda (ULC).
+An unbounded cache without a loader cannot hold a refresh, so it calls `ConcurrentHashMap`
+directly for all but `replaceAll` unless a removal listener or recorded statistics needs the
+wrapping path.
 
 | Verdict | `remap` (compute · merge · computeIfPresent · replaceAll) | `computeIfAbsent` |
 |---|---|---|

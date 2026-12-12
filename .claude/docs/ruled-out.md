@@ -1324,13 +1324,19 @@ lifecycle handling, incomplete READMEs, extreme inputs, and unused configuration
   that CI is there to surface. The retries were for flaky network calls and Maven Central's rate
   limits, which the Google mirror ended: from June to October 2026 the canaries' retry absorbed
   five test failures and no network failure, and from 2026-11-17 to 12-07 `build.yml`'s absorbed
-  nine test failures and no network failure across 1,495 job logs. Three routes still reached
-  Central until 2026-12-10: the OSGi tests' runtime bundle downloads; Gradle's probe for the
+  nine test failures and no network failure across 1,495 job logs. Four routes still reached
+  Central until 2026-12-11: the OSGi tests' runtime bundle downloads; Gradle's probe for the
   coveralls plugin's declared module metadata, which the plugin portal lacks and forwards to
-  Central; and the ErrorProne processor path's own download of the released Caffeine jar, which
-  every `--rerun-tasks` job repeated. The OSGi tests now download through the mirror, the plugin
-  resolves from its POM, and the jar resolves through a detached configuration. Bring a retry back
-  if that noise returns.
+  Central; the ErrorProne processor path's own download of the released Caffeine jar, which every
+  `--rerun-tasks` job repeated; and ehcache's version range on `jaxb-runtime` in the benchmark and
+  simulator classpaths, which Gradle looks up in every repository on a cold cache or once the
+  cached version list is a day old. The OSGi tests now download through the mirror, the plugin
+  resolves from its POM, the jar resolves through a detached configuration, and `jaxb-runtime` is
+  excluded, since only ehcache's XML configuration uses it. bnd's baseline lookup of the released
+  versions still asks Central on a cold or day-old cache: bnd catches its failure, but Gradle then
+  disables Central for the rest of the build, so a later resolution that needs Central fails with
+  "Repository MavenRepo is disabled due to earlier error". Bring a retry back if that noise
+  returns.
 - `rerun-cancelled` re-running a Build job that hit its `timeout-minutes`. Every timeout it has
   re-run was the Fray leg stalling after its tests finished, on a remote build-cache store that
   hung (gradle/gradle#39064, a temporary network problem), and a re-run recovers it. A test hang

@@ -55,6 +55,9 @@ here have gone blind:
   exception on an executor, harness thread or dependent stage never reaches the test; a log is
   written on another thread, and `TestLoggerFactory` keeps events per thread.
 - **`assertThrows` wraps several calls**, so an earlier one can throw the expected type.
+- **The spec fixes a dimension the code branches on**, so the other branch never runs. The
+  `refresh_discard_*` tests fixed `Listener.CONSUMING`, and a listener-less unbounded write that
+  skipped the refresh discard passed them all. Include each value the change branches on.
 - **It hangs instead of failing.** Bound every wait (`await` with a timeout, `orTimeout` before a
   `join`). `@Timeout` in its default `SAME_THREAD` mode cannot end a blocked `join()`.
 
