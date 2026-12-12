@@ -71,6 +71,7 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
   final ConcurrentHashMap<K, V> data;
   final StatsCounter statsCounter;
   final boolean isRecordingStats;
+  final boolean canRefresh;
   final Executor executor;
   final boolean isAsync;
 
@@ -79,12 +80,14 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
   @Nullable Set<Entry<K, V>> entrySet;
   volatile @Nullable ConcurrentMap<Object, CompletableFuture<?>> refreshes;
 
-  UnboundedLocalCache(Caffeine<? super K, ? super V> builder, boolean isAsync) {
+  UnboundedLocalCache(Caffeine<? super K, ? super V> builder,
+      boolean isAsync, boolean canRefresh) {
     this.data = new ConcurrentHashMap<>(builder.getInitialCapacity());
     this.statsCounter = builder.getStatsCounterSupplier().get();
     this.removalListener = builder.getRemovalListener(isAsync);
     this.isRecordingStats = builder.isRecordingStats();
     this.executor = builder.getExecutor();
+    this.canRefresh = canRefresh;
     this.isAsync = isAsync;
   }
 
@@ -268,6 +271,10 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
       return value;
     }
 
+    if ((!recordStats || !isRecordingStats) && !canRefresh) {
+      return data.computeIfAbsent(key, mappingFunction);
+    }
+
     boolean[] missed = new boolean[1];
     value = data.computeIfAbsent(key, k -> {
       missed[0] = true;
@@ -291,6 +298,9 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
     // An optimistic fast path to avoid unnecessary locking
     if (!data.containsKey(key)) {
       return null;
+    }
+    if ((removalListener == null) && !canRefresh && !isRecordingStats) {
+      return data.computeIfPresent(key, remappingFunction);
     }
 
     // ensures that the removal notification is processed after the removal has completed
@@ -326,6 +336,9 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
       @Nullable Expiry<? super K, ? super V> expiry, boolean recordLoad,
       @Nullable RemapHints hints) {
     requireNonNull(remappingFunction);
+    if ((removalListener == null) && !canRefresh && (!isRecordingStats || !recordLoad)) {
+      return data.compute(key, remappingFunction);
+    }
     return remap(key, statsAware(remappingFunction, recordLoad),
         hints, /* computeIfAbsent= */ true);
   }
@@ -335,6 +348,9 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
       BiFunction<? super V, ? super V, ? extends @Nullable V> remappingFunction) {
     requireNonNull(remappingFunction);
     requireNonNull(value);
+    if ((removalListener == null) && !canRefresh && !isRecordingStats) {
+      return data.merge(key, value, remappingFunction);
+    }
 
     return remap(key, (K k, @Nullable V oldValue) ->
       (oldValue == null) ? value : statsAware(remappingFunction).apply(oldValue, value),
@@ -412,6 +428,10 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
   @Override
   @SuppressWarnings("ResultOfMethodCallIgnored")
   public void clear() {
+    if ((removalListener == null) && !canRefresh) {
+      data.clear();
+      return;
+    }
     var pending = refreshes;
     if (pending != null) {
       pending.clear();
@@ -444,6 +464,9 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
   @Override
   public @Nullable V put(K key, V value) {
     requireNonNull(value);
+    if ((removalListener == null) && !canRefresh) {
+      return data.put(key, value);
+    }
 
     @SuppressWarnings({"unchecked", "Varifier"})
     @Nullable V[] oldValue = (@Nullable V[]) new Object[1];
@@ -467,6 +490,9 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
     if (v != null) {
       return v;
     }
+    if (!canRefresh) {
+      return data.putIfAbsent(key, value);
+    }
 
     var added = new boolean[1];
     var val = data.computeIfAbsent(key, k -> {
@@ -486,6 +512,9 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
   @Override
   public @Nullable V remove(@Nullable Object key) {
     requireNonNull(key);
+    if ((removalListener == null) && !canRefresh) {
+      return data.remove(key);
+    }
 
     @SuppressWarnings("unchecked")
     var castKey = (K) key;
@@ -509,6 +538,9 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
     requireNonNull(key);
     if (value == null) {
       return false;
+    }
+    if ((removalListener == null) && !canRefresh) {
+      return data.remove(key, value);
     }
 
     @SuppressWarnings("unchecked")
@@ -535,6 +567,9 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
   @Override
   public @Nullable V replace(K key, V value) {
     requireNonNull(value);
+    if ((removalListener == null) && !canRefresh) {
+      return data.replace(key, value);
+    }
 
     @SuppressWarnings({"unchecked", "Varifier"})
     @Nullable V[] oldValue = (@Nullable V[]) new Object[1];
@@ -553,6 +588,9 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
       boolean shouldDiscardRefresh, boolean quietly) {
     requireNonNull(oldValue);
     requireNonNull(newValue);
+    if ((removalListener == null) && (!canRefresh || !shouldDiscardRefresh)) {
+      return data.replace(key, oldValue, newValue);
+    }
 
     @SuppressWarnings({"unchecked", "Varifier"})
     @Nullable V[] prev = (V[]) new Object[1];
@@ -1212,7 +1250,11 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
     @Nullable Policy<K, V> policy;
 
     UnboundedLocalManualCache(Caffeine<K, V> builder) {
-      cache = new UnboundedLocalCache<>(builder, /* isAsync= */ false);
+      this(builder, /* canRefresh= */ false);
+    }
+
+    UnboundedLocalManualCache(Caffeine<K, V> builder, boolean canRefresh) {
+      cache = new UnboundedLocalCache<>(builder, /* isAsync= */ false, canRefresh);
     }
 
     @Override
@@ -1305,7 +1347,7 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
     final @Nullable Function<Set<? extends K>, Map<K, V>> bulkMappingFunction;
 
     UnboundedLocalLoadingCache(Caffeine<K, V> builder, CacheLoader<? super K, V> cacheLoader) {
-      super(builder);
+      super(builder, /* canRefresh= */ true);
       this.cacheLoader = cacheLoader;
       this.mappingFunction = newMappingFunction(cacheLoader);
       this.bulkMappingFunction = newBulkMappingFunction(cacheLoader);
@@ -1353,7 +1395,8 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
     @SuppressWarnings("unchecked")
     UnboundedLocalAsyncCache(Caffeine<K, V> builder) {
       cache = new UnboundedLocalCache<>(
-          (Caffeine<K, CompletableFuture<V>>) builder, /* isAsync= */ true);
+          (Caffeine<K, CompletableFuture<V>>) builder, /* isAsync= */ true,
+          /* canRefresh= */ false);
     }
 
     @Override
@@ -1414,7 +1457,8 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
     UnboundedLocalAsyncLoadingCache(Caffeine<K, V> builder, AsyncCacheLoader<? super K, V> loader) {
       super(loader);
       cache = new UnboundedLocalCache<>(
-          (Caffeine<K, CompletableFuture<V>>) builder, /* isAsync= */ true);
+          (Caffeine<K, CompletableFuture<V>>) builder, /* isAsync= */ true,
+          /* canRefresh= */ true);
     }
 
     @Override

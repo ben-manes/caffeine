@@ -16,12 +16,14 @@
 package com.github.benmanes.caffeine.cache;
 
 import static com.google.common.truth.Truth.assertThat;
+import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.slf4j.event.Level.TRACE;
 
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 
@@ -59,7 +61,7 @@ final class UnboundedLocalCacheTest {
   @Test
   void computeIfAbsent_discardsRefresh() {
     var cache = new UnboundedLocalCache<Integer, Integer>(
-        Caffeine.newBuilder(), /* isAsync= */ false);
+        Caffeine.newBuilder(), /* isAsync= */ false, /* canRefresh= */ true);
     Integer key = 1;
     cache.refreshes().put(key, new CompletableFuture<>());
 
@@ -72,7 +74,7 @@ final class UnboundedLocalCacheTest {
   @Test
   void computeIfAbsent_discardsRefresh_null() {
     var cache = new UnboundedLocalCache<Integer, Integer>(
-        Caffeine.newBuilder(), /* isAsync= */ false);
+        Caffeine.newBuilder(), /* isAsync= */ false, /* canRefresh= */ true);
     Integer key = 1;
     cache.refreshes().put(key, new CompletableFuture<>());
 
@@ -86,7 +88,7 @@ final class UnboundedLocalCacheTest {
   @Test
   void computeIfAbsent_present() {
     var cache = new UnboundedLocalCache<Integer, Integer>(
-        Caffeine.newBuilder(), /* isAsync= */ false);
+        Caffeine.newBuilder(), /* isAsync= */ false, /* canRefresh= */ false);
     Integer key = 1;
     assertThat(cache.put(key, 2)).isNull();
 
@@ -99,7 +101,7 @@ final class UnboundedLocalCacheTest {
   @Test
   void remap_preserveRefresh_discardsOnValueChange() {
     var cache = new UnboundedLocalCache<Integer, Integer>(
-        Caffeine.newBuilder(), /* isAsync= */ false);
+        Caffeine.newBuilder(), /* isAsync= */ false, /* canRefresh= */ true);
     Integer key = 1;
     cache.refreshes().put(key, new CompletableFuture<>());
 
@@ -116,7 +118,7 @@ final class UnboundedLocalCacheTest {
   @Test
   void remap_replaceAll_vanishedKey_preservesRefresh() {
     var cache = new UnboundedLocalCache<Integer, Integer>(
-        Caffeine.newBuilder(), /* isAsync= */ false);
+        Caffeine.newBuilder(), /* isAsync= */ false, /* canRefresh= */ true);
     Integer key = 1;
     cache.refreshes().put(key, new CompletableFuture<>());
 
@@ -132,7 +134,7 @@ final class UnboundedLocalCacheTest {
   @Test
   void remap_discardsRefresh_whenFunctionThrows() {
     var cache = new UnboundedLocalCache<Integer, Integer>(
-        Caffeine.newBuilder(), /* isAsync= */ false);
+        Caffeine.newBuilder(), /* isAsync= */ false, /* canRefresh= */ true);
     Integer key = 1;
     assertThat(cache.put(key, 2)).isNull();
     cache.refreshes().put(key, new CompletableFuture<>());
@@ -151,7 +153,7 @@ final class UnboundedLocalCacheTest {
   @Test
   void computeIfPresent_discardsRefresh_whenFunctionThrows() {
     var cache = new UnboundedLocalCache<Integer, Integer>(
-        Caffeine.newBuilder(), /* isAsync= */ false);
+        Caffeine.newBuilder(), /* isAsync= */ false, /* canRefresh= */ true);
     Integer key = 1;
     assertThat(cache.put(key, 2)).isNull();
     cache.refreshes().put(key, new CompletableFuture<>());
@@ -163,6 +165,138 @@ final class UnboundedLocalCacheTest {
     assertThat(thrown).isSameInstanceAs(expected);
     assertThat(cache.refreshes()).doesNotContainKey(key);
     assertThat(cache.getIfPresent(key, /* recordStats= */ false)).isEqualTo(2);
+  }
+
+  @Test
+  void canRefresh_matchesVariant() {
+    var manual = (UnboundedLocalCache.UnboundedLocalManualCache<?, ?>)
+        Caffeine.newBuilder().build();
+    var loading = (UnboundedLocalCache.UnboundedLocalLoadingCache<?, ?>)
+        Caffeine.newBuilder().build(key -> key);
+    var asyncManual = (UnboundedLocalCache.UnboundedLocalAsyncCache<?, ?>)
+        Caffeine.newBuilder().buildAsync();
+    var asyncLoading = (UnboundedLocalCache.UnboundedLocalAsyncLoadingCache<?, ?>)
+        Caffeine.newBuilder().buildAsync(key -> key);
+
+    assertThat(manual.cache().canRefresh).isFalse();
+    assertThat(loading.cache().canRefresh).isTrue();
+    assertThat(asyncManual.cache().canRefresh).isFalse();
+    assertThat(asyncLoading.cache.canRefresh).isTrue();
+  }
+
+  @Test
+  void manualFastPath_operationsPreserveMapContracts() {
+    var cache = new UnboundedLocalCache<Integer, Integer>(
+        Caffeine.newBuilder(), /* isAsync= */ false, /* canRefresh= */ false);
+
+    assertThat(cache.put(1, 10)).isNull();
+    assertThat(cache.put(1, 11)).isEqualTo(10);
+    assertThat(cache.putIfAbsent(1, 12)).isEqualTo(11);
+    assertThat(cache.putIfAbsent(2, 20)).isNull();
+    assertThat(cache.replace(2, 21)).isEqualTo(20);
+    assertThat(cache.replace(99, 1)).isNull();
+    assertThat(cache.replace(2, 20, 22,
+        /* shouldDiscardRefresh= */ true, /* quietly= */ false)).isFalse();
+    assertThat(cache.replace(2, 21, 22,
+        /* shouldDiscardRefresh= */ true, /* quietly= */ false)).isTrue();
+    assertThat(cache.remove(2, 99)).isFalse();
+    assertThat(cache.remove(2, 22)).isTrue();
+    assertThat(cache.remove(1)).isEqualTo(11);
+
+    Function<Integer, @Nullable Integer> absentFn = k -> null;
+    assertThat(cache.computeIfAbsent(
+        3, absentFn, /* recordStats= */ false, /* recordLoad= */ false)).isNull();
+    assertThat(cache.getIfPresentQuietly(3)).isNull();
+    assertThat(cache.computeIfAbsent(
+        3, k -> 30, /* recordStats= */ false, /* recordLoad= */ false)).isEqualTo(30);
+    assertThat(cache.computeIfPresent(3, (k, v) -> v + 1)).isEqualTo(31);
+    assertThat(cache.compute(
+        3, (k, v) -> (v == null) ? 0 : v + 1, null, /* recordLoad= */ true, null)).isEqualTo(32);
+    assertThat(cache.merge(3, 1, Integer::sum)).isEqualTo(33);
+    assertThat(cache.merge(4, 40, Integer::sum)).isEqualTo(40);
+
+    assertThat(cache.data).containsExactly(3, 33, 4, 40);
+    cache.clear();
+    assertThat(cache.data).isEmpty();
+    assertThat(cache.refreshes).isNull();
+  }
+
+  @Test
+  void manualFastPath_statsTakeSlowPath() {
+    var cache = new UnboundedLocalCache<Integer, Integer>(
+        Caffeine.newBuilder().recordStats(), /* isAsync= */ false, /* canRefresh= */ false);
+    assertThat(cache.computeIfAbsent(
+        1, k -> 10, /* recordStats= */ false, /* recordLoad= */ false)).isEqualTo(10);
+    assertThat(cache.statsCounter().snapshot().hitCount()).isEqualTo(0);
+    assertThat(cache.statsCounter().snapshot().missCount()).isEqualTo(0);
+    assertThat(cache.statsCounter().snapshot().loadSuccessCount()).isEqualTo(0);
+    assertThat(cache.computeIfAbsent(
+        2, k -> 20, /* recordStats= */ true, /* recordLoad= */ true)).isEqualTo(20);
+    assertThat(cache.statsCounter().snapshot().loadSuccessCount()).isEqualTo(1);
+    assertThat(cache.computeIfPresent(2, (k, v) -> v + 1)).isEqualTo(21);
+    assertThat(cache.statsCounter().snapshot().loadSuccessCount()).isEqualTo(2);
+    assertThat(cache.compute(
+        3, (k, v) -> 30, null, /* recordLoad= */ false, null)).isEqualTo(30);
+    assertThat(cache.statsCounter().snapshot().loadSuccessCount()).isEqualTo(2);
+    assertThat(cache.compute(
+        4, (k, v) -> 40, null, /* recordLoad= */ true, null)).isEqualTo(40);
+    assertThat(cache.statsCounter().snapshot().loadSuccessCount()).isEqualTo(3);
+    assertThat(cache.merge(4, 1, Integer::sum)).isEqualTo(41);
+    assertThat(cache.statsCounter().snapshot().loadSuccessCount()).isEqualTo(4);
+  }
+
+  @Test
+  void manualFastPath_listenersTakeSlowPath() {
+    var events = new ArrayList<Map.Entry<Integer, RemovalCause>>();
+    var cache = new UnboundedLocalCache<Integer, Integer>(
+        Caffeine.newBuilder()
+            .executor(Runnable::run)
+            .removalListener((@Nullable Integer k, @Nullable Integer v, RemovalCause cause) ->
+                events.add(Map.entry(requireNonNull(k), cause))),
+        /* isAsync= */ false, /* canRefresh= */ false);
+    assertThat(cache.put(1, 10)).isNull();
+    assertThat(cache.put(1, 11)).isEqualTo(10);
+    assertThat(cache.replace(1, 12)).isEqualTo(11);
+    assertThat(cache.replace(1, 12, 13,
+        /* shouldDiscardRefresh= */ false, /* quietly= */ false)).isTrue();
+    assertThat(cache.merge(1, 1, Integer::sum)).isEqualTo(14);
+    assertThat(cache.computeIfPresent(1, (k, v) -> v + 1)).isEqualTo(15);
+    assertThat(cache.compute(
+        1, (k, v) -> requireNonNull(v) + 1, null, /* recordLoad= */ false, null)).isEqualTo(16);
+    assertThat(cache.remove(1)).isEqualTo(16);
+    assertThat(cache.put(2, 20)).isNull();
+    assertThat(cache.remove(2, 20)).isTrue();
+    assertThat(cache.put(3, 30)).isNull();
+    cache.clear();
+
+    assertThat(events).containsExactly(
+        Map.entry(1, RemovalCause.REPLACED),
+        Map.entry(1, RemovalCause.REPLACED),
+        Map.entry(1, RemovalCause.REPLACED),
+        Map.entry(1, RemovalCause.REPLACED),
+        Map.entry(1, RemovalCause.REPLACED),
+        Map.entry(1, RemovalCause.REPLACED),
+        Map.entry(1, RemovalCause.EXPLICIT),
+        Map.entry(2, RemovalCause.EXPLICIT),
+        Map.entry(3, RemovalCause.EXPLICIT)).inOrder();
+  }
+
+  @Test
+  void replace_respectsShouldDiscardRefresh() {
+    var cache = new UnboundedLocalCache<Integer, Integer>(
+        Caffeine.newBuilder(), /* isAsync= */ false, /* canRefresh= */ true);
+    assertThat(cache.put(1, 10)).isNull();
+    assertThat(cache.put(2, 20)).isNull();
+    cache.refreshes().put(1, new CompletableFuture<>());
+    cache.refreshes().put(2, new CompletableFuture<>());
+
+    assertThat(cache.replace(1, 10, 11,
+        /* shouldDiscardRefresh= */ false, /* quietly= */ true)).isTrue();
+    assertThat(cache.refreshes()).containsKey(1);
+
+    assertThat(cache.replace(2, 20, 21,
+        /* shouldDiscardRefresh= */ true, /* quietly= */ false)).isTrue();
+    assertThat(cache.refreshes()).doesNotContainKey(2);
   }
 
   @Test
@@ -181,7 +315,7 @@ final class UnboundedLocalCacheTest {
     RemovalListener<Integer, Integer> listener = (key, value, cause) -> {};
     var cache = new UnboundedLocalCache<Integer, Integer>(
         Caffeine.newBuilder().executor(tasks::add).removalListener(listener),
-        /* isAsync= */ false);
+        /* isAsync= */ false, /* canRefresh= */ false);
     cache.notifyRemoval(1, 2, RemovalCause.EXPLICIT);
     return new WeakReference<>(cache);
   }

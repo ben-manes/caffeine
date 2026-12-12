@@ -249,6 +249,7 @@ public final class ReserializableSubject extends Subject {
   private void checkUnboundedLocalCache(
       UnboundedLocalCache<?, ?> original, UnboundedLocalCache<?, ?> copy) {
     check("isAsync").that(copy.isAsync).isEqualTo(original.isAsync);
+    check("canRefresh").that(copy.canRefresh).isEqualTo(original.canRefresh);
     check("isRecordingStats").that(copy.isRecordingStats).isEqualTo(original.isRecordingStats);
 
     if (original.removalListener == null) {

@@ -585,7 +585,11 @@ public final class LocalCacheSubject extends Subject {
   /* --------------- Unbounded --------------- */
 
   private void checkUnbounded(UnboundedLocalCache<?, ?> unbounded) {
-    checkRefreshes(unbounded.refreshes);
+    if (unbounded.canRefresh) {
+      checkRefreshes(unbounded.refreshes);
+    } else {
+      check("refreshes").that(unbounded.refreshes).isNull();
+    }
     if (unbounded.isEmpty()) {
       check("unbounded").about(map()).that(unbounded).isExhaustivelyEmpty();
     }
