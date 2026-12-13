@@ -8,10 +8,13 @@ disable-model-invocation: true
 
 Analyze the concurrent iteration and view behavior of the cache.
 
-Assume at least one view operation can observe inconsistent state under
-concurrent modification. If your analysis yields zero findings, re-examine
-expired-but-present entries and dead/retired node visibility — explain
-specifically why no user-observable inconsistency is possible.
+Can a concurrent change between selecting an entry and returning it expose a
+key-value pair that never existed? Judge each observation against the view's
+documented consistency guarantee.
+
+If no findings remain, revisit expired-but-present entries and retired or dead
+nodes. Trace what a caller can observe when the state changes during traversal
+and explain which outcomes the contract permits.
 
 View operations to analyze:
 - asMap().entrySet/keySet/values() iteration

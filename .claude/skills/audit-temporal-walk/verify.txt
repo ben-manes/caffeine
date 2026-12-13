@@ -14,30 +14,41 @@ $history_block
 CURRENT CODE AT AFFECTED LOCATIONS (HEAD)
 $code_block
 
-CROSS-CHECK SOURCES (the most relevant excerpts are below; the full files
-are too large to include, but you may rely on the descriptions)
+CROSS-CHECK SOURCES
+Trace the witness in CURRENT CODE first. These excerpts are partial.
+Use them to check a proposed explanation of the observed behavior.
 
-design-decisions.md (intentional patterns — do NOT flag these as bugs):
+Design decisions (start of the supplied document):
 $design_decisions
 
-cross_model_audit_results.md (known false positives — do NOT re-flag):
+ruled-out.md (standing principles and selected entries for the module):
+$rulings
+
+Optional --known-fps notes supplied for this run:
 $known_fps
 
 YOUR TASK
 
 1. Read the bug witness. Does the input/scenario it describes still produce
    the failure mode in the CURRENT CODE shown above?
-2. If the affected method/class no longer exists, has been refactored, or
-   has been moved/renamed such that the witness no longer applies, return
-   verdict="implicitly_resolved".
-3. If the pattern is documented as intentional in design-decisions.md or
-   matches a known false positive, return verdict="false_positive".
-4. If the introducing commit message says the change was made deliberately
-   to satisfy a downstream conformance suite (e.g., "passes the X.Y TCK",
-   "matches RI behavior", "spec compliance fix") AND the current code
-   matches that intent, return verdict="false_positive" — the witness is
-   relying on a specification that the actual conformance suite overrides.
-5. Otherwise verdict="still_exists" and produce a detail.dev-format finding.
+2. Return verdict="implicitly_resolved" only with positive evidence in
+   CURRENT CODE that the failure path has been eliminated. Identify the
+   guard, replacement or other change and explain how it prevents the
+   witness. Follow moved or renamed code when the new path is shown.
+3. Return verdict="false_positive" on a design ruling only if its reason
+   covers this trigger, call site, configuration, mechanism and consequence.
+   In "explanation", identify the entry and show why it applies to CURRENT
+   CODE. A shared symbol, a prior verdict or a historical fix cannot settle
+   the witness. Check the scope of any measurement. Keep investigating any
+   difference, unsupported premise or contrary evidence, including a
+   regression of a fixed issue. Apply the same checks to --known-fps notes.
+4. For a conformance change, identify the specific suite requirement and
+   explain why the current behavior satisfies it before returning
+   verdict="false_positive". A commit message alone cannot establish this.
+5. Return verdict="still_exists" only when the shown code establishes
+   the failure. Produce a detail.dev-format finding.
+6. Otherwise return verdict="uncertain". Identify the missing evidence
+   in "explanation" and the specific source or check needed to decide.
 
 FINDING-TYPE NOTES (check the issue's `pattern_match`):
 - "TEST" — a coverage regression from the test-history walk, not a production
@@ -45,39 +56,38 @@ FINDING-TYPE NOTES (check the issue's `pattern_match`):
   weakened/removed assertion, dropped case, or narrowed @CacheSpec matrix is
   STILL absent at HEAD (the safety net is still down); "implicitly_resolved"
   means the assertion/case was restored or equivalent coverage added elsewhere.
-  Ground the verdict in the current TEST source, not production code.
+  Ground the verdict in the current TEST source. If the relevant test
+  or replacement coverage cannot be located in the supplied excerpts,
+  use "uncertain". Distinguish a demonstrably missing assertion in a
+  fully shown test from a test whose source is missing.
 - "INV" — an invariant violation from the ledger walk. Verify it like any
   production bug: trace the witness through CURRENT CODE and confirm the
   violated property's failure is still reachable.
 
 GROUNDING RULES (violations of any of these mean you must NOT return
 "still_exists"):
-- The CURRENT CODE block is the only source of truth for HEAD. If the
-  affected method, class, or symbol from the issue does NOT appear in
-  CURRENT CODE, return "implicitly_resolved" — the file may have been
-  renamed, refactored, or removed.
+- The CURRENT CODE block is the only source of truth for HEAD. A missing
+  symbol, missing file or truncated excerpt alone cannot establish a fix.
+  Use "uncertain" if the relevant path cannot be traced.
 - Any code you quote in `finding_markdown` must be COPIED VERBATIM from
   CURRENT CODE. Do not paraphrase, do not reconstruct from training,
   do not invent file paths or method names.
 - The file path you cite in the finding must be one of the files shown
   in CURRENT CODE — never a historical file name from the issue's
   `files` field if it was renamed.
-- Trace the bug witness step by step through the shown code. If you
-  cannot point to the specific lines in CURRENT CODE that produce the
-  failure, return "implicitly_resolved".
-- If CURRENT CODE shows a guard, sibling fix, or refactor that prevents
-  the witness's failure path, return "implicitly_resolved" and explain
-  what guards it.
+- Trace the witness step by step. Identify the code that produces or
+  prevents the failure, or explain where the trace stops.
 - Spec javadoc wording (e.g., "may only be used", "must throw") is a hint,
   not a witness. Specifications and their TCKs frequently diverge — a
   contract change made to pass the JCache 1.1 TCK looks like a regression
   if you only read the JSR-107 javadoc. Cite the test that proves the
   contract, not just the javadoc.
 
-OUTPUT JSON ONLY (no prose, no markdown fences). Schema:
+OUTPUT JSON
+Return exactly these fields:
 {
-  "verdict": "still_exists" | "implicitly_resolved" | "false_positive",
-  "explanation": "1-3 sentences justifying the verdict against the current code",
+  "verdict": "still_exists" | "implicitly_resolved" | "false_positive" | "uncertain",
+  "explanation": "1-3 sentences identifying the deciding evidence or what is missing and how to check it",
   "finding_markdown": "<empty string if not still_exists, otherwise detail.dev-format>"
 }
 
@@ -99,9 +109,7 @@ sibling's correct shape.
 ### Recommended fix
 Specific change. Code if it's small.
 
-History/lineage is attached automatically by the driver — do NOT restate it.
+Begin with `### Summary`. The driver supplies the title and history.
 
-Be ruthless about "implicitly_resolved" and "false_positive". The whole point
-of this pass is to filter the surviving open list down to bugs you can defend
-against current code with a concrete witness. If you're not sure, lean
-"implicitly_resolved" with the reason you're unsure.
+If the witness is grounded in CURRENT CODE, uncertainty about a design
+match alone cannot resolve it. State the missing evidence in "explanation".

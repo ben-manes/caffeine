@@ -26,9 +26,9 @@ the orchestrator:
    variants with `AskUserQuestion` (multi-select; default to **all**). This
    menu is the reminder — the user consciously picks the battery each time.
 2. Create one tracked task per selected variant so progress is visible.
-3. Launch `run.py --variants <chosen>` (or `--all`) under `nohup`/`tmux` — the
-   battery is multi-hour and must survive the session. Suggest the strongest
-   model and `--effort max` for a quality-critical run.
+3. Launch `run.py --variants <chosen>` (or `--all`) under `nohup` or `tmux` with
+   explicit `--model` and `--effort`. For a quality-critical run, suggest the strongest
+   available model and `max` effort if supported.
 4. Point the user at the live logs and the combined `findings-ALL.md`.
 
 ## When to run
@@ -40,42 +40,49 @@ the orchestrator:
 
 ## How to run
 
-The walker uses the `claude` CLI's default model (the session's current
-model) unless `--model` is passed. For a heavyweight rare-run audit, prefer
-running it in a session on the strongest model available.
+Each stage launches its own Claude CLI processes. The walker uses `--restricted`, which
+ignores user, project and local settings files. The two stages can select different
+defaults. To start or resume a battery, `run.py` requires both `--model` and `--effort`.
+Listing variants and rebuilding reports need neither. When calling the drivers
+directly, supply the same pair to each. Use a full model ID to avoid alias drift.
+
+Set `WALK_MODEL` and `WALK_EFFORT` to the requested values in your shell. Export the
+orchestrator's short ID as `AUDIT_MODEL` for output routing. Reuse all three values
+on resume. These examples use the default caffeine scope. Run the setup once per
+shell from the repository root, then choose a launch command.
 
 ```bash
-# Walk (long-running; safe to interrupt — resumable):
-python3 .claude/skills/audit-temporal-walk/walker.py
+WALK=.claude/skills/audit-temporal-walk
+walk_flags=(--model "${WALK_MODEL:?}" --effort "${WALK_EFFORT:?}")
+export AUDIT_MODEL="${AUDIT_MODEL:?}"
+out=".local/audits/$AUDIT_MODEL/audit-temporal-walk-caffeine"
+mkdir -p "$out"
+```
 
-# In tmux/nohup for multi-hour reliability (the redirect needs the dir to exist):
-mkdir -p .local/audits/$AUDIT_MODEL/audit-temporal-walk-<module>
-nohup python3 .claude/skills/audit-temporal-walk/walker.py \
-  > .local/audits/$AUDIT_MODEL/audit-temporal-walk-<module>/walk.log 2>&1 &
+For a single walk, choose one alternative. Use `--max-commits` for a chunk and
+`--no-tools` for diff-only analysis.
 
-# Process N commits then stop cleanly (useful for chunked runs):
-python3 .claude/skills/audit-temporal-walk/walker.py --max-commits 200
+```bash
+python3 "$WALK/walker.py" "${walk_flags[@]}"
+nohup python3 "$WALK/walker.py" "${walk_flags[@]}" > "$out/walk.log" 2>&1 &
+python3 "$WALK/walker.py" "${walk_flags[@]}" --max-commits 200
+python3 "$WALK/walker.py" "${walk_flags[@]}" --no-tools
+```
 
-# Disable inner-model tool access (faster, less accurate — see Design notes):
-python3 .claude/skills/audit-temporal-walk/walker.py --no-tools
+Inspect the checkpoint with `--summary`. After the walk finishes, verify all
+survivors (the default `--min-confidence=low`).
 
-# Inspect state without running:
-python3 .claude/skills/audit-temporal-walk/walker.py --summary
-
-# After the walk completes, verify surviving issues against HEAD
-# (default --min-confidence=low verifies every survivor):
-python3 .claude/skills/audit-temporal-walk/verify.py
-
-# Read the verified findings:
-cat .local/audits/$AUDIT_MODEL/audit-temporal-walk-<module>/findings.md
+```bash
+python3 "$WALK/walker.py" --summary
+python3 "$WALK/verify.py" "${walk_flags[@]}"
+cat "$out/findings.md"
 ```
 
 Wall clock depends on model and effort and is dominated by model latency:
-roughly 8-14 hours on a mid-tier config, and ~24 hours on Opus + max effort
-(the recommended quality-critical config) for the full caffeine module (~760
-commits). Tool-enabled mode (default) adds modest
-overhead from per-commit Read/Grep round-trips. Resumable from checkpoint
-after quota exhaustion or interruption.
+roughly 8-14 hours on a mid-tier config, and ~24 hours on Opus + max effort,
+measured when the caffeine module had about 760 commits in scope. Tool-enabled
+mode (default) adds modest overhead from per-commit Read/Grep round-trips.
+Resumable from checkpoint after quota exhaustion or interruption.
 
 ## Variant walks
 
@@ -89,19 +96,25 @@ with the matching `--run-name` (and `WALKER_SCOPE` for the test walk).
 ### Orchestrated battery (recommended — the don't-forget path)
 
 `run.py` runs a selected set of variants **sequentially** (walk + verify each),
-then aggregates every `findings-<name>.md` into one `findings-ALL.md` with a
-summary table. It is resumable: each variant is checkpointed independently, so
-re-running picks up where it stopped and skips finished variants cheaply. This
-is the entry point to prefer — one command runs everything and reports on it.
+then writes `findings-ALL.md`. The battery continues after ordinary failures,
+marks the report provisional and exits nonzero. It includes partial results from
+verification exit 3 and omits stale files for failed or skipped variants.
+`--report-only` combines saved files without checking freshness.
+Each variant has its own checkpoint. Use the same selection to resume after
+an ordinary interruption.
+
+An explicit CLI refusal stops the battery with exit 4. The affected variant
+keeps the raw response and a `state-<name>.blocked` marker. Both stages stop
+before dispatch while that marker exists. Follow the
+[interruption rules](../../docs/audit-output.md#interruption-and-recovery)
+and archive the marker only after the provider resolves the restriction.
 
 ```bash
-R=.claude/skills/audit-temporal-walk/run.py
-python3 $R --list                       # show the battery
-mkdir -p .local/audits/$AUDIT_MODEL/audit-temporal-walk-caffeine
-nohup python3 $R --all --effort max \   # whole battery, quality config, in tmux/nohup
-  > .local/audits/$AUDIT_MODEL/audit-temporal-walk-caffeine/battery.log 2>&1 &
-python3 $R --variants fix-audit,lens-sibling   # a chosen subset
-python3 $R --all --report-only          # just rebuild findings-ALL.md
+# Use the setup under How to run. Choose --all or a subset.
+python3 "$WALK/run.py" --list
+nohup python3 "$WALK/run.py" --all "${walk_flags[@]}" > "$out/battery.log" 2>&1 &
+python3 "$WALK/run.py" --variants fix-audit,lens-sibling "${walk_flags[@]}"
+python3 "$WALK/run.py" --all --report-only
 ```
 
 Sequential is deliberate: the variants are independent and `--run-name` makes
@@ -111,54 +124,60 @@ parallelism (sharpness is per-prompt, not per-schedule).
 
 ### Individual variants (focused one-offs)
 
-To run or resume a single variant directly:
+Use the [same setup](#how-to-run) to launch or resume a single variant directly.
 
 ```bash
-W=.claude/skills/audit-temporal-walk
 SCOPE_TEST=caffeine/src/test/java/com/github/benmanes/caffeine/cache/
 
 # (#2) Diff-shape lenses — main scope, one concentrated question each.
 #      Run individually; sharpness is the point. Three separate walks.
-python3 $W/walker.py --prompt $W/lens-deletion.txt --run-name lens-deletion
-python3 $W/walker.py --prompt $W/lens-sibling.txt  --run-name lens-sibling
-python3 $W/walker.py --prompt $W/lens-intent.txt   --run-name lens-intent
-python3 $W/verify.py --run-name lens-deletion        # etc. per lens
+python3 "$WALK/walker.py" "${walk_flags[@]}" --prompt "$WALK/lens-deletion.txt" --run-name lens-deletion
+python3 "$WALK/walker.py" "${walk_flags[@]}" --prompt "$WALK/lens-sibling.txt"  --run-name lens-sibling
+python3 "$WALK/walker.py" "${walk_flags[@]}" --prompt "$WALK/lens-intent.txt"   --run-name lens-intent
+python3 "$WALK/verify.py" "${walk_flags[@]}" --run-name lens-deletion        # etc. per lens
 
 # (#4) Fix-commit walk — only commits whose message looks like a fix
 #      (~39% of history). Pass the SAME --grep on every resume.
-python3 $W/walker.py --prompt $W/fix-audit.txt --run-name fix-audit \
+python3 "$WALK/walker.py" "${walk_flags[@]}" --prompt "$WALK/fix-audit.txt" --run-name fix-audit \
   --grep 'fix|bug|regression|NPE|race|leak|incorrect|wrong|revert'
-python3 $W/verify.py --run-name fix-audit
+python3 "$WALK/verify.py" "${walk_flags[@]}" --run-name fix-audit
 
 # (#1) Test-history walk — coverage-regression hunt over the TEST tree.
 #      The test scope routes to a disjoint  ...-caffeine-test/  reports dir.
 #      Pass WALKER_SCOPE to verify.py too.
-WALKER_SCOPE=$SCOPE_TEST python3 $W/walker.py \
-  --prompt $W/test-walk.txt --run-name coverage
-WALKER_SCOPE=$SCOPE_TEST python3 $W/verify.py --run-name coverage
+WALKER_SCOPE=$SCOPE_TEST python3 "$WALK/walker.py" "${walk_flags[@]}" \
+  --prompt "$WALK/test-walk.txt" --run-name coverage
+WALKER_SCOPE=$SCOPE_TEST python3 "$WALK/verify.py" "${walk_flags[@]}" --run-name coverage
 
 # (#3) Invariant ledger — carries load-bearing assumptions forward and flags a
 #      distant commit that violates one. Violations materialize as issues, so
 #      verify/findings work unchanged. Full re-walk (the ledger builds from
 #      genesis; it can't be backfilled onto the main run).
-python3 $W/walker.py --prompt $W/invariant-ledger.txt --run-name invariants
-python3 $W/verify.py --run-name invariants
+python3 "$WALK/walker.py" "${walk_flags[@]}" --prompt "$WALK/invariant-ledger.txt" --run-name invariants
+python3 "$WALK/verify.py" "${walk_flags[@]}" --run-name invariants
 ```
 
-All variants share the `resolved/modified/new` finding schema and emit
-`findings-<name>.md`. The invariant ledger additionally tracks
-`establish/violate/retire` in `state-<name>.json` (see `--summary`'s
-"Invariants by status" line); a violation is also written as a normal issue so
-it flows through verification like any other finding.
+All variants require `resolved`, `modified` and `new` arrays, even when empty.
+The invariant ledger also requires `establish`, `violate` and `retire` and materializes
+violations as issues for verification. The prompt selects the schema, which each
+driver passes to the CLI as `--json-schema` and reads back as the reply's structured
+output. `--run-name` only names the outputs. Before applying any row, the walker checks
+the entire response against the issue and invariant IDs supplied for that commit.
+If the response fails that validation, the walker retries once with the validation
+error and the rejected reply quoted as data. Only the validated replacement is
+applied. Check an empty correction against the first reply for missed findings. A
+second invalid response, or a reply without structured output, stops the variant at
+the last successful checkpoint. Review the raw logs before resuming with the same
+arguments.
 
 ## What the walker does
 
 For each substantive commit (skipping doc/style/dep-bump only), the walker:
 1. Checks out the commit into a managed detached worktree under
    `.local/audits/<model>/audit-temporal-walk-<module>/worktree/`
-2. Invokes `claude -p` with `cwd=worktree` and `--tools "Read,Glob,Grep"`,
-   so the inner model can verify hypotheses against the codebase **at that
-   commit's state**, not HEAD
+2. Invokes `claude -p --safe-mode --restricted --strict-mcp-config` in the
+   snapshot worktree with `--tools "Read,Glob,Grep"`. With `--no-tools`,
+   it skips the worktree and passes `--tools ""`.
 3. Shows the commit's diff (scoped to the configured module) and the
    currently-open tracked issues whose files this commit touches
 
@@ -180,28 +199,40 @@ refresh, async-listener semantics).
 After the walk, `verify.py` reads each surviving open issue, grounds it
 against current HEAD code (file-grep ranks files by symbol-match-count to
 find code that has moved/renamed since introduction), and asks Claude
-whether the bug witness still applies. Verdicts: `still_exists`,
-`implicitly_resolved`, `false_positive`. The verifier prompt includes
-`.claude/docs/design-decisions.md` and `cross_model_audit_results.md` as
-filter sources.
+whether the bug witness still applies.
 
-An interrupted verify (quota/CLI error) records the unreached issues as
-`error` and **retries them on the next resume** — `verify.py` skips
-non-error verdicts but re-attempts errored ones. When any `error` remains,
-verify.py prints an "INCOMPLETE VERIFY" warning, marks the finding count
-PROVISIONAL in `findings-<name>.md` (and `⚠️+N?` in `findings-ALL.md`), and
-**exits 3** so a partial verify isn't mistaken for a complete one. A verify
-is only truly done when its `verified-<name>.json` has zero `error` verdicts.
+| Verdict | Evidence |
+|---|---|
+| `still_exists` | The current code demonstrates the failure. |
+| `implicitly_resolved` | A specific change in current code prevents the failure or restores the missing coverage. |
+| `false_positive` | The applicable contract or design ruling explains the behavior. |
+| `uncertain` | The trace is incomplete. Name the missing evidence and how to obtain it. |
 
-Output is a detail.dev-format markdown report with full commit lineage
-already attached to each finding.
+The verifier supplies the start of
+`.claude/docs/design-decisions.md`, the standing principles in `ruled-out.md`
+and selected module entries matching symbols or file names in the issue.
+The excerpts are partial. A design-based dismissal must name the ruling and
+show [why it covers the witness](../../docs/ruled-out.md#applying-a-ruling) in current code.
+
+`verify.py --known-fps <file>` optionally supplies reviewed false positives with
+their reasons and scope. The driver never discovers a file in project memory.
+Keep mixed audit ledgers for triage. When comparing inputs on a finished walk,
+reuse the same `--state` and choose fresh `--verified`, `--findings` and `--log-dir`
+paths so the comparison runs without overwriting the original evidence.
+
+The report includes the commit lineage for surviving findings and a separate
+**Uncertain** section with the witness and missing evidence. The battery summary
+counts surviving findings, uncertain cases and errors separately. Review uncertain
+cases with the additional evidence they need. Resume keeps all four verdicts,
+including earlier resolutions, and retries only execution or response errors.
+When errors remain, `verify.py` marks the counts provisional and exits 3.
+A refusal stops verification immediately and preserves completed verdicts.
 
 ## Output
 
-The output directory is `.local/audits/<model>/audit-temporal-walk-<module>/` (see
-`.claude/docs/audit-output.md`) — **export `AUDIT_MODEL` with your own short model id** before
-launching, since a shell-run walk cannot know it. `audit_paths.reports_dir` prefers an existing
-tree for the module, so a walk resumed the next day still finds its `state.json`.
+The output directory is `.local/audits/<model>/audit-temporal-walk-<module>/`.
+[`AUDIT_MODEL`](../../docs/audit-output.md#rules-for-agents) selects the directory only.
+When unset, the driver can resume an existing module directory if exactly one matches.
 The `<module>` suffix is auto-derived from `WALKER_SCOPE`: the first path
 segment (the module name) plus a `-test` discriminator when the scope is a
 test tree. So `caffeine/src/main/...` writes to
@@ -210,35 +241,44 @@ test tree. So `caffeine/src/main/...` writes to
 etc. All outputs are gitignored via `.local/`:
 
 - `state.json` — walker's issue database (and the invariant ledger, when used)
+- `state.blocked` — on refusal, points to the raw response
 - `verified.json` — per-issue verdicts
 - `findings.md` — detail.dev-format report
 - `worktree/` — managed detached worktree used for per-commit snapshots
   (deleting it is safe; the next walk re-creates it)
-- `log/<sha>.raw.json` — per-commit raw responses
+- `log/<sha>.raw.json` and, on retry, `log/<sha>.retry.raw.json` — the two attempts
+  for that commit. A resume can replace these logs.
 - `verify-log/<id>.raw.json` — per-issue verifier responses
 
 A `--run-name <name>` variant writes the same set under `<name>`-suffixed
 paths in the same module dir: `state-<name>.json`, `verified-<name>.json`,
 `findings-<name>.md`, `log-<name>/`, `verify-log-<name>/`, `worktree-<name>/`.
 
-After running, the walker's findings should still be reviewed by hand —
-expect ~30-40% true-positive rate among surviving findings, with the rest
-being subtle design-intent matches that the priors don't quite cover.
-
 ## What to do with a finding
 
-For each `still_exists` finding in `findings.md`:
-1. Read the lineage to understand why the bug exists
-2. Cross-check against `.claude/docs/design-decisions.md` and
-   `.claude/docs/ruled-out.md` (the standing rulings, by module)
-3. Write a failing test that exposes the bug witness
-4. If the test confirms, fix and commit. If the test passes (false
-   positive), add the pattern to `ruled-out.md` so future audits don't
-   re-raise it.
+Review each `still_exists` candidate in `findings.md` against its lineage and current source.
+Check the design decisions, module rules and [standing rulings](../../docs/ruled-out.md#applying-a-ruling).
+Keep exact matches as coverage evidence in the review and exclude them from pending triage.
+For the remaining candidates, reproduce the witness in a [private tree](../../docs/audit-output.md#proposed-changes)
+at the verified revision. The walker replaces its own checkout on every step, so keep the
+test and proposed fix separate from it. Save patches under `.local/` and link them from
+the review for triage. A passing test alone cannot justify a new ruling. For a verified
+false positive, propose a scoped addition to `ruled-out.md` if no existing entry covers it.
+
+If nothing survives in a selected variant, check for skipped commits, missing verification
+and unexamined paths in that variant before reporting zero. Preserve the original walk output
+and identify any remaining coverage limits.
 
 ## Design notes
 
 - **Forward-tracked, not snapshot-mined.** Catches half-fixes and latent+trigger pairs invisible from current state. See `README.md` for the design rationale and how this differs from `/audit-*` snapshot-style audits.
 - **Resumable.** State is persisted after every commit. Quota exhaustion or interruption leaves the next-commit pointer at the last successful commit; re-running picks up from there.
-- **Tools scoped to the commit snapshot.** The inner `claude -p` runs with `cwd` set to a detached worktree checked out at the commit being analyzed, and tools restricted to `Read,Glob,Grep`. This lets the model verify hypotheses against surrounding code (callers, sibling implementations, full method bodies outside the diff hunk) without seeing HEAD code from future commits — which would collapse the forward-tracking premise (every "issue" would look already fixed by some later commit). `--no-tools` falls back to diff-only analysis. `--disable-slash-commands` is always on.
-- **Self-grounding.** The verifier prompt requires that quoted code be copied verbatim from the shown HEAD code; verdicts that reference symbols not present in HEAD must return `implicitly_resolved`. This was load-bearing in early validation: the first verifier run hallucinated a finding citing a nonexistent file, fixed by hardening the grounding rules.
+- **Session context.** The walker and verifier use `--safe-mode` only for their inner
+  Claude calls. This keeps project instructions and auto-memory from introducing
+  later knowledge into the walk. The templates still supply explicit design priors.
+  The walker uses `--restricted` to keep file tools within the snapshot and
+  `--strict-mcp-config` to exclude configured MCP servers. The verifier receives
+  current source and references directly and has no tools.
+- **Self-grounding.** Quote code verbatim from the supplied source. An early verifier
+  cited a nonexistent file. Missing or truncated source leaves the issue `uncertain`
+  unless other supplied code settles the witness.

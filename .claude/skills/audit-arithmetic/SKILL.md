@@ -6,7 +6,11 @@ agent: auditor
 disable-model-invocation: true
 ---
 
-Assume there is at least one arithmetic or boundary bug in this code.
+Look for a valid input where Java arithmetic changes a boundary decision. For example,
+can a deadline comparison expire an entry early when `nanoTime` wraps?
+
+If no findings remain, revisit the bounds used to exclude overflow and sentinel
+collisions. Check that the code enforces each bound before the operation that needs it.
 
 Audit for:
 - Off-by-one errors
@@ -32,8 +36,8 @@ Audit for:
 
 Settle each suspected issue that reduces to integer or bit arithmetic on primitives with a
 bit-vector solver (z3py, or Lean's `bv_decide`), whether you report it or dismiss it. Hand
-evaluation is where arithmetic claims go wrong in both directions. Work in
-`.local/experiments/arithmetic-<date>/`.
+evaluation is where arithmetic claims go wrong in both directions. Keep solver inputs,
+mutants and replay programs in the [assigned workspace](../../docs/audit-output.md#proposed-changes).
 - Model each expression at its Java width (`>>` is arithmetic, `>>>` logical, `(long)` of an
   `int` sign-extends, a narrowing cast keeps the low bits). Java shifts by the count's low 5 bits
   for an `int` and 6 for a `long`, so `x >>> 32` is `x`, while a solver shifts every bit out once

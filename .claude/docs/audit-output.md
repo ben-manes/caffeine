@@ -36,10 +36,48 @@ Examples:
 Keep `.local/` between sessions for handoffs and cross-model comparison. It is gitignored and
 machine-local; checked-in guidance must remain useful if that tree is absent.
 
+## Proposed changes
+
+All `/audit-*` runs are report-only, including standalone runs and their subagents. Another
+audit may be reading the same checkout. Leave the shared source tree and index untouched,
+even temporarily. This includes tests, generated files, builds, specs and checked-in guidance.
+Write reports, evidence and proposed changes under `.local/`.
+
+The orchestrator assigns a fresh workspace under `.local/experiments/` for each run. Record
+its path and the audited revision in the report. Resolve the report and workspace paths from
+the original checkout before changing directories. Give each concurrent writer a separate
+subdirectory and pass these rules and the absolute paths with its assignment. In skill
+examples, `$W` is the assigned workspace. To allocate one from the repository root, set
+`skill` and `lane` to the skill name and report directory name, then run:
+
+```sh
+mkdir -p .local/experiments
+W=$(mktemp -d "$PWD/.local/experiments/${skill:?}-${lane:?}.XXXXXX") || exit 1
+mkdir -p "$W/patches"
+```
+
+Read source in place. For builds, generation, tests or edits, use a private copy or a detached
+worktree under the workspace at the audited revision. If the audit includes uncommitted changes,
+reproduce them in the private tree and record the difference from the commit. Keep that baseline
+separate from the proposal. Run one Gradle build at a time per tree.
+
+Save each proposed change as a patch in `$W/patches/`, outside the disposable tree.
+Include new files (`git add -N` in the private worktree before `git diff --binary`).
+Keep diagnostic ablations and instrumentation separate from fixes. Check the patch against
+the unmodified baseline with `git apply --check` and link it from the finding with the base
+revision, reproduction command and results. Preserve those files when removing private trees.
+If validation failed or was blocked, say what remains unverified.
+
+Consolidation carries the patch links into the queue. Only a separate, authorized repair after
+triage applies selected changes to the repository. An audit never stages or commits fixes there.
+
 ## Run status and checkpoints
 
-Every report's metadata header carries one plain `Audit status:` line, within the first 40 lines
-and before the first `## ` section or code fence. It starts as `in-progress`; update it in place:
+Before substantive work, create the report with plain lines for `Audit` (skill name),
+`Audit status`, `Date` (ISO 8601) and `Commit` (audited revision). Group reports use the same
+header because consolidation reads them individually. Place exactly one `Audit status:` line
+within the first 40 lines and before the first `## ` section or code fence. Start with
+`in-progress` and update that line in place.
 
 - `in-progress`: work has started; required investigation or review remains.
 - `complete`: the requested scope, verification and required reviews are finished; any remaining
@@ -52,12 +90,19 @@ unclassified until reviewed, and must not be overwritten or automatically rerun.
 cannot be complete while a required workstream is missing, incomplete or blocked. Keep verified
 findings from partial runs, with their verification limits, when consolidating.
 
-The orchestrator assigns each independent workstream a current-run checkpoint path under the run
-workspace before dispatch. Record scope, source identity, completed evidence, open questions and
-owned running tool/session identifiers there. Each leaf writes its initial status before substantive
-work and updates it after results and before long operations. Its final chat reply is a relay of
-the persisted evidence. The orchestrator checkpoints the coverage table and report before waiting
-for children; finished sibling evidence survives an interrupted workstream.
+Before dispatch, give each independent workstream its own checkpoint path in the run workspace.
+Include the checkpoint instructions in the assignment, even when the reviewer receives no project
+docs. Each leaf records its initial status, scope and source identity before substantive work.
+Update the checkpoint after results and before long operations with evidence, open questions
+and owned tool/session identifiers. The final chat reply relays the persisted evidence.
+The orchestrator updates the report and coverage as results arrive and before waiting for
+children, so finished work survives an interruption.
+
+Where the Agent tool can wait, dispatch children in the foreground so their results
+return to the orchestrator. Send each batch of independent calls together, respecting
+the skill's concurrency limit and available capacity. In `claude -p`, a sub-agent waits
+only for foreground children. If a background child outlives its orchestrator, its result
+goes to the main session ([nested sub-agents](https://code.claude.com/docs/en/sub-agents#let-subagents-spawn-their-own-subagents)).
 
 ## Interruption and recovery
 
@@ -97,6 +142,12 @@ after a screening stop, and appends a `Runner observation:` line with the reason
 log; the body stays as written. A run that wrote no report keeps only its manifest row. An
 interrupt or TERM records the current run as `incomplete` and stops the battery.
 
+For Claude `audit-*` calls, the runner sets `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` to
+prevent automatic loading of previous conclusions from the project memory index.
+This also disables [subagent memory](https://code.claude.com/docs/en/sub-agents#enable-persistent-memory),
+including the auditor's operational notes. Keep reusable procedures in the checked-in
+guidance. Quota probes, consolidation, Codex and interactive sessions keep their usual settings.
+
 The runner dispatches a pair only when it has no report, no `<skill>-*` workstream files and no
 record, and it banks one whose report says `complete` unless the manifest records another outcome.
 Everything else is held: an unfinished or unclassified report, and an `in-progress`, `failed`,
@@ -128,15 +179,23 @@ Cross-audit consolidation, including `run-audits.sh --consolidate`, uses this la
 
 Each item starts with `# <item-id>: <short subject>`, `Status: <status>`, and `Severity: <severity>`.
 Include a `Prior rulings and context` section linking to named anchors in `history.md`, then the
-current decision and next step, original claim, source-report links and finding IDs, and earlier
+current decision and next step, original claim, source-report and patch links, finding IDs and earlier
 evidence/counterarguments. Distinguish reported measurements from current checks.
 Use `open` for pending work (including disputed claims), `unverified` for unresolved reachability,
-contract, or impact, `resolved` for an evidenced repair, and `closed` for an agreed no-fix outcome.
+contract, or impact, `resolved` for an applied and verified repair, and `closed` for an agreed
+no-fix outcome. A patch that passes in a private tree still awaits application.
 
 Extend the queue in place. Reuse IDs for matching claims; assign new numeric IDs above the section's
 maximum, never recycling or renumbering them. Separate distinct subclaims without dropping their
 parent ID. Preserve resolved/closed decisions when claims recur, and retain contrary evidence.
 Never prune items to meet a survival ratio.
+
+Check [exact matches to standing rulings](ruled-out.md#applying-a-ruling) before allocating
+IDs. Keep the source report link and ruling with the existing item, preserving its status.
+If there is no item, account for the match in the report inventory in `history.md`. It adds
+no pending work. A changed trigger, consequence, configuration or call site outside the
+ruling, an unsupported premise or contrary evidence still needs review. Preserve that evidence
+even when the source report classified it as a match.
 
 Map history entries by mechanism and scope, including family members not named by ID. Label
 near-matches and historical counterarguments without treating them as current dispositions.
@@ -151,17 +210,22 @@ handoff. Per-skill synthesis reports remain in the producing model's directory.
 
 ## Rules for agents
 
-- The orchestrator computes the output path once and passes it to every agent as
-  **`AUDIT_REPORT_PATH`**. Use that path, not the agent's self-reported model name; group and
-  verification siblings go beside it. `.github/scripts/run-audits.sh` exports it and never creates
-  the file, since `.claude/hooks/audit-report-guard.sh` takes any non-empty file there as the
-  written report; `.claude/agents/auditor.md` Phase 4 writes it.
+- The orchestrator checks `printenv AUDIT_REPORT_PATH` before deriving a path. Use a non-empty
+  value for the synthesis. Otherwise use the path assigned in the request or the default
+  above. Only the orchestrator writes the synthesis. The runner exports the path and leaves
+  creation to the writer because the report guard accepts any non-empty file there.
+- Assign each group or verification report a distinct suffix before the synthesis path's
+  `.md` extension. Pass the resulting absolute path to its writer. A child uses its own
+  assignment even if it inherits the parent's `AUDIT_REPORT_PATH`. Children without a report
+  assignment write only their workspace checkpoints and evidence.
 - A fresh auditor must not **read** anything under `.local/audits/` that it did not write (prior
   conclusions bias a fresh run), and it must **write** its own report there. An explicitly assigned
   same-run continuation has only the checkpoint access described in
-  [Interruption and recovery](#interruption-and-recovery). The memory prohibition is unchanged.
-  See `.claude/agents/auditor.md` Evidence Boundaries.
-- Long-running tooling (`audit-temporal-walk`) takes its model from the `AUDIT_MODEL`
-  environment variable, since a shell-launched walk cannot know it; the invoking agent exports
-  its own model id. `audit_paths.reports_dir` falls back to an existing tree for the module when
-  that variable is missing, so a resumed walk still finds its `state.json`.
+  [Interruption and recovery](#interruption-and-recovery). When memory is enabled, the Claude
+  Code auditor may keep operational notes in its own memory. Findings and coverage belong
+  in the report.
+  See [Evidence Boundaries](../agents/auditor.md#evidence-boundaries).
+- For `audit-temporal-walk`, export the orchestrator's short model ID as `AUDIT_MODEL`
+  to select the output directory. If unset, `audit_paths.reports_dir` reuses a module's
+  directory only when it finds exactly one match. Select the model and effort for both
+  stages with [`--model` and `--effort`](../skills/audit-temporal-walk/SKILL.md#how-to-run).

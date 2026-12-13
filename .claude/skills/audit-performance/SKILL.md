@@ -46,19 +46,31 @@ Node object size, pointer indirection depth, false sharing, @Contended opportuni
 
 ## Output Format
 
-For each finding:
-```
-## [Category] Title
-**Location:** file:method (lines X-Y)
-**Severity:** negligible | moderate | high
-**What happens:** (trace the code path)
-**Why it matters:** (quantify)
-**JIT considerations:** (will C2 handle this?)
-**Proposed fix:** (specific code change)
-**Expected benchmark impact:** (JMH prediction)
-```
+Use the [auditor's report and finding fields](../../agents/auditor.md#output-contract)
+and the [shared taxonomy](../../docs/finding-taxonomy.md). Use category `performance`.
+Rate **Severity** (`critical`, `high`, `medium`, `low`) by the demonstrated harm in the
+affected configuration. A projected speedup cannot justify a severity rating. Follow
+Phase 3.5 for `high` or `critical`. An unverified impact is at most `medium`.
 
-If fewer than 3 real issues, the code is well-optimized. Do not pad the output.
+For each finding, keep the following details with the standard fields.
+
+- **Evidence** should trace the hot path to specific lines and explain what work
+  survives JIT optimization. Distinguish compiler observations from assumptions.
+  If no documented invariant or contract is violated, say so in that field.
+- **Priced** records measured impact. Give the workload, JDK, relevant settings,
+  metric and units. For a comparison, report the baseline and alternative with
+  variability across trials. For latency, include sample counts and percentiles.
+  If unmeasured, say what was missing. If a run found no effect, report its
+  conditions and limits.
+- **Proposed fix** describes the change and links the
+  [patch for triage](../../docs/audit-output.md#proposed-changes).
+- **Predicted impact** describes the expected effect of the proposed change. An
+  observed cost on the original path does not establish how much the fix saves.
+  Give a numeric estimate only when supported. Under **Verification**, name the
+  JMH benchmark or other experiment that would test the prediction.
+
+Judge coverage by the paths traced. Do not infer optimization quality from the
+number of findings or pad the output.
 
 ## Pricing traps
 

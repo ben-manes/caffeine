@@ -52,4 +52,4 @@ For each candidate defect:
 If no defects are found, output the invariants that are preserved and WHY
 (which synchronization mechanism protects each one).
 
-Do not provide praise, style suggestions, or performance observations.
+Report defects and the preserved invariants; style and performance are out of scope.

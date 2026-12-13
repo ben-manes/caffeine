@@ -2,15 +2,17 @@
 
 Read when starting or triaging a batch `/audit-*` round.
 
-Complete the audit batch before repairs. Use the
+Complete the audit batch before repairs. Keep [proposed changes](audit-output.md#proposed-changes)
+under `.local/` until triage selects them for application. Use the
 [consolidated queue format](audit-output.md#consolidated-queue), verify no claims or counterarguments
 were dropped, then work one item at a time and revisit coverage affected by fixes. Keep the tracker
 current across sessions. A full cycle has typically taken 2–3 weeks.
 
-**Serialize the runs.** Quota exhaustion mid-run *breaks* an audit rather than pausing it, so
-never fire runs in parallel. `/audit-adversarial` is the single priciest skill (roughly half a
-weekly quota: 8 reviewers plus their evaluator challenges), so order the batch value-descending
-and an early cutoff still banks the most bugs.
+**Serialize audits sharing a quota pool.** Quota exhaustion interrupts an audit. The runner
+serializes Claude lanes and runs Codex alongside them on its separate quota. Each run has
+its own workspace. Budget roughly half a weekly quota for an eight-reviewer
+`/audit-adversarial` run with evaluator challenges. Order the batch by expected value so an early cutoff
+still banks the most bugs.
 
 **Prefer a second model on a skill over a third model repeating it.** Prior paired runs produced
 model-unique findings, including their most severe claims. The preferred order is:
@@ -31,8 +33,9 @@ source review, and 7 after standing rulings; even high-rated claims were rejecte
 scan's labels follow its threat model rather than value: of the second scan's 45 rows, the 22 it
 rated as security led to 3 fixes, and the 23 it filed as not security or as follow-ups led to 9.
 Those historical counts do not establish a rejection target or release confidence. Check the
-contract and matching module rulings first. A ruling closes a row by its mechanism; where its reason
-is an observation (a trial count, a measured rate, an untested bound), re-run it at [the refutation
+contract and matching module rulings first. Keep [exact matches](ruled-out.md#applying-a-ruling)
+as coverage evidence outside pending triage. Where a ruling rests on an observation (a trial
+count, a measured rate, an untested bound), re-run it at [the refutation
 bar](finding-taxonomy.md#a-refutation-must-be-able-to-detect-the-defect) before closing on it, since
 every model that rediscovers the mechanism meets the same observation. Use a focused reproduction
 for a behavior repair; a source/contract proof can settle a documentation correction or no-code
@@ -43,7 +46,7 @@ design-decisions files and the module rule files for counts, rates and bounds, a
 the refutation bar, as `/audit-jdk-seam` Step 4 does for JDK premises. A premise that fails
 reopens its ruling. An external scan that did this overturned five recorded premises in one pass.
 
-**State a ruling's principle when it is made.** A scan reads these documents at its scan commit
+**Record a ruling's principle after triage.** A scan reads these documents at its scan commit
 and re-raises whatever they do not yet say, so a ruling recorded only as its own row's entry is
 met again in the next report. Most of the 26 rows the second scan's triage accepted rather than
 fixed turned on rulings made during that triage; their principles are in `ruled-out.md`'s

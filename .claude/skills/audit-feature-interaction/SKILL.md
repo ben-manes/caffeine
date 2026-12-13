@@ -9,12 +9,15 @@ disable-model-invocation: true
 Analyze the cache for defects arising from multiple features operating
 simultaneously on the same entry.
 
-Assume at least one feature interaction bug exists. If your analysis yields
-zero findings, re-examine the top-priority pairs below — explain specifically
-why no interleaving produces a bug.
+Can one feature act on a decision another feature has invalidated? For example,
+can a refresh overwrite a newer mapping after the original entry expires?
 
-Priority ranking (from confirmed historical bugs):
-1. **Refresh + expiration** (D+B) — most-bugged interaction historically
+If no findings remain, re-examine each priority pair below. Vary the order of the
+competing operations. Identify what protects the resulting state and record any
+unresolved interleavings.
+
+Priority ranking:
+1. **Refresh + expiration** (D+B) — ownership of the mapping when refresh completes
 2. **Reference collection + any feature** (C+*) — value reference visibility
 3. **Async completion + any feature** (F+*) — future lifecycle edge cases
 4. **Eviction + weight change** (A+H) — counter drift during transitions

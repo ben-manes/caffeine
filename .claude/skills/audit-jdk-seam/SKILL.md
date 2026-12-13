@@ -37,7 +37,7 @@ These amend the auditor's Evidence Boundaries for this run.
 - The OpenJDK checkout this run creates is source under audit. Answer a question about JDK
   internals by reading it; the escalation for "information outside the source tree" does not
   cover anything in the checkout. Cite JDK code as `<path>:<line>` with the tag or `master`.
-- The workspace is `.local/experiments/jdk-seam-<YYYY-MM-DD>/`, created by this run. The
+- Use the [assigned workspace](../../docs/audit-output.md#proposed-changes) (`$W`). The
   checkout, the inventory, query results, downloaded JDKs and witnesses go there. The report goes
   to the auditor's usual path, `.local/audits/<model>/audit-jdk-seam.md`, and is created first.
 - Network access is read-only: the OpenJDK repository, `gh api` for its history, the JBS search,
@@ -50,7 +50,7 @@ These amend the auditor's Evidence Boundaries for this run.
 ## Step 0: Fetch the sources
 
 ```bash
-.claude/skills/audit-jdk-seam/fetch-openjdk.sh .local/experiments/jdk-seam-<date>
+.claude/skills/audit-jdk-seam/fetch-openjdk.sh "${W:?}"
 ```
 
 The script makes a sparse, blobless clone of master (about 40 MB, under a minute) holding
@@ -68,10 +68,10 @@ jcache's JMX, or HotSpot (`src/hotspot/share/`) for reference processing, intrin
 layout. Name each added path in the report.
 
 For witnesses, list the local JDKs (`ls ~/.gradle/jdks`, `java -version`) and build the jar once
-with `./gradlew :caffeine:jar`, which does not depend on `test`. When a finding's path on master
-differs from the newest local GA, download the current EA build from `https://jdk.java.net/<N>/`
-into its own directory in the workspace, fetch its `jdk-<N>+<build>` tag, and diff the cited file
-between that tag and master.
+in a private Caffeine tree with `./gradlew :caffeine:jar`, which does not depend on `test`.
+When a finding's path on master differs from the newest local GA, download the current EA
+build from `https://jdk.java.net/<N>/` into its own directory in the workspace, fetch its
+`jdk-<N>+<build>` tag, and diff the cited file between that tag and master.
 
 ## Step 1: Inventory the seam
 
@@ -214,9 +214,10 @@ A seam finding needs a run on a real JDK, with the build string of every JDK it 
 - Witness sub-agents may run `java` in parallel. Re-measure any timing taken during a fan-out on
   its own, and let only one of them invoke Gradle at a time.
 
-Add one line to the Phase 3 evaluator's prompt: check that every witness ran on a JDK whose
-source is the code the finding cites. Reading master and running an older release is this lens's
-characteristic measurement error.
+For each witness, report the runtime JDK build beside the JDK source revision cited by
+the finding. Ask the evaluator to check that they correspond when the result is available,
+in Phase 3 or the [follow-up after pricing](../../agents/auditor.md#evaluator-follow-up-on-new-evidence).
+If only a run plan is available, check the proposed versions and leave the actual match open.
 
 ## Classification
 

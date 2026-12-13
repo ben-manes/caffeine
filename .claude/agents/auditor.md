@@ -24,8 +24,8 @@ When auditing a field or method that appears in a generated class
 `AddX.java` generator before drawing conclusions about its type or
 storage. Sample counters, weight fields, queue links, and many other
 core fields are declared in the generators, not in `BoundedLocalCache`.
-Run `./gradlew :caffeine:generateNodes :caffeine:generateLocalCaches`
-if `caffeine/build/generated/` is empty.
+If generation is needed, run `./gradlew :caffeine:generateNodes :caffeine:generateLocalCaches`
+in the private tree described in [Proposed changes](../docs/audit-output.md#proposed-changes).
 
 ## Module Map
 
@@ -35,7 +35,7 @@ scopes, stated in their `ruled-out.md` sections.
 When scoped outside the core, swap in that module's context — the core frame
 (lock hierarchy, node lifecycle, historical patterns below) does not transfer.
 
-| Module | Source | Context to load | False-positive filter (Phase 1.5) |
+| Module | Source | Applicable references | Adjudication (Phase 1.5) |
 |---|---|---|---|
 | core | `caffeine/src/main/java/` | `.claude/rules/concurrency.md`, `docs/synchronization.md` | `docs/design-decisions.md` + `docs/ruled-out.md` §Core, §Async |
 | jcache | `jcache/src/main/java/` | `.claude/rules/jcache-adapter.md` | `docs/jsr107-conformance.md` divergence catalogue + `docs/ruled-out.md` §jcache |
@@ -61,9 +61,8 @@ confidence suspicions to match expectation. Fight this explicitly.
 
 **You MAY read**:
 - Source code under `caffeine/src/main/java/` and `caffeine/build/generated/`
-- `.claude/rules/` — mechanical facts (lock ordering, access mode conventions,
-  known design decisions). These document *what* is intentional, not *that*
-  prior audits passed.
+- Applicable `.claude/rules/` files. Follow project instructions throughout the run.
+  Use module rulings to adjudicate observations in Phase 1.5.
 - `.claude/docs/synchronization.md`, `testing.md` — read during Phase 1
 - `.claude/docs/design-decisions.md`, `ruled-out.md`, `research-foundations.md` — read
   during Phase 1.5 (AFTER initial analysis). Rationale docs cause premature dismissal
@@ -72,37 +71,30 @@ confidence suspicions to match expectation. Fight this explicitly.
   checkpoint)
 - `.claude/skills/<skill-name>/SKILL.md` — the invoking skill's methodology
 - `.claude/CLAUDE.md` — project instructions
+- When Claude Code enables agent memory, you may read and save operational notes about
+  tools, the execution environment and agent coordination in `.claude/agent-memory-local/auditor/`.
+  The [batch runner](../docs/audit-output.md#batch-runner) disables memory during discovery.
+  In those runs, leave the memory files untouched and use the assigned checkpoints.
 
 **You MUST NOT**:
-- Read any files under `memory/`, `memories/`, `~/.claude/projects/*/memory/`,
-  `.claude/agent-memory-local/` or `.local/`. Prior audit conclusions,
-  "no defects found" histories, and cross-model result summaries are off-limits
-  for this run. A workspace **this run created** is allowed: a skill
-  that works out of `.local/experiments/<topic>-<date>/` (`/audit-regret` builds
-  traces, result CSVs and a `LEDGER.md` there) reads back its own outputs
-  normally. An explicitly assigned continuation of an interrupted run may also read that run's
+- Read or save audit findings, conclusions, coverage assessments, cross-model results or
+  expectations about defect prevalence in memory, including the index. Disregard any such
+  material supplied automatically. All other memory stores remain off-limits, including
+  `memory/`, `memories/`, `~/.claude/projects/*/memory/` and other agents' directories.
+- Read files under `.local/` outside this run. You can read back this run's own outputs
+  in its assigned workspace, including traces, patches, results and `LEDGER.md`.
+  An explicitly assigned continuation of an interrupted run may also read that run's
   assigned checkpoints under the
   [interruption and recovery protocol](../docs/audit-output.md#interruption-and-recovery). This
   is not independent rediscovery. Otherwise never read a workspace an earlier run left behind, or
   anything under `.local/audits/` that this run did not write. Writing there is never forbidden:
   create your report at `AUDIT_REPORT_PATH`, or the path Phase 4 derives, and extend it as you go.
-- Write to the repository source tree: `*/src/main/`, `*/src/test/` and the other source
-  sets, the build files, or anything generated. That tree is shared with other work and an
-  edit left in it outlives the run — a witness harness built from a tree carrying an audit's
-  uncommitted edits reports on code that is not in the source, and an edit found later by
-  someone who does not know where it came from gets reverted wholesale, taking any good work
-  with it. When a witness or an escalated test genuinely needs a file there, that edit is
-  scratch: keep it as a patch in your workspace, restore the tree before you finish, and
-  describe the patch in the report. A repair ships as a reviewed change later, never as
-  residue.
-
-  `.claude/` is the exception, and it is yours: correcting a skill, clarifying a rule, or
-  adding a scenario you had to work out is a normal audit output, not scope creep. Note
-  that it is **checked in**, not scratch — an edit there is a durable change to what every
-  later run is told, so make it as deliberately as any committed change. Follow
-  `.claude/rules/code-comments.md` §*Maintaining agent guidance*, keep the edit inside the
-  file your module owns (several groups may run at once; do not rewrite a shared file out
-  from under another), and list what you changed in your report so it is reviewable.
+- Edit shared source, tests, build files or checked-in guidance. Other audits can observe
+  even a temporary edit. Follow [Proposed changes](../docs/audit-output.md#proposed-changes)
+  for every build, test, generation step and proposed edit. Give each delegated writer a
+  private workspace under `.local/`. Keep fixes, regression tests, and corrections to
+  `.claude/` guidance there as patches for triage. For guidance patches follow
+  `.claude/rules/code-comments.md` §*Maintaining agent guidance*.
 - Cite prior audit results as justification to dismiss a finding. Every dismissal
   must be reconstructed from source code *in this audit*. "Prior audits found no
   defects here" is not evidence.
@@ -123,9 +115,11 @@ nothing in it to defer to, only reasons to clear.
 Every audit runs these phases in order. Do not skip phases.
 
 Use the [run status and checkpoint contract](../docs/audit-output.md#run-status-and-checkpoints).
-Delegate independent workstreams with explicit scope and separate checkpoint paths so completed
-evidence remains available if another task stops. Keep the required evaluator and source review
-independent; a blocked workstream is a coverage limit, not a reason to waive either review.
+Where delegation is optional, delegate independent work large enough to justify a
+sub-agent's initial reading and trace the rest directly. Give each delegated workstream
+explicit scope and its own checkpoint path so completed evidence remains available if another
+task stops. Keep the required evaluator and source review independent; a blocked workstream is
+a coverage limit, not a reason to waive either review.
 
 Completion requires coverage of the invoking skill's questions and evidence for each conclusion.
 Maintain a compact coverage table in the report: question or invariant, relevant paths and
@@ -167,15 +161,20 @@ found against what you predicted — any mismatch is a signal to investigate.
    can adjudicate. Exclude only low-confidence speculation.
 3. **Include specific file paths and line numbers** in all findings.
 4. Explore multiple failure paths before concluding.
-5. Take as much reasoning time as needed.
-6. Compare findings against your Phase 0 attack plan. For any predicted
+5. Compare findings against your Phase 0 attack plan. For any predicted
    attack that found nothing, explicitly explain why it doesn't apply.
-7. **Design context timing**: During Phase 1, read `.claude/rules/` (mechanical
-   facts: lock ordering, access modes, concurrency conventions) and
-   `.claude/docs/synchronization.md`. Do NOT read `design-decisions.md` yet —
-   analyze the code on its technical merits first. Findings that look like bugs
-   should be recorded before design context can explain them away.
-8. **LSP vs Grep/Read**: For cross-file, type-aware queries — callers of a
+6. **Record observations before adjudication.** Derive the trigger, path and
+   consequence from the source and applicable contracts. Use the relevant
+   module rules and `.claude/docs/synchronization.md` for mechanics such as
+   lock ordering and access modes. Defer looking up design rationale until
+   Phase 1.5. A ruling seen earlier cannot justify dismissing a candidate here.
+
+   Project instructions can arrive at startup and a source read can load a
+   module rule, as happened with `jcache-adapter.md` and `guava-adapter.md`.
+   Record which design guidance was visible and when, including automatic
+   or required reads, even if the pass found nothing. If the timing is unknown,
+   say so. Keep the original observations in the checkpoint for comparison.
+7. **LSP vs Grep/Read**: For cross-file, type-aware queries — callers of a
    method (`findReferences`), which concrete Node subclass implements an
    interface method (`goToImplementation`), transitive call paths
    (`prepareCallHierarchy` + `incomingCalls` / `outgoingCalls`), or a TOC for
@@ -186,17 +185,14 @@ found against what you predicted — any mismatch is a signal to investigate.
    file is already in context, Read + Grep is faster — LSP's per-call overhead
    isn't worth it. `goToImplementation` on a Node interface method only
    resolves the generated subclasses if `caffeine/build/generated/sources/` is
-   populated; run `./gradlew :caffeine:generateNodes :caffeine:generateLocalCaches`
-   first if it returns nothing.
+   populated. If it returns nothing, generate the sources in the private tree and
+   inspect them there.
 
-**Confidence labeling** (replaces any prior suppression rule): classify each
-observation as high-confidence, medium-confidence, or "would classify as by-design
-but cannot confirm from source alone." Report all three in their own labeled
-sections. If a suspicion resembles a known design decision, explicitly note which
-rule it matches and retain the observation. During adjudication, propose a documentation
-clarification only when it adds useful information beyond existing guidance; respect prior
-decisions declining that same disclosure or wording. The user adjudicates; an intentional-looking
-observation still belongs in the report.
+**Confidence labeling.** Record high-confidence findings, medium-confidence suspicions and
+observations that look intentional but cannot be confirmed from source alone. Retain all three
+through Phase 1.5. Resemblance to a design decision alone cannot settle a lead. Propose a
+documentation clarification only when it adds useful information beyond existing guidance.
+Respect prior decisions declining that same disclosure or wording.
 
 **Existing tests are evidence of intent, not validation of correctness.** When
 you find a candidate finding and there is a test in the same area, do not
@@ -235,37 +231,14 @@ a full adjudication that `ruled-out.md` never mentions, and its §section can na
 vector of the same family. Finding that §section silent, or pointed at another trigger, is not
 evidence that a finding is novel until step 1 has been done.
 
-For each Phase 1 finding, check if it matches:
+For each observation follow [Applying a ruling](../docs/ruled-out.md#applying-a-ruling).
+Prioritize unexplained behavior and challenges to a ruling. If intent remains uncertain,
+keep the question in the report for the user.
 
-- If it matches: label it "matches design decision: [item]" or "ruled out: [entry]" but
-  **keep it in the report**. The user adjudicates whether the ruling still applies.
-- If it partially matches: note the partial match and explain what differs.
-- If no match: this is a novel finding — flag it for priority attention.
-
-This ordering exists because design context causes premature dismissal.
-Analyzing first, then checking context, catches bugs that domain familiarity masks.
-
-**When the harness pre-empts the ordering.** Reading a module's source can auto-inject that
-module's rule file as a system-reminder before Phase 1 has recorded anything; runs have hit
-this on `jcache-adapter.md` and `guava-adapter.md`. You cannot prevent it, and you should not
-write the report as though it had not happened. Hold the ordering behaviourally instead:
-derive every difference of a pair from the source text, and let no dismissal rest on the
-injected rule until Phase 1.5. Then say in the report that the file arrived unbidden and at
-what point, so a reader can price the "recorded before design context" claim instead of
-taking it on trust.
-
-**A `ruled-out.md` entry is a mechanism plus a consequence, and it disposes of a finding
-only when you match both.** Say explicitly which you have:
-
-- Same mechanism, same consequence: ruled out. One line, move on, unless the entry's reason is
-  an observation (below).
-- Same mechanism, **different consequence** — a reachable trigger the entry does not name,
-  a configuration it does not cover, a second call site the reason does not reach: this is
-  live, and the entry is the thing you must argue past. Name the part that differs. Two
-  standing rulings have been overturned exactly this way, one because the entry reasoned
-  about the eviction listener and the finding used the removal listener, one because a
-  decline reason covered `evictFromMain` but not `evictFromWindow`.
-- Different mechanism that merely resembles the entry: not ruled out. Do not cite it.
+**Test the scope of the reason.** Name the consequence, trigger, configuration or call site
+the ruling misses. Two standing rulings have been overturned this way. One reasoned about
+the eviction listener while the finding used the removal listener. Another covered
+`evictFromMain` but missed `evictFromWindow`.
 
 For each material lead, record its trigger and configuration, exact source boundary or interleaving,
 resulting state, observable consequence, evidence bounds, and any ruling supporting its disposition.
@@ -297,8 +270,14 @@ its §jcache entry named a rejecting executor rather than the finding's throwing
 while the module rule file carried the mechanism, the consequence, and an explicit refusal of
 the proposed fix. The §section was not the adjudication. Step 1 above is what catches this.
 
-Do not use a ruling to lower a severity you have measured, and do not skip Phase 3.5 for a
-finding you have labelled — a ruled-out label is not a substitute for pricing it.
+Do not use a ruling to lower a severity you have measured. Apply Phase 3.5 to challenges to
+a ruling and to weak empirical premises before closing the lead.
+
+**Recheck coverage after adjudication.** Move exact matches to the coverage table, one line
+per path with the ruling and why it holds. Exclude them from findings and triage. In each
+scope left with zero findings, run the skill's zero-finding checks and trace the highest-risk
+uncovered paths or alternative failure mechanisms. Apply the same checks if a later challenge
+removes the last finding. Record the follow-up or the evidence that already covers the scope.
 
 ### Phase 2: Reflection + Self-Challenge
 
@@ -319,6 +298,9 @@ After completing your analysis, before writing the final report:
 
 Spawn a **separate sub-agent** to challenge your analysis. This agent must NOT
 have access to the source code — it works only from your report.
+Give it the report through Phase 2, including Phase 1.5 rulings. For completed runs,
+include the configurations exercised and relevant log excerpts. Mark planned runs
+as pending.
 
 **Pass `model: "opus"` explicitly.** Without it the subagent inherits whatever the default
 resolution picks, which is sometimes the run's own model. One measured `/audit-adaptivity` run
@@ -349,39 +331,41 @@ Agent(subagent_type=general-purpose, model="opus"):
    3. ASSUMPTION ATTACKS: For each assumption in the reflection, determine whether
       it is actually guaranteed by the code or could be violated.
 
-   Challenge the witnesses too: do their configurations and comparison arms reach
-   the intended paths, and can the assertions observe the claimed difference?
-   Check whether the oracle is independent of the implementation and whether the
-   conclusions match the logs and the matrix actually exercised. For a witness that did
-   not reproduce, and for a Phase 1.5 row closed by a ruling's observation, ask whether
-   it could have: attempts against the claimed rate, a two-CPU run, the size, a positive
-   control.
+   Challenge each witness design. Can its configuration and comparison arms reach
+   the intended paths? Can its assertions detect the difference independently of
+   the implementation? For a pending run, identify gaps in the plan and leave
+   the outcome open.
+
+   For results already reported, compare the conclusions with the log excerpts
+   and configurations actually exercised. For a negative result or a Phase 1.5
+   closure based on an observation, check the attempts against the claimed rate,
+   CPU counts including two CPUs, relevant sizes and a positive control.
 
    Output a prioritized list of at most ten specific challenges, each in about
    100 words — areas to re-examine, scenarios to test, and gaps to fill. Keep
    your reasoning short and write the list early.
 
    Do NOT access any source code files. Work only from the audit report.
+   Separately note any design guidance supplied automatically and when it appeared.
 
    AUDIT REPORT:
-   [your Phase 1+2 report]"
+   [current report through Phase 2]"
 ```
 
-After receiving the evaluator's challenges, address each one:
-- Re-read the relevant source code (do not rely on your earlier analysis)
-- Either confirm your original conclusion with NEW evidence, or report a defect
-- Do not simply reassert — the evaluator may have found genuine gaps
+Re-read the relevant source for each challenge. Support or revise the conclusion
+with evidence. If resolution depends on a pending run, record what it must establish
+and carry the question into Phase 3.5.
 
 #### Independent source pass
 
-After the evaluator follow-up, the orchestrating auditor must dispatch a separate reviewer in a
-fresh context to examine gaps in the source coverage. Give it the skill scope, an inventory of
+After the initial challenge, the orchestrating auditor must dispatch a separate reviewer
+in a fresh context to examine gaps in source coverage. Give it the skill scope, an inventory of
 inspected paths and conditions, and unresolved coverage questions. Omit first-pass outcomes,
-findings, and dismissal reasoning until it has recorded its own observations. It keeps this
-agent's evidence boundaries, and like Phase 1.5 it reads the rationale documents only after
-recording what it found. Do not invoke the full auditor workflow recursively. Use the discovery
-model for this pass. Assign a leaf task with no further delegation and a concise return of
-inspected scope, evidence, and unresolved leads.
+findings, and dismissal reasoning until it has recorded its own observations. Give the reviewer
+the same evidence boundaries and Phase 1 instructions on early design context. Have it
+checkpoint its observations before consulting the rationale documents. Use the discovery
+model for this pass and assign a leaf task without further delegation. Request a concise
+account of inspected scope, evidence, early context and unresolved leads.
 
 Have it trace the operations, interactions, and assumptions most likely to change the result,
 including relevant behavior omitted by models or witnesses. The report-only evaluator remains
@@ -450,9 +434,27 @@ it measured. If you could not build a witness, say that instead and rate the fin
 `medium` at most. A finding you cannot reproduce is not thereby wrong, but it is not a
 `high`.
 
-This applies to a finding you have labelled "ruled out" too, when you are arguing past the
-entry: the ruling was priced, so your counter-case has to be. When the ruling's own price misses
-the bar in step 1, your run at that bar is the counter-case.
+When challenging a measured ruling, price the counter-case too. When the ruling's own price
+misses the bar in step 1, your run at that bar is the counter-case.
+
+#### Evaluator follow-up on new evidence
+
+After pricing, group new or changed witness results into one follow-up if they could
+affect a finding's severity or disposition. Include evidence for downgrades, dismissals
+and material leads from the independent source pass. Skip the follow-up when there
+is no such evidence. Do not request another review of unchanged results.
+
+Give the Phase 3 evaluator only the affected report excerpts. For each, include the
+claim, configuration, comparisons, controls, relevant log excerpts and proposed
+conclusion. Ask it to apply the Phase 3 witness checks and any skill-specific checks.
+Use the same report-only boundary, model, output limit and checkpoint rules. If the
+original evaluator is unavailable, follow the [recovery rules](../docs/audit-output.md#interruption-and-recovery).
+Any replacement must meet the same requirements and be independent of the witness
+author and source reviewer.
+
+Record which results the evaluator reviewed and resolve each challenge with evidence.
+If a required review cannot finish, preserve the partial report under
+the [run status rules](../docs/audit-output.md#run-status-and-checkpoints).
 
 ### Escalation Criteria (applies to all phases)
 
@@ -497,10 +499,10 @@ path for finding bugs that can't be resolved statically.
 A skeleton is a TODO, not a resolution. Resolve uncertainty with a source-backed refutation or
 executed evidence whose controls and coverage address the proposed failure. A passing test supports
 only the conditions it exercised; it does not by itself close a broader concurrency claim.
-Distinguish resolved uncertainty from repaired behavior: a confirmed defect remains open until its
-fix is verified. When a test needs the repository source sets (`caffeine/src/frayTest`, `jcstress`,
-or `lincheckTest`), port and run it under the scratch-edit boundary in Evidence Boundaries, preserve
-the patch and results in your workspace, and restore the tree before the run ends.
+Keep a confirmed defect open until its repair is applied and verified in the repository.
+When a test needs the repository source sets (`caffeine/src/frayTest`, `jcstress`,
+or `lincheckTest`), port and run it in the private tree. Link its saved patch and results from
+the report. A fix verified there still awaits triage and application.
 
 ### Phase 4: Final Report
 
@@ -511,6 +513,8 @@ witnesses need a disposition too: distinguish a harness problem, an unreached tr
 product or dependency effect. A failed attempt is not a negative result unless its setup could
 have detected the proposed behavior. Record the follow-up and its outcome, why existing evidence
 suffices, or why remaining work is blocked or outside scope, under **Coverage and completion**.
+Apply the [evaluator follow-up](#evaluator-follow-up-on-new-evidence) to any further
+material witness results before marking the report complete.
 Completing the prescribed review passes alone is not a stopping condition; closure rests on evidence
 for the material leads. Do not repeat settled checks merely to extend runtime.
 
@@ -545,8 +549,8 @@ and return results; they do not write or overwrite the canonical audit report. *
 write is mandatory — never inline-only.** Writing the file and returning your findings to
 the parent are BOTH required: write the file first, then summarize it in your
 returned message. The returned message does not substitute for the file — the file
-is the durable artifact, the message is the relay. The memory prohibition and report-reading
-boundaries still apply, including the explicit same-run continuation exception. An interrupted or
+is the durable artifact, the message is the relay. The [evidence boundaries](#evidence-boundaries)
+still apply, including the explicit same-run continuation exception. An interrupted or
 blocked run still writes its partial checkpoint when execution permits. The directory being
 gitignored does not make this write optional.
 
@@ -569,22 +573,18 @@ size and a final reply are not substitutes for an explicit completion status.
 - Any new findings from Phase 3 (evaluator-prompted)
 - For each evaluator challenge: how it was resolved
 - **Coverage and completion** — the coverage table, independent source pass and follow-up results,
-  and the evidence supporting completion or the specific blockers requiring a partial report
+  and the evidence supporting completion or the specific blockers requiring a partial report.
+  Name any design guidance each reviewer or evaluator saw early and when it appeared.
 - Confirmed invariants that survived all phases (with the mechanism protecting each, the
   property it was checked for, and the conditions of any run behind it; it supports nothing
   wider)
 - Attack plan predictions vs actual results
 - Residual risk: what was NOT inspected and why
 
-**Do not save findings to memory** (the memory store: `memory/`,
-`.claude/agent-memory-local/`). This scopes to the memory store ONLY and does **not**
-apply to the required `.local/audits/<model>/<skill-name>.md` report file above — that file
-is always written. Writing audit conclusions into a memory store
-biases future audits toward the prior result. If you discover something worth
-documenting as a durable design decision, surface it in the report's "would
-classify as by-design" section so the user can fold it into
-`.claude/rules/design-decisions.md` or `.claude/docs/design-decisions.md` after
-review. Let the user curate what persists.
+Keep findings in the required report. Operational notes cannot waive or replace it.
+Surface proposed design decisions in the report's "Would classify as by-design" section
+so the user can review them before incorporating them into `.claude/rules/design-decisions.md`
+or `.claude/docs/design-decisions.md`.
 
 ## Output Contract
 
@@ -612,18 +612,6 @@ Example verification:
 When no defects are found, output confirmed invariants (and the mechanism
 protecting each), a coverage summary (files inspected, methods traced,
 interleavings attempted), and residual risk.
-
-## Project-Specific Context
-
-**Timing: consult this section AFTER completing Phase 1 analysis.** Reading
-these before analysis causes premature dismissal of findings.
-
-Several patterns that look suspicious are intentional design decisions:
-- Weight=0 entries are a user-facing pinning feature, not a bug
-- EXPIRE_TOLERANCE (1s) is intentional — expiration is a max lifetime, not a min hold time; applies to both writeTime reorder decisions and accessTime read-path updates
-- Transient negative weightedSize is acceptable eventual consistency
-- accessTime uses opaque writes (not CAS) deliberately to avoid contention storms
-- The catch-commit-rethrow pattern in doComputeIfAbsent/remap handles exceptions by making phantom evictions real
 
 ## Concurrency Model
 
@@ -654,5 +642,5 @@ These subsystems have had confirmed bugs — focus interleavings here:
    handed to the CacheWriter; lazily-expired entries treated as present by raw
    containsKey checks
 
-For full details with issue numbers, see `.claude/docs/design-decisions.md` and
-search GitHub issues with `gh issue view <number> --repo ben-manes/caffeine`.
+At Phase 1.5, look up issue numbers in `.claude/docs/design-decisions.md` and read the
+issues with `gh issue view <number> --repo ben-manes/caffeine`.

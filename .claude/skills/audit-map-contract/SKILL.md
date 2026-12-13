@@ -17,7 +17,7 @@ default-method bodies). **Read the real source and the method body** before asse
 contract. Track `master` (latest) — we stay pragmatically current, not pinned to a JDK
 version. Use the raw form (`raw.githubusercontent.com/openjdk/jdk/master/src/
 java.base/share/classes/…`), not the `blob` page. **Download the large files with `curl -sS -o`
-into a scratch directory outside the source tree and grep them.** WebFetch truncates its input
+into the assigned workspace and grep them.** WebFetch truncates its input
 before answering the prompt: on CHM (~6400 lines) it returned the map-level `equals`,
 `containsValue` and `replace`, but the cut falls before `CollectionView`, the three view
 classes, `MapEntry` and `BaseIterator`, so a method-scoped prompt such as "quote
@@ -54,8 +54,8 @@ for a short file such as `AbstractSet`. The files:
 ## Alignment philosophy — close to CHM, diverge when better
 
 **Be pragmatically close to CHM, but Caffeine may diverge where its behavior is better** —
-and when it does, the divergence must be *coherent* and recorded (design-decisions.md /
-the cross-model ledger). Do not treat "differs from CHM" as a bug by itself:
+and when it does, the divergence must be *coherent* and recorded in the report.
+Do not treat "differs from CHM" as a bug by itself:
 
 - **CHM is internally inconsistent.** e.g. `removeAll([null])` throws NPE while
   `containsAll([null])` returns false — an artifact of which methods happened to get an
@@ -77,7 +77,7 @@ the cross-model ledger). Do not treat "differs from CHM" as a bug by itself:
 ## Settle divergences empirically, not from memory
 
 For any "does Caffeine match CHM/Guava?" question, compile a tiny harness and run Caffeine
-**side-by-side with real CHM / CSLM / Guava** — don't guess (this session, "we mirror CHM"
+**side-by-side with real CHM / CSLM / Guava** — don't guess (in one audit, "we mirror CHM"
 on `containsAll([null])` was empirically wrong — both CHM *and* Guava return false, Caffeine
 NPE'd; and the CHMv8 `entrySet().add` history was non-obvious):
 
@@ -87,7 +87,9 @@ NPE'd; and the CHMv8 `entrySet().add` history was non-obvious):
   third jar, `guava/build/libs/guava-<caffeine version>.jar`, named like Guava's; without it a
   "Guava" column built from `CacheBuilder` measures the reference the facade copies, not the
   facade. Check each jar against the source with `javap` before trusting it.
-- Run under **JDK 26** (`~/.gradle/jdks/*26*/**/bin/java`) — the classes are that bytecode level.
+- Run on a JDK compatible with the jars and record its version for the CHM and CSLM
+  comparisons. The build takes the release level from `-PjavaVersion`, then `JAVA_VERSION`,
+  defaulting to 11.
 - Gotcha: a `timeout … | grep` pipeline reports *grep's* exit code, not gradle's — read the
   `BUILD` line.
 - For a native-view fix, `AsMapTest`'s `map` param is polymorphic: `compute=ASYNC` yields the
@@ -124,5 +126,5 @@ NPE'd; and the CHMv8 `entrySet().add` history was non-obvious):
 For each finding: **quote the requirement from the fetched OpenJDK source** (the method +
 actual body, not remembered JavaDoc), show Caffeine's behavior (ideally via the harness),
 name the reference spread (CHM / CSLM / HashMap / Guava) and whether Caffeine is coherent,
-and provide a test case. If Caffeine's divergence is *intentional and better*, the output is
-a design-decisions.md / ledger note, not a bug.
+and provide a test case. If Caffeine's divergence is *intentional and better*, record why
+under coverage. Save any proposed clarification to `design-decisions.md` as a patch for triage.

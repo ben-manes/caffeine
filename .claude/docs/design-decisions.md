@@ -203,7 +203,7 @@ only while the table matched the sample (`count/4 ≤ 8·maximum < 10·maximum =
 without a floor at zero the correction underflows to a large negative `size` and no counter is
 halved until `++size` climbs back — restoring exactly the old-size cadence the retrack removes,
 and doing it for roughly `4 × tableLength` additions across successive resets. Measured
-(2026-08-07, audit-arithmetic F1): a 64K-entry cache shrunk to 256 lands at `size = −62,579`,
+(2026-08-07, `/audit-arithmetic`): a 64K-entry cache shrunk to 256 lands at `size = −62,579`,
 about 25 sample periods, and recovery is driven only by *novel* traffic — 1M requests against
 saturated counters advanced it by 932. Reachable with no `Policy` call: a weighted cache retracks
 on every addition, so updating resident entries to heavy weights collapses the entry count
@@ -1214,7 +1214,7 @@ Because racing updates offer their `UpdateTask`s outside the node lock, out-of-o
 drains can leave a live node's `policyWeight` transiently negative; the climb transfer
 loops then charge that weight to their quota and over-shift the region caps beyond the
 commanded adjustment (the net can even invert the commanded direction). Adjudicated
-tolerated, not guarded (2026-07, audit-adaptivity F1): the caps are the controller's
+tolerated, not guarded (2026-07, `/audit-adaptivity`): the caps are the controller's
 policy targets, not capacity enforcement (eviction and the total bound compare `weightedSize`
 and each node's `policyWeight` with `maximum`, and eviction on the same transient before it
 telescopes is the premature eviction `ruled-out.md` §Core accepts), and the split coerces back

@@ -22,9 +22,8 @@ $open_issues
 
 TOOL ACCESS
 $tool_instructions
-NOTE: the worktree is a FULL checkout at this commit — you can Read the corresponding
-src/main/.../cache/ production code to check whether a tested behavior actually changed
-(which would justify the test change) or not (which makes the weakening suspicious).
+When tools are available, the snapshot includes the production code under
+src/main/.../cache/ even though the diff covers the tests.
 
 THE COVERAGE-REGRESSION LENS — hunt for, in removed (`-`) test lines:
   - Assertion LOOSENED: isEqualTo -> isAtLeast/isAtMost/isGreaterThan/contains; an exact
@@ -67,20 +66,21 @@ re-adds the case; it MODIFIES one when it changes the relevant @CacheSpec matrix
 If this diff only strengthens/adds tests, or is pure rename/format/helper churn, output
 {"resolved":[],"modified":[],"new":[]} and stop.
 
-OUTPUT JSON (and nothing else — no prose, no code fences):
+OUTPUT JSON
+Return exactly the fields shown. Use [] for unused actions. Use only IDs supplied
+above and each at most once. Include at least one file per files array. Choose
+high, med or low for confidence.
+
 {
-  "resolved": [{"id": "...", "evidence": "the restored assertion / re-added case"}],
-  "modified": [{"id": "...", "update": "parameterization change that ripples to this gap"}],
-  "new":      [{"description":"what assertion/case/parameter was weakened or removed and what now goes untested", "files":["EvictionTest.java", ...], "bug_witness":"the production regression that would now land undetected, specific enough to re-add the test", "confidence":"high|med|low", "pattern_match":"TEST"}]
+  "resolved": [{"id": "<open issue id>", "evidence": "the restored assertion / re-added case"}],
+  "modified": [{"id": "<another open issue id>", "update": "parameterization change that ripples to this gap"}],
+  "new":      [{"description":"what assertion/case/parameter was weakened or removed and what now goes untested", "files":["EvictionTest.java"], "bug_witness":"the production regression that would now land undetected, specific enough to re-add the test", "confidence":"med", "pattern_match":"TEST"}]
 }
 
 PRECISION RULES:
 - A weakening JUSTIFIED by a real production-contract change in the same commit is NOT a
-  finding. When unsure whether behavior changed, make ONE targeted tool call to read the
-  production method before flagging.
+  finding. When unsure whether behavior changed, use one targeted read of the production
+  method if tools are available. Skip the finding if the evidence remains inconclusive.
 - Set pattern_match to "TEST" for every finding from this lens.
 - confidence: "high" = a clearly load-bearing assertion dropped with no justification;
   "med" = plausibly load-bearing; "low" = smell only.
-
-Output JSON only. Your entire response must be a single JSON object starting with an open
-brace and ending with a close brace.

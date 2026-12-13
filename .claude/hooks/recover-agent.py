@@ -60,12 +60,16 @@ def main():
                 print(f"  {name:5} {size:>8}b  {args.get('file_path', '?')}")
 
     elif mode == "files":
-        seen = []
+        seen = set()
         for _, args in tool_uses(records):
-            value = args.get("file_path") or args.get("pattern") or args.get("command", "")[:90]
-            if value and value not in seen:
-                seen.append(value)
-        print("\n".join("  " + str(v) for v in seen))
+            path = args.get("file_path") or args.get("pattern")
+            value = str(path or args.get("command") or "")
+            if not value or value in seen:
+                continue
+            seen.add(value)
+            if not path and len(value) > 90:
+                value = value[:90] + " [cut]"
+            print("  " + value)
 
     elif mode == "text":
         said = [
@@ -75,10 +79,13 @@ def main():
             for block in blocks(record)
             if block.get("type") == "text" and block.get("text", "").strip()
         ]
-        print(f"[{len(said)} assistant messages]\n")
-        for message in said[-6:]:
+        shown = said[-6:]
+        print(f"[{len(said)} assistant text blocks, the last {len(shown)} shown]\n")
+        for message in shown:
             print("-" * 70)
             print(message[:LIMIT])
+            if len(message) > LIMIT:
+                print(f"[cut at {LIMIT} of {len(message)} characters]")
 
     elif mode == "stats":
         calls = list(tool_uses(records))

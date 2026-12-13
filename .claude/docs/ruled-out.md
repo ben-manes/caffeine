@@ -4,21 +4,31 @@ Adjudicated mechanisms and their scope. Most are accepted behavior; entries that
 repaired mechanism are marked as historical. Use the reason and current code, not an earlier
 review's outcome.
 
-**When to read this for an audit**: Phase 1.5, after your own findings are written down, alongside
-`design-decisions.md`. Never before Phase 1 analysis. Read your module's section plus
-*Standing principles*; the rest is not yours.
+The auditor reads this at Phase 1.5 alongside `design-decisions.md`, after recording its own
+observations. Skills with their own adjudication steps follow their reading order. Read
+*Applying a ruling*, *Standing principles* and your module's section.
 
 Optimization experiments read *Performance* before selecting hypotheses, to avoid repeating
 adjudicated experiments. This does not change the independent first pass of an audit.
 
-**What a match means**: label the finding "ruled out: <entry>" and **keep it in the report**.
-A ruling is about a mechanism and a consequence. If you have the same mechanism with a
-*different* consequence, a reachable trigger the entry does not name, or a configuration it
-does not cover, that is a new finding and the entry does not dispose of it. Say which part
-differs. An entry whose reason is an observation (a trial count, a measured rate, an untested
-bound) covers only the conditions it was observed under; re-run it at
-[the refutation bar](finding-taxonomy.md#a-refutation-must-be-able-to-detect-the-defect) before it
-disposes of a finding outside them.
+## Applying a ruling
+
+Check the current source and contract against the reason for the ruling, including rulings in
+the module rules and design docs. An exact match requires the same mechanism and consequence
+under a trigger, call site and configuration the reason covers. An observation (a trial count,
+a measured rate or an untested bound) supports only the conditions tested. Recheck a weak or
+out-of-scope premise at [the refutation bar](finding-taxonomy.md#a-refutation-must-be-able-to-detect-the-defect)
+before relying on it. Investigate any difference, failed premise or contrary evidence. Keep
+unresolved questions open.
+
+Record an exact match in one line of coverage evidence naming the path, the ruling and why
+it applies. It closes only that lead. Exclude it from findings and pending triage. A historical
+repair does not excuse a regression.
+
+Check coverage after adjudication in each assigned scope. If nothing survives, apply the
+skill's zero-finding checks even if the initial pass raised candidates. Pursue uncovered
+paths and different failure mechanisms, starting with the highest risk. Record what was
+checked and what remains. A well-supported zero is a valid result.
 
 Check claimed public wording mismatches against the public text as well as the implementation
 ruling. Acceptance of behavior does not establish that the public text describes it, but silence

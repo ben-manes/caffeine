@@ -28,7 +28,8 @@ $tool_instructions
 
 THE INTENT-vs-EFFECT LENS:
   1. State the intent in one sentence (from the message). If the message is empty or pure
-     mechanics ("bump version", "reformat"), there is no intent to check — output empty.
+     mechanics ("bump version", "reformat"), there is no intent to check.
+     If no issues change, output {"resolved":[],"modified":[],"new":[]}.
   2. (A) INCOMPLETE check: if the intent implies an invariant I ("weigh computing entries
      as 0", "reset write time on update", "restore interrupt status", "log reload
      failures"), does the diff establish I on EVERY path the intent covers? Find the path
@@ -51,11 +52,16 @@ finding, however large.
 A commit may also RESOLVE an open issue (it completes an intent a prior commit left
 half-done) or MODIFY one (its contract change makes a tracked issue more dangerous).
 
-OUTPUT JSON (and nothing else — no prose, no code fences):
+OUTPUT JSON
+Return exactly the fields shown. Use [] for unused actions. Use only IDs supplied
+above and each at most once. Include at least one file per files array. Choose
+high, med or low for confidence.
+Use a pattern code (P1 through P12) or JSON null for pattern_match.
+
 {
-  "resolved": [{"id": "...", "evidence": "the part of the diff that completes the prior intent"}],
-  "modified": [{"id": "...", "update": "unstated contract change that ripples to the issue"}],
-  "new":      [{"description":"INCOMPLETE: intent X but path Y unhandled — or — OVERREACH: message says X but diff also does Y", "files":["BoundedLocalCache.java", ...], "bug_witness":"public-API sequence reaching the uncovered path / exposing the unstated change", "confidence":"high|med|low", "pattern_match":"P<n>|null"}]
+  "resolved": [{"id": "<open issue id>", "evidence": "the part of the diff that completes the prior intent"}],
+  "modified": [{"id": "<another open issue id>", "update": "unstated contract change that ripples to the issue"}],
+  "new":      [{"description":"INCOMPLETE: intent X but path Y unhandled — or — OVERREACH: message says X but diff also does Y", "files":["BoundedLocalCache.java"], "bug_witness":"public-API sequence reaching the uncovered path / exposing the unstated change", "confidence":"med", "pattern_match":null}]
 }
 
 PRECISION RULES:
@@ -71,6 +77,3 @@ PRECISION RULES:
   skipping setValue, lossy buffers.
 - confidence: "high" = reproducible gap/extra; "med" = real but uncommon trigger;
   "low" = smell only.
-
-Output JSON only. Your entire response must be a single JSON object starting with an
-open brace and ending with a close brace.

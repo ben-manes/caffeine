@@ -1,6 +1,6 @@
 ---
 name: audit-sibling-divergence
-description: Differential audit comparing matched code paths that should behave identically. Spawns one auditor per sibling pair (sync/async, bounded/unbounded, view consistency, bulk vs single, generated node variants, read fast vs slow, adapter conformance) and requires a concrete witness scenario where the two paths diverge observably.
+description: Differential audit comparing matched code paths that should behave identically. Spawns one reviewer per group of sibling pairs (sync/async, bounded/unbounded, view consistency, bulk vs single, generated node variants, read fast vs slow, adapter conformance) and requires a concrete witness scenario where the two paths diverge observably.
 context: fork
 disable-model-invocation: true
 allowed-tools: Read, Grep, Glob, Bash, Agent, Write
@@ -29,6 +29,12 @@ disagreement under contention).
 
 Heavyweight (4-6h of agent time). Token-intensive. Do not run for routine
 pre-commit review (use `/review-change` for that).
+
+Before inventory, start the Step 5 synthesis at `AUDIT_REPORT_PATH` if non-empty, following
+[Run status and checkpoints](../../docs/audit-output.md#run-status-and-checkpoints).
+Otherwise use the assigned path or `.local/audits/<model>/audit-sibling-divergence.md`.
+Assign separate checkpoints to group reviewers and evaluators. Update the synthesis
+after each result and before waiting for agents.
 
 ## Step 1: Inventory matched pairs
 
@@ -66,10 +72,10 @@ a new view, a new feature with sync+async variants):
 - C5: `keySet().remove(k)` / `entrySet().remove(entry)` vs the corresponding map removal
   — mapping outcome, blocking, and pending-load disposition, accounting for different return
   contracts
-- C6: The async cache's future view vs its synchronous view (largely adjudicated in
-  design-decisions §*Async Synchronous View* and ruled-out §*Async*; read them at Phase 1.5)
-- C7: `equals`/`hashCode`/`toString` and `toArray` vs iteration (largely adjudicated in
-  design-decisions §*Iteration* and ruled-out §*Core*; read them at Phase 1.5)
+- C6: The async cache's future view vs its synchronous view. After recording differences,
+  check design-decisions §*Async Synchronous View* and ruled-out §*Async*.
+- C7: `equals`/`hashCode`/`toString` and `toArray` vs iteration. After recording differences,
+  check design-decisions §*Iteration* and ruled-out §*Core*.
 - C8: `Map.Entry.setValue` on iterator, spliterator and `toArray` entries vs `put(k, v)` —
   write-through target, refresh discard, notification, and blocking on an in-flight value
 
@@ -132,22 +138,29 @@ divergence as a finding.
 
 ## Step 2: Spawn parallel differential auditors
 
+Assign a [private workspace](../../docs/audit-output.md#proposed-changes) to each group.
 Launch one subagent per group (seven groups → seven parallel agents). Each
 agent gets the prompt below, adapted to its group. Run them in a single
 message so they execute in parallel.
 
-Tell each subagent to write its report to a group-suffixed path
-(`.local/audits/<model>/audit-sibling-divergence-group<letter>.md`), never to the
-canonical `audit-sibling-divergence.md` — that path is reserved for the
-orchestrator's consolidated report (Step 5), and parallel groups writing it
-clobber each other. If a group returns its report inline instead, persist it
-to the group-suffixed path before launching that group's evaluator.
+Derive each group report beside the synthesis by inserting `-group<letter>`
+before `.md`. Include the Step 5 header and checkpoint instructions in the prompt.
+Persist any inline results at the assigned group path before launching its evaluator.
 
 ```
 You are auditing the Caffeine cache for sibling divergence: cases where two
 code paths that should produce identical observable behavior do not.
 
 YOUR GROUP: <group letter and pairs from the inventory>
+YOUR WORKSPACE: <absolute path under .local/>
+YOUR REPORT: <absolute group-suffixed path>
+
+Use your assigned group report even if you inherit the synthesis path.
+Initialize its header before Phase 0. Update coverage and status as you go.
+
+Leave the shared checkout unchanged. Run generation, builds and tests in a
+private tree in your workspace. Save proposed changes as patches outside the
+private tree and link them from the group report for triage.
 
 The Caffeine source code is at:
 - Core: caffeine/src/main/java/com/github/benmanes/caffeine/cache/
@@ -222,17 +235,16 @@ For each surviving finding, output:
 - SEVERITY: critical | high | medium | low
 - CONFIDENCE: high | medium
 
-If a group has zero findings, output a coverage summary listing every pair
-inspected, every method traced, and every difference dismissed (with the
-reason for dismissal). Zero findings with thorough coverage is acceptable.
-Zero findings with shallow coverage is not — keep looking.
+For your group, list pairs inspected, methods traced and differences dismissed
+with the reasons. If no findings survive, check for missing pairs and untraced
+paths before concluding. Zero findings with thorough coverage is acceptable.
 
 DO NOT report:
 - Performance differences (covered by /audit-performance)
 - Style differences
 - Comment/javadoc differences unless they constitute the contract drift
-- Differences explicitly documented as intentional in design-decisions.md
-  (note them in the "explained" section instead)
+- Differences fully explained by a design decision (cite the decision and why
+  it covers this path in the coverage summary). Keep partial matches for review.
 ```
 
 ## Step 3: Evaluator challenge
@@ -254,7 +266,7 @@ For each finding:
 3. Is the auditor's "joint contract" the actual contract, or did they
    assume a stronger contract than the documentation promises?
 
-For each zero-findings claim:
+For each group:
 4. Given the auditor's stated coverage, what categories of divergence
    might they have under-weighted? (E.g., focused on synchronous control
    flow, missed exception paths; focused on happy path, missed in-flight
@@ -270,14 +282,13 @@ findings the reviewer confirms.
 
 ## Step 4: Adjudicate against design docs
 
-Read `.claude/docs/design-decisions.md` and
-`.claude/rules/design-decisions.md`. For each surviving finding, classify:
+Read `.claude/docs/design-decisions.md`, `.claude/rules/design-decisions.md`, the relevant
+module rules and the standing and module rulings in `.claude/docs/ruled-out.md`.
+Check both dismissals and findings against [Applying a ruling](../../docs/ruled-out.md#applying-a-ruling).
 
 - **confirmed-divergence** — a concrete supported witness violates the stated joint contract
   or invariant; an unexplained difference alone is insufficient
-- **intentional-divergence** — documented design decision (e.g., async
-  listener delivery is intentionally different from sync; weight=0 entries
-  are pinned across all paths); keep in the report under "explained"
+- **intentional-divergence** — an exact match belongs only in the coverage summary
 - **documentation-gap** — intentional behavior with a useful, supported wording clarification;
   check existing guidance and respect prior decisions declining that same disclosure or wording
 
@@ -286,6 +297,10 @@ sequence combining them per group. Compare its observable outcome with the joint
 the ruling's mechanism, consequence, trigger, and scope. Combining accepted behavior does not
 itself reopen a ruling. If reachability or the contract remains unresolved, retain the precise
 question under Residual risk rather than forcing a bug or documentation-gap label.
+
+Recheck each group's coverage after adjudication. If no findings survive, apply
+the reviewer's zero-finding check to that group, including the gaps the evaluator
+identified. Trace any missing paths. Challenge and adjudicate new candidates.
 
 ## Step 5: Triage and report
 
@@ -302,16 +317,22 @@ Tag each confirmed finding with the divergence axis:
   underlying Caffeine method it delegates to, or the external spec/reference it claims
   to match
 
-Write the full report to `.local/audits/<model>/audit-sibling-divergence.md`
-(see `.claude/docs/audit-output.md`).
+Update the status line in place. Use `complete` for the synthesis only after all
+required group reports, evaluator challenges and adjudications are complete.
+Preserve partial results with the applicable `incomplete` or `blocked` status.
 
 Format:
 
 ```
+Audit: audit-sibling-divergence
+Audit status: in-progress
+Date: <ISO-8601>
+Commit: <audited revision>
+
 # Sibling Divergence Audit
 
 [N] differential auditors compared [M] sibling pairs across [G] groups.
-[K] findings survived self-challenge and evaluator challenge.
+[K] findings survived challenge and adjudication.
 
 ## Confirmed divergences (likely bugs)
 
@@ -322,14 +343,11 @@ Format:
 - WITNESS: ...
 - OBSERVABLE: ...
 
-## Intentional divergences (documented)
-- [pair] — link to design doc that explains the difference
-
 ## Documentation clarifications
 - [pair] — the useful clarification and the existing guidance or prior wording decision checked
 
 ## Coverage summary
-- Group A: [pairs inspected, methods traced, dismissals]
+- Group A: [pairs inspected, methods traced, rulings and why they apply, follow-up and gaps]
 - Group B: ...
 - ...
 
@@ -343,9 +361,8 @@ What was not inspected and why.
 
 ## Notes
 
-- The auditor agent's 4-phase methodology applies here too, but per-pair
-  rather than per-method. Each subagent runs Phase 0 through Phase 3 for
-  its assigned pairs.
+- Each group reviewer runs Phases 0 through 4 in the Step 2 prompt and includes
+  every assigned pair in its coverage summary.
 - Generator pairs (B2) are special: read both the generator and the
   generated output. A divergence might be in the generator's emit logic
   (one feature combination emits the wrong access mode) or in a missing

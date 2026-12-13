@@ -6,8 +6,8 @@ agent: auditor
 disable-model-invocation: true
 ---
 
-Analyze the cache for liveness defects. Safety (no bad states) has already been
-verified. Focus exclusively on liveness (good things eventually happen).
+Analyze the cache for liveness defects. Safety (no bad states) is outside this
+audit's scope. Focus exclusively on liveness (good things eventually happen).
 
 For each of the following properties, either prove it holds or construct
 a violating execution:

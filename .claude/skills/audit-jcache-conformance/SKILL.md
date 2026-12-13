@@ -8,6 +8,12 @@ allowed-tools: Read, Grep, Glob, Bash, Agent, Write
 
 # Audit: JSR-107 Conformance
 
+Before the spec review, start the synthesis at `AUDIT_REPORT_PATH` if non-empty, following
+[Run status and checkpoints](../../docs/audit-output.md#run-status-and-checkpoints).
+Otherwise use the assigned path or `.local/audits/<model>/audit-jcache-conformance.md`.
+Use the header under Output. Update the coverage matrix and report after each
+result and before waiting for groups.
+
 This audit verifies the `jcache/` adapter against the **full JSR-107 1.1.1
 specification** — every normative domain, not just the corners the last bug
 touched. It walks the spec surface and allocates depth by where the TCK is blind.
@@ -28,7 +34,7 @@ This is a focused, resource-heavy specialization of `/audit-sibling-divergence`
 Group G2. Read **`.claude/docs/jsr107-conformance.md` first** — it is the resource
 map (live-fetch recipes, RI/ecosystem class locations for every domain below), the
 differential methodology, the parity-test pattern, and the catalogue of
-already-resolved divergences (do not re-flag those).
+already-resolved divergences.
 
 For this skill, the reference and its standing rulings are read before analysis, overriding the
 auditor's Phase 1.5 reading order for that document. Verify applicable rulings against current
@@ -54,12 +60,10 @@ sub-auditors). Not for routine pre-commit review.
 
 ## Step 0: Load the spec and the resource map
 
-Read `.claude/docs/jsr107-conformance.md`. Fetch the live spec:
-
-```bash
-DOC=1ijduF_tmHvBaUS7VBBU2ZN8_eEBiFaXXg9OI0_ZxCrA
-curl -fsSL "https://docs.google.com/document/d/$DOC/export?format=txt" -o /tmp/jsr107_spec.txt
-```
+This audit is report-only. Set up the [private workspace](../../docs/audit-output.md#proposed-changes)
+and give each group a separate directory for its tests and patches. Fetch the live spec
+once into `$W/jsr107_spec.txt` using [Sources and method](../../docs/jsr107-conformance.md#sources-and-method).
+Pass its absolute path to every group.
 
 Confirm it fetched the real spec (grep for `getExpiryForUpdate`), not an auth page.
 The export reflows; reference the spec by **section name** (the 1.1.1 section
@@ -76,7 +80,7 @@ recency bias this matrix exists to correct.
 
 **Depth = DEEP** — the TCK does not pin the event stream / statistic / expiry
 timing, so it can mask a real divergence. Run the full differential (Step 2) and
-add a parity-matrix test.
+run a parity-matrix test in the private tree.
 **Depth = COVERAGE** — the spec text is unambiguous and the TCK's end-state
 assertion is sufficient. Confirm (a) the adapter matches the spec text and (b) a
 test pins it; cite the test. Escalate to DEEP the moment a hidden event/stat
@@ -107,7 +111,7 @@ adapter does not implement; out of scope.)
 For each **DEEP** domain corner, in order, until the reference behavior is
 unambiguous:
 
-1. **Spec text** — read the governing javadoc/table in `/tmp/jsr107_spec.txt`. Note
+1. **Spec text** — read the governing javadoc/table in the supplied spec. Note
    deliberately-different wording between sibling operations (create-vs-update is
    the canonical trap).
 2. **TCK** — find the test and read *what it asserts*. End-state only → it cannot
@@ -134,15 +138,20 @@ processors (D)**, **events (E)**, **statistics (F)**, **integration loader+write
 (G–H)**, **store-by-value/types/config/lifecycle/management (I–N)** — each with the
 doc + the fetched spec as context, each required to return a concrete witness
 (operation sequence → divergent event/stat/end-state, or the test that pins the
-clause). Sub-agents cannot read session memory — **paste the doc's divergence
-catalogue inline** so they do not re-derive known false-positives. Direct each
-sub-auditor to write its report to a **group-suffixed path**
-(`.local/audits/<model>/audit-jcache-conformance-<group>.md`), never the canonical path:
-parallel groups writing `audit-jcache-conformance.md` overwrite each other (the
-2026-07 run lost two group reports this way and had to recover them from agent
-transcripts).
+clause). Paste the divergence catalogue inline. Give each group a separate workspace
+checkpoint and a report beside the synthesis, inserting the group suffix before `.md`
+(for example, `-groupABC`). Pass both absolute paths and the checkpoint instructions.
+Each group starts its own report with the header below and updates it as it works.
+Only the orchestrator writes the synthesis. Parallel writers at that path cost the
+2026-07 run two group reports.
 
-## Step 3: Resolve and pin
+Before Step 3, check each group's matrix against the current contract and source.
+Apply [the ruling criteria](../../docs/ruled-out.md#applying-a-ruling) to catalogue
+matches. Record accepted differences only in the matrix with the reason and affected
+clause. If no new divergence survives, trace any unexamined operations, event sequences
+and statistics in that group. Check sibling clauses, regressions and missing tests separately.
+
+## Step 3: Verify a proposed repair
 
 For each confirmed real divergence:
 
@@ -150,28 +159,36 @@ For each confirmed real divergence:
   internal-parity result. The fix direction follows the spec + RI; if the static
   finding assumed the opposite direction, **say so** (this has happened — the
   zero-update-expiry fix direction was inverted from what the static audit guessed).
-- Implement the fix as a minimal, surgical change, then add a **parity-matrix
-  test** (`writeOp_*`/`readOp_*`/`removeOp_*` over every sibling op) asserting they
-  all produce the same event count, statistic delta, and end-state. The TCK is not
-  the regression guard — the parity test is.
-- Run `:jcache:test` **and** `:jcache:tckTest` (per `.claude/rules/jcache-adapter.md`;
-  the TCK encodes interpretations unit tests miss).
-- Update `.claude/docs/jsr107-conformance.md`'s catalogue and ecosystem matrix so
-  the next run does not re-litigate it.
+- In the private tree, demonstrate the divergence with a **parity-matrix test**
+  (`writeOp_*`/`readOp_*`/`removeOp_*` over every sibling op). Check event counts,
+  statistic deltas and end state. Show the test failing on the audited code and
+  passing with the minimal proposed fix.
+- Run `:jcache:test` **and** `:jcache:tckTest` there. The TCK encodes interpretations
+  unit tests miss.
+- Save the test, fix and proposed catalogue and ecosystem matrix updates as patches
+  under `.local/`. Link them and the run results from the report for triage. Leave
+  the shared checkout unchanged.
 
 For a COVERAGE-tier clause that is correct but **untested**, record it as a coverage
 gap (which test to add), not a bug.
 
 ## Output
 
-The orchestrator (not the sub-auditors) writes
-`.local/audits/<model>/audit-jcache-conformance.md` — the consolidated adjudication
-across the group-suffixed reports — using the standard
-`.claude/docs/finding-taxonomy.md` schema (severity / category / confidence /
-classification).
+```
+Audit: audit-jcache-conformance
+Audit status: in-progress
+Date: <ISO-8601>
+Commit: <audited revision>
+```
+
+Use `.claude/docs/finding-taxonomy.md` for severity, category, confidence and classification.
+Update the status line in place. Use `complete` for the synthesis only after all required
+groups, domain checks and verification are complete. Preserve partial results with
+the applicable `incomplete` or `blocked` status.
 
 Lead with the **spec-surface coverage matrix**: every domain A–N → depth → verdict
-(conformant / divergence / coverage-gap) → the witness or the pinning-test citation.
+(conformant / accepted difference / divergence / coverage-gap) → the witness or
+the pinning-test citation.
 A clean run must show *every domain was reached*, so "clean" means the full 1.1.1
 surface was walked — not just the recent-bug corners.
 

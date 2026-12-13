@@ -23,10 +23,10 @@ keeping a class and its sibling together, and give each batch its own reviewer; 
 findings into the one report. External suites are out of scope: googleTest, apacheTest,
 eclipseTest, jctoolsTest, jsr166Test, openjdkTest, guava's compatibilityTest and jcache's tckTest.
 
-**Report-only, with private trees.** Ablations and runs happen in git worktrees this run creates
-at HEAD under `.local/experiments/test-efficacy-<date>/`, one per reviewer, never in the shared
-tree (the auditor's *Evidence Boundaries*). Keep every ablation and proposed test as a patch
-there, describe each in the report, and remove the worktrees before finishing.
+**Report-only, with private trees.** Run ablations in detached worktrees at the audited revision
+under the [assigned workspace](../../docs/audit-output.md#proposed-changes), one per reviewer.
+Save each ablation and proposed test as separate patches outside the disposable trees. Link
+them from the report before removing the worktrees.
 
 ## Read first
 

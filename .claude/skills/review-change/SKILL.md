@@ -1,7 +1,7 @@
 ---
 name: review-change
-description: Multi-layer adversarial code review of a diff or branch using parallel specialized reviewers with triage
-argument-hint: "[branch or commit range, default: uncommitted changes]"
+description: Review uncommitted changes, staged changes, a branch or a revision range with three parallel reviewers and triage
+argument-hint: "[--staged | branch | revision range] (default: all uncommitted changes)"
 context: fork
 disable-model-invocation: true
 allowed-tools: Read, Grep, Glob, Bash, Write, Agent, WebSearch, WebFetch, AskUserQuestion
@@ -14,37 +14,66 @@ and deduplicate findings.
 
 $ARGUMENTS
 
-If no argument given, review uncommitted changes (`git diff`).
-If a branch name, review `git diff main...$ARGUMENTS`.
-If a commit range, use it directly.
-
 ## Step 1: Gather the diff
 
-```bash
-# Uncommitted changes
-git diff
+From the repository root, select one scope. Keep the index and working tree unchanged.
 
-# Or branch comparison
-git diff main...<branch>
+| Input | Changes to review |
+|---|---|
+| No argument | All three parts below, labeled staged, unstaged and untracked |
+| `--staged` | Only `git diff --cached --` |
+| Branch | `git diff "master...$branch" --` from the merge base with `master` |
+| Revision range | `git diff --end-of-options "$range" --` preserving the supplied `..` or `...` |
+
+Use the supplied branch or range as a single quoted argument. For an explicit diff or pull
+request, review just that diff. Keep local changes out of branch and range reviews.
+
+For the default review, capture all three parts. An unstaged edit can undo a staged one,
+leaving an empty diff against HEAD even though the next commit would change the file.
+
+```bash
+set -eo pipefail
+git diff --cached --src-prefix=HEAD/ --dst-prefix=index/ --
+git diff --src-prefix=index/ --dst-prefix=worktree/ --
+
+# Non-ignored untracked files, including names containing whitespace
+git ls-files --others --exclude-standard -z |
+  while IFS= read -r -d '' file; do
+    if [[ ! -L "$file" && ( ! -f "$file" || ! -r "$file" ) ]]; then
+      printf 'Cannot review %q\n' "$file" >&2
+      exit 2
+    fi
+    git diff --no-index -- /dev/null "./$file" || [ "$?" -eq 1 ] || exit 2
+  done
 ```
 
-Capture the full diff output as `DIFF`.
+For `--no-index`, exit 1 normally means a difference, but a missing file can also return 1.
+Check diagnostics and account for every listed file. Report any failed command or missing
+patch as a coverage gap. Say "No changes to review" and stop only if the selected scope
+is empty and all checks succeeded.
 
-If the diff is empty, report "No changes to review" and stop.
+## Step 2: Size the review before dispatch
 
-## Step 2: Launch three parallel review subagents
+If the combined diff exceeds about 3,000 lines, warn and offer to split it by file group
+before launching reviewers. Keep related files and all versions of each file together.
+For each group run Steps 3 and 4, then reconcile cross-group issues and report once in Step 5.
 
-Launch all three simultaneously. Each runs independently with different context.
+## Step 3: Launch three parallel review subagents
 
-### Layer 1: Blind Concurrency Reviewer
+Give all three reviewers the same captured diff and scope. Launch them simultaneously.
+When checking surrounding code, use the version under review (for example,
+`git show ":$file"` for the index or `git show "$tip:$file"` for a branch or range tip).
+Distinguish issues present only in the index from those present in the working tree.
 
-Spawn a subagent with ONLY the diff — no project files, no design docs, no context.
+### Layer 1: Independent Concurrency Reviewer
+
+Give this reviewer the diff without design notes or other reviewers' conclusions.
 
 Prompt:
 ```
-You are a Java concurrency expert reviewing a diff. You have NO context about
-this project's design decisions or conventions. Analyze purely from first
-principles:
+Review the diff for Java concurrency issues. Use only the diff as evidence.
+Leave design lookups and adjudication to the other layers and triage.
+Project guidance may load automatically. Do not use it to dismiss a candidate.
 
 1. For every shared mutable field touched: is the access mode sufficient?
 2. For every lock acquisition: is the ordering safe? Can it deadlock?
@@ -52,10 +81,15 @@ principles:
 4. For every callback/listener invocation: what locks are held?
 5. For every exception path: is cleanup complete?
 
-Output findings as a JSON array:
-[{"location": "file:line", "issue": "description", "severity": "critical|high|medium|low", "evidence": "the specific code pattern"}]
+Return a JSON object. In "context", name any design guidance supplied automatically
+or by required reads and when it arrived. Use "unknown" for uncertain timing.
+Use an empty context array if none was observed. For a clean diff, return an
+empty findings array and still include context.
 
-Return [] if no issues found.
+{
+  "context": [{"source": "file or instruction", "when": "when it became visible"}],
+  "findings": [{"location": "file:line", "issue": "description", "severity": "critical|high|medium|low", "evidence": "the specific code pattern"}]
+}
 
 THE DIFF:
 <diff content>
@@ -72,6 +106,7 @@ read these files to understand intentional design decisions:
 - .claude/docs/design-decisions.md
 - .claude/docs/synchronization.md
 - .claude/rules/design-decisions.md
+- .claude/docs/ruled-out.md (Applying a ruling, Standing principles and the relevant module)
 If the diff touches jcache/, also read .claude/rules/jcache-adapter.md and the
 divergence catalogue in .claude/docs/jsr107-conformance.md; guava/ →
 .claude/rules/guava-adapter.md; simulator/ → .claude/rules/simulator.md;
@@ -85,16 +120,24 @@ Now review this diff. For each change:
 5. Are VarHandle access modes correct for the fields touched?
 6. If it touches callback invocation points, are they at the documented positions?
 
-ONLY report issues that are NOT explained by design-decisions.md. If a pattern
-looks wrong but is documented as intentional, skip it. A decision whose reason is
-an observation (a trial count, a measured rate, an untested bound) explains an
-issue only within the conditions it was observed under; report one outside them
-and name the premise.
+Leave filtering to triage. For a suspicious change that appears intentional,
+return a design match with the specific ruling and why it covers this behavior.
+Include the conditions behind a measured claim. Report partial matches and
+unsupported premises as findings, identifying what the ruling leaves open.
 
-Output findings as a JSON array:
-[{"location": "file:line", "issue": "description", "severity": "critical|high|medium|low", "design_ref": "which invariant is violated"}]
+Return both arrays, using [] for either that has no entries.
 
-Return [] if no issues found.
+{
+  "findings": [{
+    "location": "file:line", "issue": "trigger and consequence",
+    "severity": "critical|high|medium|low", "evidence": "code path and remaining concern",
+    "design_ref": "relevant invariant or partial ruling, if any"
+  }],
+  "design_matches": [{
+    "location": "file:line", "behavior": "trigger, mechanism and consequence",
+    "design_ref": "file and section", "reason": "why the ruling covers this path and configuration"
+  }]
+}
 
 THE DIFF:
 <diff content>
@@ -150,31 +193,37 @@ THE DIFF:
 <diff content>
 ```
 
-## Step 3: Large diff handling
-
-If the diff exceeds ~3000 lines, warn and offer to chunk by file group.
-If chunked, run steps 2-5 per chunk and consolidate at the end.
-
 ## Step 4: Triage
 
-Collect findings from all three layers. Then:
+Combine the `findings` arrays from Layers 1 and 2 with Layer 3's array. Carry Layer 1's
+`context` into the report even for chunks with no findings. Layer 2's `design_matches`
+are evidence for triage. Neither context nor a design match counts as a finding or
+as another reviewer agreeing. Silence from any layer is inconclusive.
 
-1. **Deduplicate**: If two layers report the same issue, merge them. Keep the
-   most specific location and combine evidence. Note which layers agreed
-   (agreement = higher confidence).
+1. **Deduplicate** claims about the same mechanism and consequence. Keep the most
+   specific location, combine evidence and record which layers agree. Separate claims
+   when the trigger, configuration or revision changes the outcome, even at the same line.
 
-2. **Filter design-explained findings**: If Layer 1 (blind) reports something
-   that Layer 2 (design-aware) explicitly identifies as intentional, drop it
-   and note it was filtered.
+2. **Check design matches** against the reviewed revision, contract and cited ruling.
+   Apply [the ruling criteria](../../docs/ruled-out.md#applying-a-ruling) to each
+   candidate from any layer. Filter only when the reason covers the mechanism,
+   consequence, trigger, call site and configuration. Record the location, ruling and
+   reason in one line under Filtered. Keep any uncovered part for investigation.
+   A measurement supports only the conditions tested. If the premise is weak, the
+   evidence conflicts or the reference is missing, investigate before deciding.
+   Check standalone design matches too. A verified match with no corresponding
+   finding adds nothing to the counts. If the ruling leaves a concrete concern
+   unanswered, include that concern as a candidate even if no other layer raised it.
 
 3. **Classify** each surviving finding:
    - **patch** — real issue, fixable in this change
    - **defer** — real issue but pre-existing, not introduced by this change
+   - **escalated** — unresolved after review, with the evidence or test still needed
    - **reject** — noise, false positive, or handled elsewhere
 
-4. **Track rejections**: Count rejected findings and note any where agents
-   disagreed (blind flagged, design-aware cleared). These are worth mentioning
-   to show review thoroughness.
+4. **Track dispositions** once per distinct claim across all chunks. Explain rejections
+   and any disagreement that affected the decision. The five counts, including filtered
+   claims, must sum to the candidate total.
 
 5. **Rank** patches by: critical > high > medium > low, then by layer agreement count.
 
@@ -184,27 +233,31 @@ Present findings grouped by classification:
 
 ```
 ══════════════════════════════════════════════════════════
-REVIEW: [N] findings ([M] patch, [K] defer, [J] rejected)
+REVIEW: [N] candidates ([M] patch, [K] defer, [E] escalated, [J] rejected, [F] filtered)
+Scope: [parts or revisions reviewed, including any coverage gaps]
+Layer 1 context: [design guidance and timing, or none observed]
 ══════════════════════════════════════════════════════════
 
 ## Patch (actionable in this change)
-#1 [critical] [blind+design] file:line — description
-   Source: blind + design (2 layers agree)
+#1 [critical] [concurrency+design] file:line — description
+   Source: concurrency + design (2 layers agree)
    Evidence: ...
    Historical: ... (if regression match)
 
 ## Defer (pre-existing, not from this change)
 ...
 
+## Escalated
+- [location] — [unresolved consequence and evidence still needed]
+
 ## Rejected ([J] findings classified as noise)
-Notable rejections where agents disagreed:
-- [description] (blind: flagged; design-aware: verified correct) — [reason]
+- [location] — [reason for rejection and any disagreement]
 - ...
 
 ## Filtered (explained by design docs)
-- [N] findings from blind review explained by design-decisions.md
+- [location] — [ruling file and section] — [why it covers this case]
 ══════════════════════════════════════════════════════════
 ```
 
-If zero findings survive triage, state how many were raised and rejected,
-rather than just saying "clean review." Show the work.
+If no findings survive, still report the counts and reasons. Call out any
+coverage gaps or escalations before drawing a conclusion.

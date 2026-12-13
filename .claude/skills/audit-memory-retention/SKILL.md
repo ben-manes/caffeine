@@ -9,13 +9,14 @@ disable-model-invocation: true
 Analyze the cache for memory retention defects — cases where logically removed
 entries remain reachable through internal data structures.
 
-This is NOT about liveness. Assume the entry IS removed from the CHM. The question
-is whether internal references still pin the key, value, or node in memory.
+Start after the entry has been removed from the backing map. Can an internal
+reference still pin the key, value or node after the work that needs it finishes?
+Keep the focus on retention. Consider progress only where it determines how
+long a reference survives.
 
-Assume at least one retention path exists where removed entries remain
-reachable longer than necessary. If your analysis yields zero findings,
-re-examine the write buffer and removal listener queue — explain specifically
-why retention is bounded.
+If no findings remain, revisit the write buffer and removal listener queue.
+Identify what releases each reference and what drives that release. Distinguish
+a bound on queue size from a bound on how long an entry can stay reachable.
 
 Trace what happens to references after removal in each data structure:
 
@@ -46,5 +47,7 @@ array, so a list that one operation grows to its key count stays that size. A th
 outlives the object that created it: the stale entry holds the value until the thread ends or
 happens to expunge that slot.
 
-Do not report intentional strong references or retention bounded by a single
-maintenance cycle (unless maintenance can be delayed indefinitely).
+Record intentional strong references within their documented lifetimes under
+coverage. Do the same for retention bounded by a single maintenance cycle
+once you identify what drives it. If maintenance can be delayed indefinitely,
+keep investigating.

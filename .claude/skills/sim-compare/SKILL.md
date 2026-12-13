@@ -7,83 +7,74 @@ disable-model-invocation: true
 allowed-tools: Read, Grep, Glob, Bash
 ---
 
-Run a comprehensive cache policy comparison for the given trace.
+Compare cache policies on the given trace across several cache sizes, with charts.
 
 ## Input
 
 Trace file: $ARGUMENTS
 
-If no policies or sizes are specified, use sensible defaults based on the trace.
+If no policies or sizes are specified, choose them from the trace as described below.
 
-## Workflow
+## Choosing the comparison
 
-1. **Identify the trace format.** Check the file extension and contents:
-   - `.gz` files: try common formats (lirs, arc, etc.)
-   - Look at `simulator/src/main/resources/reference.conf` for format options
-   - Use `format:path` syntax (e.g., `lirs:trace.gz`)
+- **Trace format.** Inspect the first decompressed records and select the matching reader
+  from `simulator/src/main/resources/reference.conf`. Paths use `format:path` (for example
+  `lirs:trace.gz`). Verify a single-size replay processes events before starting the sweep.
+  A mismatched reader can silently return zero events.
+- **Policies.** Names are `category.PolicyName`, and config categories use hyphens
+  (`two-queue`, `greedy-dual`). Some policies, such as `linked.Lru`, run once per admission
+  filter. `product.Caffeine` runs once per size. For key-only traces include at least
+  - `product.Caffeine` (the production implementation)
+  - `opt.Clairvoyant` (theoretical optimal, upper bound)
+  - `opt.Unbounded` (infinite cache, ceiling)
+  - `linked.Lru` (baseline)
+  - `sketch.WindowTinyLfu` (research W-TinyLFU)
+  - `sketch.HillClimberWindowTinyLfu` (adaptive variant)
 
-2. **Select policies to compare.** Policy names use `category.PolicyName` format.
-   Note: config categories use hyphens (`two-queue`, `greedy-dual`), not underscores.
-   Each policy is paired with configured admission filters (default: Always, TinyLfu,
-   Clairvoyant), creating multiple instances per policy name.
+  On weighted traces omit `opt.Clairvoyant` and `sketch.HillClimberWindowTinyLfu`.
+  The simulator silently skips any policy without weight support. Check the rows before
+  comparing results.
 
-   Include at minimum:
-   - `product.Caffeine` (the production implementation)
-   - `opt.Clairvoyant` (theoretical optimal, upper bound)
-   - `opt.Unbounded` (infinite cache, ceiling)
-   - `linked.Lru` (baseline)
-   - `sketch.WindowTinyLfu` (research W-TinyLFU)
-   - `sketch.HillClimberWindowTinyLfu` (adaptive variant)
-   - Add relevant competitors based on trace characteristics:
-     - For recency-heavy: `linked.S4Lru`, `adaptive.Arc`
-     - For frequency-heavy: `linked.Lfu`, `irr.Lirs`
-     - For scan-resistant: `two-queue.TwoQueue`, `two-queue.S3Fifo`
-     - For size-aware traces: `greedy-dual.Gdsf`, `greedy-dual.Camp`
+  Add competitors that fit the trace: `linked.S4Lru` and `adaptive.Arc` for recency-heavy,
+  `linked.Lfu` and `irr.Lirs` for frequency-heavy, `two-queue.TwoQueue` and
+  `two-queue.S3Fifo` for scan resistance, `greedy-dual.Gdsf` and `greedy-dual.Camp` for
+  size-aware traces.
+- **Sizes.** Five to eight sizes in a geometric progression that starts small and ends near
+  the working set (for example `100,500,1_000,2_500,5_000,10_000,25_000`), over a narrower
+  range when the trace has few distinct keys. Use weight units for a weighted trace.
 
-3. **Choose cache sizes.** Use a geometric progression covering the working set:
-   - Start small (e.g., 100), end near working set size
-   - 5-8 sizes: e.g., `100,500,1_000,2_500,5_000,10_000,25_000`
-   - If the trace has few distinct keys, reduce the range
+## Running it
 
-4. **Run the simulation.** Use the Gradle task:
-   ```bash
-   ./gradlew simulator:simulate -q \
-     --maximumSize=100,500,1000,2500,5000,10000 \
-     --metric="Hit Rate" \
-     --title="Description" \
-     --theme=light \
-     --outputDir=build/reports/sim
-   ```
-   Override the trace and policies via system properties appended to the command:
-   ```bash
-   -Dcaffeine.simulator.files.paths.0="format:path/to/trace"
-   -Dcaffeine.simulator.policies.0=product.Caffeine
-   -Dcaffeine.simulator.policies.1=opt.Clairvoyant
-   # ... etc
-   ```
-   Note: for single-size runs, use `./gradlew simulator:run -q` with
-   `-Dcaffeine.simulator.maximum-size=N` instead of `simulator:simulate`.
+```bash
+./gradlew simulator:simulate -q \
+  --maximumSize=100,500,1000,2500,5000,10000 \
+  --metric="Hit Rate" \
+  --title="Description" \
+  --theme=light \
+  --outputDir=build/reports/sim
+```
 
-5. **Read and interpret results.** The simulate task produces:
-   - Individual CSV per cache size
-   - Combined CSV (policies as rows, sizes as columns)
-   - PNG chart (line graph of metric vs cache size)
-   Read the CSV output files in the output directory:
-   - Compare hit rates across policies at each cache size
-   - Identify the crossover points where one policy overtakes another
-   - Note the gap between Caffeine and Clairvoyant (theoretical ceiling)
+Set the trace and policies with system properties appended to the command:
 
-6. **Explain findings.** For each notable result:
-   - WHY does policy X beat policy Y on this trace?
-   - What trace characteristic drives the difference? (frequency bias, recency bias, scan patterns, temporal shifts)
-   - How close is Caffeine to optimal? Where does it lose?
-   - Reference the relevant research paper if applicable:
-     - TinyLFU paper for admission filter behavior
-     - Adaptive paper for hill climber effectiveness
-     - See `.claude/docs/research-foundations.md` for paper-to-code mapping
+```bash
+-Dcaffeine.simulator.files.paths.0="format:path/to/trace"
+-Dcaffeine.simulator.policies.0=product.Caffeine
+-Dcaffeine.simulator.policies.1=opt.Clairvoyant
+# ... etc
+```
 
-7. **Report.** Present:
-   - Summary table of hit rates at each cache size
-   - Key takeaways (2-3 sentences)
-   - Notable policy behaviors
-   - Path to generated chart PNG
+For a single size, use `./gradlew simulator:run -q` with
+`-Dcaffeine.simulator.maximum-size=N` instead.
+
+The task writes a CSV per cache size, a combined CSV (policies as rows, sizes as columns) and
+a PNG line chart of the metric against cache size, all in the output directory.
+
+## What to report
+
+- A summary table of hit rates at each cache size, and the path to the chart.
+- Summarize the crossover points and where Caffeine loses in two or three sentences.
+  Report the gap to `opt.Clairvoyant` when it ran.
+- For each notable result, why one policy beats another and which trace characteristic drives
+  it (frequency bias, recency bias, scans, shifts over time). Cite the paper where one
+  applies, such as TinyLFU for admission behavior or the adaptive paper for the hill climber;
+  `.claude/docs/research-foundations.md` maps the papers to code.

@@ -31,8 +31,8 @@
 # Two failure modes, needing opposite handling.
 #
 # Claude, background subagents: `claude -p` terminates background tasks at a wait ceiling (600s by
-# default) and still exits 0 with subtype "success", so a skill that fans out -- audit-adversarial
-# spawns six hostile reviewers -- loses every reviewer mid-flight and writes no report, at full
+# default) and still exits 0 with subtype "success", so a skill that fans out like
+# audit-adversarial can lose its active reviewers mid-flight and write no report, at full
 # cost (~$30 an attempt). CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 waits indefinitely instead. Do
 # not remove it. This failure is deterministic, so retrying only re-buys it: Claude lanes get one
 # attempt.
@@ -125,6 +125,11 @@ RETRY_CODEX="${AUDIT_RETRY_CODEX:-1}"
 
 # Never kill a background subagent for taking too long; see the header note.
 export CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS="${CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS:-0}"
+
+# An audit runs in a subagent, whose prompt cache lasts five minutes by default. A build, a
+# witness or a wait for a child outlasts that, and the next request then rewrites the whole
+# context as a cache write.
+export CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL="${CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL:-1h}"
 
 DRY_RUN=0; SMOKE=0; CONSOLIDATE_ONLY=0; NO_CONSOLIDATE=0; STATUS_ONLY=0; RELEASE=""
 LANES=("${LANES_DEFAULT[@]}"); SKILLS=("${SKILLS_DEFAULT[@]}")
@@ -405,25 +410,26 @@ release_runs() {
 #
 # Weekly limits are per model and reported as "Current week (Fable): 98% used". A bucket labelled
 # with a model name gates ONLY that model -- Fable being exhausted must not stall the Opus lane.
-# An unlabelled "Current week:" bucket is a shared limit and gates every model.
+# A "Current week (all models):" or unlabelled "Current week:" bucket is a shared limit and gates
+# every model. Only a bucket at or above the threshold can delay a run.
 usage_probe() {
   local for_model=${1:-}
   local raw
-  raw=$(timeout 900 claude -p "/usage" --model haiku --output-format json 2>/dev/null \
+  raw=$(timeout 900 claude -p "/usage" --model haiku --strict-mcp-config --output-format json 2>/dev/null \
           | jq -r '.result // empty' 2>/dev/null)
   [ -n "$raw" ] || { printf '0 0 0\n'; return; }
-  printf '%s' "$raw" | MODEL="$for_model" python3 -c '
+  printf '%s' "$raw" | MODEL="$for_model" LIMIT_PCT="$QUOTA_LIMIT_PCT" python3 -c '
 import os, re, sys, time, datetime
 t = sys.stdin.read()
 sess = max([int(m) for m in re.findall(r"Current session:\s*(\d+)%", t)] or [0])
 
-# Only a bucket that applies to this model counts. An unlabelled bucket applies to all.
+# Only a bucket that applies to this model counts. A shared bucket applies to all.
 model = os.environ.get("MODEL", "").strip().lower()
-week = 0
-for label, pct in re.findall(r"Current week\s*(\([^)]*\))?\s*:\s*(\d+)%", t):
-    name = label.strip("() ").lower()
-    if not name or (model and (model in name or name in model)):
-        week = max(week, int(pct))
+def applies(name):
+    shared = not name or name.startswith("all")
+    return shared or bool(model and (model in name or name in model))
+limit = int(os.environ.get("LIMIT_PCT", "90"))
+
 months = {n: i for i, n in enumerate(
     ["jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec"], 1)}
 
@@ -453,14 +459,16 @@ def line_for(pat):
     return ""
 
 sess_reset = epoch_of(line_for(r"Current session:"))
-week_reset = 0
+week = week_reset = 0
 for ln in t.split("\n"):
-    m = re.match(r"\s*Current week\s*(\([^)]*\))?\s*:\s*(\d+)%", ln)
+    m = re.search(r"Current week\s*(\([^)]*\))?\s*:\s*(\d+)%", ln)
     if not m:
         continue
-    name = (m.group(1) or "").strip("() ").lower()
-    if not name or (model and (model in name or name in model)):
-        week_reset = max(week_reset, epoch_of(ln))
+    if applies((m.group(1) or "").strip("() ").lower()):
+        pct = int(m.group(2))
+        week = max(week, pct)
+        if pct >= limit:
+            week_reset = max(week_reset, epoch_of(ln))
 
 print(sess, week, sess_reset, week_reset)
 ' 2>/dev/null || printf '0 0 0\n'
@@ -469,7 +477,8 @@ print(sess, week, sess_reset, week_reset)
 # Block until this model's Claude quota is under the limit. Never called for the codex lane,
 # which draws on a separate pool, and a no-op when the probe cannot read a percentage.
 wait_for_quota() {
-  local lane=$1 model=${2:-} sess week sess_reset week_reset reset now sleep_for waited=0
+  # Preflight and retry sleeps share run_one's local waited counter.
+  local lane=$1 model=${2:-} sess week sess_reset week_reset reset now sleep_for reason
   while :; do
     read -r sess week sess_reset week_reset <<< "$(usage_probe "$model")"
     [ "${sess:-0}" -lt "$QUOTA_LIMIT_PCT" ] && [ "${week:-0}" -lt "$QUOTA_LIMIT_PCT" ] && return 0
@@ -483,11 +492,16 @@ wait_for_quota() {
     now=$(date +%s)
     if [ "${reset:-0}" -gt "$now" ]; then
       sleep_for=$(( reset - now + 60 ))
-      log "  quota  $lane: session ${sess}% / week ${week}%; sleeping $((sleep_for / 60))m until reset"
+      reason="until reset"
     else
       sleep_for=$QUOTA_SLEEP
-      log "  quota  $lane: session ${sess}% / week ${week}%; no reset time, sleeping $((sleep_for / 60))m"
+      reason="before polling again"
     fi
+    if [ "$sleep_for" -gt "$((QUOTA_MAX_WAIT - waited))" ]; then
+      sleep_for=$((QUOTA_MAX_WAIT - waited))
+      reason="until the wait budget runs out"
+    fi
+    log "  quota  $lane: session ${sess}% / week ${week}%; sleeping ${sleep_for}s $reason"
     sleep "$sleep_for"; waited=$((waited + sleep_for))
   done
 }
@@ -548,10 +562,16 @@ stream_view() {
 
 run_claude() {
   local lane=$1 skill=$2 model=$3 effort=$4 out=$5
+  # No audit calls an MCP server. Keep the caller's connectors out of an unattended session
+  # that bypasses permission prompts.
   local -a cmd=(claude -p "/$skill"
                  --model "$model" --effort "$effort"
-                 --permission-mode bypassPermissions
+                 --permission-mode bypassPermissions --strict-mcp-config
                  --output-format stream-json --verbose)
+  # Keep past audit outcomes out of discovery. Consolidation uses the caller's settings.
+  if [[ $skill == audit-* ]]; then
+    cmd=(env CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 "${cmd[@]}")
+  fi
   [ "$RUN_TIMEOUT" -gt 0 ] && cmd=(timeout "$RUN_TIMEOUT" "${cmd[@]}")
   if [ "$QUIET" = 1 ]; then
     "${cmd[@]}" < /dev/null > "$out" 2>&1
@@ -698,8 +718,10 @@ run_one() (
         finish_run quota-exhausted "quota wait exhausted after $((waited / 3600))h"
         return 2
       fi
-      log "  quota  $lane/$skill: limit hit, sleeping ${QUOTA_SLEEP}s (waited $((waited / 60))m)"
-      sleep "$QUOTA_SLEEP"; waited=$((waited + QUOTA_SLEEP))
+      local delay=$QUOTA_SLEEP
+      [ "$delay" -le "$((QUOTA_MAX_WAIT - waited))" ] || delay=$((QUOTA_MAX_WAIT - waited))
+      log "  quota  $lane/$skill: limit hit, sleeping ${delay}s (waited $((waited / 60))m)"
+      sleep "$delay"; waited=$((waited + delay))
       continue
     fi
     failures=$((failures + 1))
@@ -809,6 +831,13 @@ Use focused section workstreams if needed, then verify coverage across the whole
 Read any existing index and update matching items before allocating new IDs. Preserve source
 reports, existing IDs, statuses, decisions, and counterarguments; do not recreate the queue.
 
+Before allocating IDs, verify reported matches to standing rulings against current source,
+contract and evidence as described in "Applying a ruling" in .claude/docs/ruled-out.md.
+For an exact match, link the report and ruling from the existing item without changing its
+status, or from the report inventory in queue/history.md if no item exists. Count it only as
+coverage of the path examined. Do not open a triage item for it. Process any disputed scope,
+unsupported premise or contrary evidence as a claim even if the report dismissed it.
+
 For each claim:
 1. Deduplicate matching mechanisms and consequences, retaining every reporting (model, skill,
    finding-id) and a relative link from the item file. Keep distinct triggers and subclaims visible.
@@ -831,7 +860,10 @@ Refresh the index's links and status counts after updating the items. Verify tha
 claim is accounted for, all existing items and counterarguments remain, and relative links work.
 Record the report inventory, date, working HEAD, and coverage limits in queue/history.md; keep
 the index focused on continuing work. Historical measurements are not new verification.
-Consolidation does not authorize production fixes or commits.
+Retain links to proposed patches under .local/ with the source revision and validation results.
+Keep confirmed defects open until a repair is applied and verified in the repository.
+Consolidation updates only the shared queue and index under .local/. Leave all patches for
+triage and a separate authorized repair, including proposed tests and guidance changes.
 PROMPT
 )
   prompt+=$'\n\nRead the runner status inventory: '
@@ -840,7 +872,7 @@ PROMPT
   prompt+="$MANIFEST"
 
   local -a cmd=(claude -p "$prompt" --model opus --effort max
-                 --permission-mode bypassPermissions --output-format json)
+                 --permission-mode bypassPermissions --strict-mcp-config --output-format json)
   [ "$RUN_TIMEOUT" -gt 0 ] && cmd=(timeout "$RUN_TIMEOUT" "${cmd[@]}")
 
   if [ "$DRY_RUN" = 1 ]; then log "  [dry-run] would consolidate $n reports"; return 0; fi

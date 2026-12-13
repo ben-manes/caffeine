@@ -6,7 +6,13 @@ agent: auditor
 disable-model-invocation: true
 ---
 
-Assume the existing tests miss at least one real defect.
+For each behavior, ask what incorrect result could still pass the existing assertions.
+For example, would a test that expects a callback to throw detect a wrong mapping
+left behind after the exception?
+
+If no findings remain, revisit the priority paths below. Check which tests reach
+each edge case and which assertions would detect the incorrect result. Investigate
+any gap between executing a path and checking its effects.
 
 1. For each public method, identify the hardest-to-test edge cases:
    - Null values (where permitted)

@@ -40,10 +40,8 @@ intermediate step of `publishAggregationToCentralPortal`, into `build/nmcp/zip/a
 `nmcpPublishAggregationToMavenLocal` installs the same files for a consuming build to resolve.
 Pass `-Pversion.release=true` for the released coordinates rather than a snapshot.
 
-The publishing flows are configuration cache compatible and need no `--no-configuration-cache`.
-`Sign` was declared incompatible until 2026-08, which is no longer true of Gradle 9.7: the entry
-stores, and signatures produced from a cached configuration verify. Gradle encrypts the entry, so
-the in-memory PGP key it captures is not written to disk in the clear.
+Publishing tasks, including `Sign`, support configuration cache reuse. Gradle encrypts
+the cache entry, including any in-memory PGP key it captures.
 
 Two non-default settings, both deliberate:
 
@@ -145,30 +143,37 @@ Beyond standard `main`/`test`, the build uses custom source sets:
 Enabled by default (`org.gradle.configuration-cache=true`). Some tasks are incompatible:
 `frayTest`, `jmh`, `jmhReport`, `coverallsJacoco`.
 
-## Lint toggle (`-Plint`) — ErrorProne/NullAway off the critical path
+## Lint settings
 
-`isLintEnabled()` (`ProjectExtensions.kt`, `providers.gradleProperty("lint")`, default `true`)
-gates the javac-level analysis bundle: ErrorProne + NullAway (`errorprone.caffeine`) and `-Werror`
-(`java-library.caffeine`, still additionally guarded by `isCI()`). `-Xlint:all` stays always-on
-(cheap, emit-only). A local `./gradlew build` runs the full analysis; `-Plint=false` gives a bare
-compile.
+[ProjectExtensions.kt](../../gradle/plugins/src/main/kotlin/ProjectExtensions.kt) defaults
+`lint` to `true` and `earlyAccess` to `false`. `isCI()` checks whether the `CI` environment
+variable is present.
 
-In CI the `run-gradle` action defaults `lint=false` (injected as `ORG_GRADLE_PROJECT_lint`,
-mirroring `earlyAccess`), so ErrorProne/NullAway run **only** in the dedicated `analysis.yml`
-`errorprone` job (JDK 26) — parallel to the tests, like PMD/SpotBugs/ECJ. Everything else
-(build.yml compile + shards, the other analysis jobs, examples, jcstress, …) compiles bare. The
-job is not a required status check (the branch rulesets require Test Results, Coverage, PMD, and
-Spotbugs) and cannot be a `needs:` edge across workflows, so an ErrorProne failure does not block a
-merge. All four are bound to the GitHub Actions jobs. Code scanning also posts a `PMD` check, but it
-fails only on new alerts at its error threshold, and PMD's SARIF reports priorities 3-5 as warnings
-and notes, so binding the requirement to it would pass most violations.
+- [ErrorProne and NullAway](errorprone.md) require lint and a build with `earlyAccess=false`.
+- [The Java library convention](../../gradle/plugins/src/main/kotlin/lifecycle/java-library.caffeine.gradle.kts)
+  adds `-Werror` when both CI and lint are active, including on early-access builds.
+  `-Plint=false` turns off ErrorProne, NullAway and `-Werror`. Javac still receives
+  `-Xlint:all`, subject to task-specific exclusions.
 
-**Invariant — do not break:** toggling `lint` changes each `JavaCompile`'s compiler args, hence its
-build-cache key. Any job that pulls compiled output from the remote cache must run with the *same*
-`lint` value as whoever populated it, or it silently recompiles. This is why the whole `build.yml`
-pipeline stays `lint=false`: the 40 test shards hit the bare `compile` job's cache entry. Never
-re-enable ErrorProne on `build.yml`'s compile path without also flipping the shards, or they each
-recompile with ErrorProne.
+The [run-gradle action](../../.github/actions/run-gradle/action.yml) defaults `lint` to
+`false` and passes it as `ORG_GRADLE_PROJECT_lint` only to its own Gradle invocation.
+The [ErrorProne job](../../.github/workflows/analysis.yml) opts in on JDK 27.
+Commands run in separate steps after setup use Gradle's defaults unless overridden.
+For example, [Reproducibility](../../.github/scripts/checkBuildReproducibility.sh) runs
+with lint enabled. [Early-access tests](../../.github/workflows/build-ea.yml) set
+`-PearlyAccess=true`, leaving `-Werror` active while disabling ErrorProne and NullAway.
+
+The ErrorProne job is not a required status check (the branch rulesets require Test Results,
+Coverage, PMD, and Spotbugs) and cannot be a `needs:` edge across workflows, so an ErrorProne
+failure does not block a merge. All four are bound to the GitHub Actions jobs. Code scanning also
+posts a `PMD` check, but it fails only on new alerts at its error threshold, and PMD's SARIF
+reports priorities 3-5 as warnings and notes, so binding the requirement to it would pass most
+violations.
+
+**Keep the [Build workflow](../../.github/workflows/build.yml) compile job and test shards
+on the same `lint` setting.** They use `lint=false` so the shards can reuse the compile
+job's output. Changing the compiler arguments changes the `JavaCompile` cache key.
+Changing just one side forces the shards to recompile.
 
 ## BouncyCastle module alignment
 

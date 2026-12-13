@@ -53,11 +53,12 @@ Tests cannot be `@Disabled` or skipped: a test that JUnit reports as skipped fai
 .github/scripts/analyze.sh            # all
 ```
 
-ErrorProne + NullAway run on every build. Prefer fixing warnings over suppressing them; see
-`.claude/rules/errorprone.md` for the few sanctioned suppressions and how to write them. Run
-`analyze.sh` before proposing a commit. The default build runs neither PMD nor SpotBugs, and CI
-compiles with lint and `-Werror`, so an ErrorProne warning that the local build only prints fails
-there.
+Local Java compilation enables ErrorProne and NullAway by default. The
+[lint settings](rules/gradle-build.md#lint-settings) explain the early-access and CI
+exceptions. The dedicated ErrorProne job uses `-Werror`, so warnings can fail that job
+even when local compilation succeeds. Prefer fixing the cause. Follow the
+[suppression rules](rules/errorprone.md) when a suppression is necessary.
+The default build omits PMD and SpotBugs. Run `analyze.sh` before proposing a commit.
 
 ### Benchmarks & Analysis
 
@@ -87,7 +88,9 @@ Contributors must sign a CLA.
   substantive investigation, including further passes when new evidence exposes a material gap.
 - Before suggesting dependency versions, Semgrep rulesets, or tool integrations, verify they exist (check Maven Central, registries, JDK release notes). Never recommend unverified tools. Use latest versions.
 - Stay focused on the specific task requested. Don't produce unsolicited broad recommendation plans or premature "ready for engineer follow-up" conclusions.
-- Lossy/best-effort semantics (read buffer drops, approximate frequency counts, eventual consistency) are intentional design trade-offs in the cache — not defects. Read `.claude/docs/design-decisions.md` before flagging these.
+- Check lossy or best-effort behavior (read buffer drops, approximate frequency counts,
+  eventual consistency) against `.claude/docs/design-decisions.md` at adjudication. These
+  trade-offs are intentional within their documented scope.
 - Update `.claude/` when a change alters a durable rule, boundary, or rationale. Revise existing
   sections; follow `.claude/rules/code-comments.md`.
 - Work that will span sessions gets a `LEDGER.md` work queue (itemized rows, status updated in place) alongside its scripts and data under `.local/experiments/<topic>/`. Being gitignored, that workspace survives the branch resets and rebases that remove checked-in artifacts — a narrative report on its own is not a handoff. It is ephemeral and machine-local, though: a checked-in file must not depend on `.local/` **contents** — never cite a specific workspace as where the evidence lives, or a `LEDGER.md` as the record, because the tree may be purged and other clones don't have it. Declaring a **destination** is fine and expected (`.local/audits/<model>/<skill>.md` is the audit convention). Distill durable conclusions into `.claude/` docs; workspace pointers belong in other `.local` files or in memory.
@@ -147,11 +150,15 @@ For deep dives, read these on demand (not auto-loaded to save context):
 
 When to read which doc:
 - Concurrency or thread-safety work → `synchronization.md`
-- Reviewing code → `design-decisions.md` first (prevents false positives); an audit reads it at the auditor's Phase 1.5, after recording its own findings
+- Reviewing code → read `design-decisions.md` first for design-aware reviews. Independent
+  reviewers record observations from source or the diff before applying design rulings.
+  Report any design guidance supplied early and when it arrived. Follow the skill's reading
+  order for adjudication (Phase 1.5 for the auditor).
 - Adjudicating an audit row, or arguing one past a standing ruling → `ruled-out.md` **and the rule file for the row's module**. Checking only `ruled-out.md` misses rulings that live solely in the rule files
 - Writing or modifying tests → `testing.md`
 - Understanding algorithm choices → `research-foundations.md`
-- Touching the window climber / `determineAdjustment` → `hill-climber.md` (§1-4 first if new to the area)
+- Touching the window climber / `determineAdjustment` → `hill-climber.md` (§1-4 first if new to
+  the area). For audit and proposal work follow the reading order under *Eviction Quality*.
 - Investigating audit or retention costs → `hill-climber.md` §5–6 and `/audit-regret`'s
   targeted retention controls; reuse workload specs, not archived experiment runners
 - Interpreting or writing audit findings → `finding-taxonomy.md`
@@ -161,14 +168,14 @@ When to read which doc:
 ## Claude Code Extensions
 
 - **Rules** (`.claude/rules/`): project conventions, loaded automatically when relevant. The module files also carry standing adjudications, so read the one for a module before raising a finding against it
-- **Skills** (`/review-change`): multi-layer parallel code review with blind + design-aware + regression pattern matching
+- **Skills** (`/review-change`): parallel concurrency review of the diff, design review and regression pattern matching
 - **Skills** (`/audit-*`): snapshot-style analysis of Caffeine's public API contracts,
   concurrency and lifecycle correctness, cache accounting, expiration, performance, adapter
   compatibility, and build/CI correctness, enumerated in the Audit Selection Guide below. Each
   skill defines its questions and verification methods. Scope is repository-wide: the auditor
   agent's module map covers core, guava, jcache, simulator, examples, and build/CI (`ruled-out.md`
   narrows the simulator's and the examples' scope); pass a module or path argument to focus a run
-- **Skills** (`/audit-adversarial`): hostile full-codebase review with NO design context — finds bugs domain familiarity masks
+- **Skills** (`/audit-adversarial`): independent subsystem reviews followed by challenges and design adjudication
 - **Skills** (`/audit-temporal-walk`): heavyweight history-mining audit. Walks every commit oldest-first, forward-tracking issues across the project's full history. Catches bugs snapshot-style audits cannot — half-fixes invisible from current state, latent+trigger pairs across multi-commit interactions. Manually-invoked CLI tool (`walker.py` + `verify.py`), hours-long, rare-run (every several months or before a major release). Ships focused variants over the same engine — diff-shape lenses (deletion/sibling/intent), a fix-commit walk, a test-coverage-regression walk, and a forward-tracked invariant ledger — orchestrated as a battery by `run.py`; invoking the skill presents the variant menu so they aren't forgotten
 - **Skills** (`/audit-jcache-conformance`): JSR-107 1.1.1 spec-conformance verification for the jcache adapter.
 - **Skills** (`/audit-third-party-contracts`): external-library and JDK contract misuse across adapters, simulator, and examples — verifies call-site assumptions (error paths, duplicate/empty inputs, disposal) against upstream docs
@@ -188,7 +195,7 @@ When to read which doc:
 | Memory leaks after removal/eviction | `/audit-memory-retention` |
 | Arithmetic edge cases (overflow, off-by-one) | `/audit-arithmetic` |
 | Shutdown/close/GC races | `/audit-lifecycle` |
-| Fresh-eyes adversarial sweep (no domain context) | `/audit-adversarial` |
+| Independent subsystem review before design adjudication | `/audit-adversarial` |
 | Full correctness proof of public methods | `/audit-correctness-proof` |
 | Map/ConcurrentMap contract compliance | `/audit-map-contract` |
 | Re-entrancy from user callbacks | `/audit-reentrancy` |
@@ -207,13 +214,15 @@ When to read which doc:
 | Drain-status / node-lifecycle / async-value state machines | `/audit-state-machine` |
 | JSR-107 (JCache) spec conformance of the adapter | `/audit-jcache-conformance` |
 | Third-party/JDK API contract misuse (adapters, simulator, examples) | `/audit-third-party-contracts` |
+| JDK implementation behavior the javadoc does not promise (manual, outside batch rounds) | `/audit-jdk-seam` |
 
 **Running a batch round** (order, quota, model coverage, and consolidation):
 `.claude/docs/audit-rounds.md`. Read it when starting or triaging a round.
 
-**Audit output**: reports go to `.local/audits/<model>/<skill-name>.md` — one directory per
-producing model (`opus-5`, `gpt-5.6-sol`, …) plus `shared` for cross-model working documents like
-the consolidated backlog. Gitignored but kept long-term; see `.claude/docs/audit-output.md`.
+**Audit output.** All `/audit-*` runs leave the shared source tree and index unchanged.
+Write reports to `.local/audits/<model>/<skill-name>.md` and keep proposed fixes, tests and
+guidance as [patches for triage](docs/audit-output.md#proposed-changes). Run builds and
+experiments in private trees under `.local/`. Apply selected patches only after triage.
 
 ### Eviction Quality (a workflow, not audits)
 
@@ -230,8 +239,12 @@ since its `structural` class routes to admission, the sketch, or the SLRU split.
 | Does each algorithmic step still earn its complexity? | `/climber-minimize` | before a release, or after several repairs land |
 | Is there an implementation defect in the climber itself? | `/audit-adaptivity` | on a correctness doubt in the subsystem |
 
-They compose: `/audit-regret` finds a family and promotes it to a `/climber-gate` row, the gate
+They compose: `/audit-regret` finds a family and proposes a `/climber-gate` row, the gate
 holds it against every later change, and `/climber-minimize` asks periodically whether the rule
-added to fix it is still paying for itself. Read `hill-climber.md` §3 and §5 before starting any of them.
+added to fix it is still paying for itself. Read `hill-climber.md` §3 and §5 before the
+eviction-quality experiments. In `/audit-regret` this reading belongs to the orchestrator
+and the informed lane. The independent lane works only from its supplied brief.
+For `/audit-adaptivity`, record the source transitions first and consult those sections
+with §4 at Phase 1.5.
 
 **Review vs Audit**: `/review-change` is for pre-commit code review — reads design docs and filters known-intentional patterns. `/audit-*` skills independently search a specific lens; `/audit-redundancy` proves safe simplifications without requiring a defect or measured speedup. Use review for routine changes, audit when you need fresh-eyes analysis. Before pushing a batch of repairs, run the built-in `/code-review max` over the range ([audit-rounds](docs/audit-rounds.md)); unlike `/review-change`, its verifiers reproduce candidates against the builds before and after. `/audit-temporal-walk` is a third category (heavyweight, rare-run history-mining) — see its `SKILL.md` for invocation.

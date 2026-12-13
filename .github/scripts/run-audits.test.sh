@@ -20,7 +20,8 @@ src = open(sys.argv[1]).read().split('\n')
 want = {'json_of', 'field_of', 'hit_quota', 'refused_cyber', 'killed_background', 'report_status',
         'session_of', 'resume_cmd', 'engine_completed', 'die', 'ts', 'log', 'report_path',
         'last_status', 'workstream_artifacts', 'run_status', 'report_ok', 'record_report_exit',
-        'banked_count', 'counter', 'release_runs', 'run_one', 'run_lane', 'consolidate'}
+        'banked_count', 'counter', 'release_runs', 'run_one', 'run_lane', 'consolidate',
+        'run_claude', 'run_codex', 'stream_view', 'usage_probe', 'wait_for_quota'}
 out, i = [], 0
 while i < len(src):
     m = re.match(r'^(\w+)\(\)\s*([{(])', src[i])
@@ -169,6 +170,11 @@ Current week (Fable): 98% used
 Current week (Opus): 87% used"                                        "4 87 0 0"
 MODEL=opus  u "unlabelled weekly gates all" "Current session: 4% used
 Current week: 91% used"                                               "4 91 0 0"
+# The shared weekly bucket now carries its own label and still gates every lane.
+MODEL=opus  u "all-models weekly gates opus"  "Current week (all models): 91% used
+Current week (Fable): 12% used"                                       "0 91 0 0"
+MODEL=fable u "all-models weekly gates fable" "Current week (all models): 91% used
+Current week (Fable): 12% used"                                       "0 91 0 0"
 u "unparsable input"      "some unrelated output"                    "0 0 0 0"
 
 printf '%s\n' "-- reset-time decoding (epoch varies, so check it is non-zero and ordered) --"
@@ -176,6 +182,10 @@ a=$(printf 'Current session: 5%% used resets Aug 31 at 12:00am (X)' | python3 "$
 b=$(printf 'Current session: 5%% used resets Aug 31 at 12:00pm (X)' | python3 "$D/parse.py" | cut -d' ' -f3)
 if [ "$a" -gt 0 ] && [ "$b" -gt "$a" ]; then printf 'PASS  12am decodes before 12pm\n'
 else printf 'FAIL  12am/12pm boundary (12am=%s 12pm=%s)\n' "$a" "$b"; fails=$((fails+1)); fi
+w=$(printf 'Current week (all models): 91%% used · day 3 of 7 · resets Dec 16 at 9am (X)' \
+      | MODEL=opus python3 "$D/parse.py" | cut -d' ' -f4)
+if [ "$w" -gt 0 ]; then printf 'PASS  shared weekly reset reaches every lane\n'
+else printf 'FAIL  shared weekly reset reaches every lane (reset=%s)\n' "$w"; fails=$((fails+1)); fi
 
 # --- dispatch, holds and release, with stub engines ---------------------------------------
 # run_claude and wait_for_quota are replaced below, and the claude and codex on PATH are stubs
@@ -197,6 +207,41 @@ OUT_ROOT=.local/audits; LOG_ROOT="$OUT_ROOT/logs"; MANIFEST="$LOG_ROOT/manifest.
 LANES_DEFAULT=("opus|claude|opus|max" "gpt-astra|codex||ultra"); LANES=("${LANES_DEFAULT[@]}")
 SKILLS=(audit-jmm audit-liveness); TOTAL_RUNS=4; DRY_RUN=0
 RUN_TIMEOUT=0; QUIET=1; RETRY_CLAUDE=1; RETRY_CODEX=1; QUOTA_SLEEP=0; QUOTA_MAX_WAIT=0
+# Exercise both the live parser and the wait decision without a CLI, clock or real sleep.
+weekly_wait() (
+  local model=$1 expected=$2 response=$3 QUOTA_LIMIT_PCT=$4 QUOTA_MAX_WAIT=$5
+  local QUOTA_SLEEP=1800 waited=0 delay=0
+  local reset start
+  export TZ=UTC LC_ALL=C
+  read -r start reset <<< "$(python3 -c '
+import datetime
+tomorrow = datetime.datetime.now() + datetime.timedelta(days=1)
+print(int(tomorrow.replace(hour=8, minute=0, second=0).timestamp()), tomorrow.strftime("%b %d"))')"
+  response=${response//DATE/$reset}
+  timeout() { jq -nc --arg text "$response" '{result:$text}'; }
+  date() { echo "$start"; }
+  log() { :; }
+  sleep() { delay=$1; response="Current week: 0% used"; }
+  wait_for_quota "$model" "$model"
+  eq "$delay" "$expected"
+)
+shared='Current week (all models)'
+fable='Current week (Fable)'
+check "low shared usage cannot extend the lane wait" weekly_wait fable 3660 \
+  "$shared: 12% used resets DATE at 3pm
+$fable: 95% used resets DATE at 9am" 90 604800
+check "low lane usage cannot extend the shared wait" weekly_wait fable 3660 \
+  "$shared: 75% used resets DATE at 9am
+$fable: 74% used resets DATE at 3pm" 75 604800
+check "wait for both exhausted buckets" weekly_wait fable 25260 \
+  "$shared: 92% used resets DATE at 3pm
+$fable: 95% used resets DATE at 9am" 90 604800
+check "poll when the exhausted bucket has no reset" weekly_wait fable 1800 \
+  "$shared: 12% used resets DATE at 3pm
+$fable: 95% used" 90 604800
+check "stop sleeping at the configured limit" weekly_wait opus 300 \
+  "$shared: 95% used resets DATE at 3pm" 90 300
+
 wait_for_quota() { :; }
 sleep() { :; }
 fresh() { rm -rf "$OUT_ROOT"; mkdir -p "$LOG_ROOT" "$OUT_ROOT/opus" "$OUT_ROOT/gpt-astra"
@@ -205,6 +250,55 @@ INIT='{"type":"system","subtype":"init","session_id":"f01103eb-2bcd-4e4f-a1d9-71
 WORK='{"type":"assistant","message":{"content":[{"type":"text","text":"tracing"}]}}'
 DONE='{"type":"result","subtype":"success","is_error":false}'
 JMM="$OUT_ROOT/opus/audit-jmm.md"
+
+printf '%s\n' "-- batch memory scope --"
+memory_scope() (
+  export CLAUDE_CODE_DISABLE_AUTO_MEMORY=0
+  mkdir -p "$R/probe" || exit 1
+  for c in claude codex; do
+    cat > "$R/probe/$c" <<'STUB'
+#!/bin/sh
+printf '%s\n' "${CLAUDE_CODE_DISABLE_AUTO_MEMORY-unset}"
+STUB
+    chmod +x "$R/probe/$c" || exit 1
+  done
+  PATH="$R/probe:$PATH"
+  for QUIET in 0 1; do
+    run_claude opus audit-jmm opus max "$D/discovery" > /dev/null || exit 1
+    eq "$(cat "$D/discovery")" 1 || exit 1
+  done
+  run_claude opus review-change opus max "$D/review" || exit 1
+  eq "$(cat "$D/review")" 0 || exit 1
+  run_codex gpt-astra audit-jmm "" ultra "$D/codex" || exit 1
+  eq "$(cat "$D/codex")" 0
+)
+check "only Claude discovery overrides the caller's memory setting" memory_scope
+
+printf '%s\n' "-- unattended sessions load no MCP servers --"
+mcp_scope() (
+  local QUOTA_LIMIT_PCT=90
+  timeout() { printf '%s\n' "$*" > "$D/probe-flags"; printf '%s\n' '{"result":"Current week: 1%"}'; }
+  usage_probe opus > /dev/null
+  grep -q -e '--strict-mcp-config' "$D/probe-flags" || exit 1
+  claude() { printf '%s\n' "$*"; }
+  env() { shift; "$@"; }
+  run_claude opus audit-jmm opus max "$D/lane" || exit 1
+  grep -q -e '--strict-mcp-config' "$D/lane" || exit 1
+  fresh; printf 'Audit status: complete\n' > "$JMM"
+  consolidate explicit > /dev/null 2>&1
+  grep -q -e '--strict-mcp-config' "$LOG_ROOT"/consolidate.log.*
+)
+check "quota probe, audits and consolidation skip the caller's MCP servers" mcp_scope
+
+quota_retry_wait() (
+  fresh
+  QUOTA_SLEEP=1800; QUOTA_MAX_WAIT=300
+  run_claude() { printf '%s\n' '{"is_error":true,"result":"usage limit"}' > "$5"; return 1; }
+  sleep() { printf '%s\n' "$1" >> "$D/calls"; }
+  run_one opus claude opus max audit-jmm > "$D/run.log" 2>&1
+  eq "$?/$(cat "$D/calls")" 2/300
+)
+check "quota retry respects the remaining wait budget" quota_retry_wait
 
 printf '%s\n' "-- dispatch leaves the report to the auditor --"
 fresh
@@ -244,7 +338,7 @@ printf '%s\n' "-- an interrupt or TERM stops the battery --"
 for SIG in INT TERM; do
   fresh
   run_claude() { echo "launched $2" >> "$D/calls"; printf '%s\n' "$INIT" > "$5"
-                 kill -"$SIG" "$BASHPID"; }
+                 sh -c 'kill -s "$1" "$PPID"' _ "$SIG"; }
   ( run_lane "opus|claude|opus|max" ) > "$D/run.log" 2>&1; rc=$?
   want=130; [ "$SIG" = TERM ] && want=143
   check "$SIG exits the lane with $want" eq "$rc" "$want"

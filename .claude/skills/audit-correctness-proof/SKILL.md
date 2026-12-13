@@ -34,4 +34,4 @@ replace, size, clear):
 Gaps in the proof are more valuable than speculative bug reports — a gap
 tells us exactly where to look.
 
-Do not provide praise or style commentary.
+Report the proofs and their gaps; style is out of scope.

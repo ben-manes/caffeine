@@ -43,7 +43,8 @@ FOR THE CHANGE(S) IN THIS DIFF:
      setWriteTime/setAccessTime added, interrupt restored, idempotency flag added,
      notification value corrected, etc.).
   2. Name the mirror path(s) B/C/D from the families above.
-  3. Use a targeted tool call to inspect each mirror AT THIS COMMIT. Decide:
+  3. Check each mirror at this commit, using targeted reads when tools are available.
+     Skip mirrors you cannot inspect. For each inspected mirror, decide:
      - BUG (flag as `new`): the mirror genuinely LACKS the edit and the asymmetry is a
        real defect reachable from the public API. Witness must name the mirror method and
        the input that exposes its divergence from the fixed path.
@@ -52,7 +53,7 @@ FOR THE CHANGE(S) IN THIS DIFF:
        code-generated Node family.
 
 Do not infer "the mirror lacks it" merely because the diff didn't show the mirror — the
-mirror may already be correct. Confirm against the snapshot before flagging.
+mirror may already be correct. Confirm from the diff or snapshot before flagging.
 
 A commit may also RESOLVE an open issue (it restores symmetry a prior commit broke) or
 MODIFY one (it changes a sibling contract the issue tracks).
@@ -61,15 +62,18 @@ If this diff makes no behavioral change with a mirror (pure docs/style/refactor 
 sibling, or a self-contained data-structure edit), output
 {"resolved":[],"modified":[],"new":[]} and stop.
 
-OUTPUT JSON (and nothing else — no prose, no code fences):
+OUTPUT JSON
+Return exactly the fields shown. Use [] for unused actions. Use only IDs supplied
+above and each at most once. Include at least one file per files array. Choose
+high, med or low for confidence.
+
 {
-  "resolved": [{"id": "...", "evidence": "the edit that restores sibling symmetry"}],
-  "modified": [{"id": "...", "update": "sibling contract change that ripples to the issue"}],
-  "new":      [{"description":"edit applied to path A but not mirror B", "files":["BoundedLocalCache.java", ...], "bug_witness":"input reaching mirror B that exposes its divergence from the fixed path A", "confidence":"high|med|low", "pattern_match":"P2"}]
+  "resolved": [{"id": "<open issue id>", "evidence": "the edit that restores sibling symmetry"}],
+  "modified": [{"id": "<another open issue id>", "update": "sibling contract change that ripples to the issue"}],
+  "new":      [{"description":"edit applied to path A but not mirror B", "files":["BoundedLocalCache.java"], "bug_witness":"input reaching mirror B that exposes its divergence from the fixed path A", "confidence":"med", "pattern_match":"P2"}]
 }
 
-This lens's home pattern is P2 (sibling divergence); P3 (wrong reference picked) and
-P10 (catch-type narrowness) also recur across siblings.
+Use P2 for sibling divergence, P3 for a wrong reference or P10 for a narrow catch type.
 
 PRECISION RULES:
 - bug_witness REQUIRED and must trace from a real public API call, naming the specific
@@ -86,6 +90,3 @@ PRECISION RULES:
   failing test).
 - confidence: "high" = reproducible divergence; "med" = real but uncommon trigger;
   "low" = smell only.
-
-Output JSON only. Your entire response must be a single JSON object starting with an
-open brace and ending with a close brace.

@@ -143,24 +143,25 @@ folklore:
    the window is an LRU serving tight reuse, so it saturates fastest and has the larger gap.
    That *derives* the documented give-back ("frequency-optimal traces give back ~0.5–2.5pp") and
    its direction. It also says what the goal-metric layer is: not a patchwork, but the
-   correction term for a bias with a closed form. Terrain shape B is simply non-concavity, where
-   any first-order matching rule rests self-consistently — F-4 is the definition, not a surprise.
+   correction term for a bias with a closed form. On a non-concave response (terrain shape B),
+   a first-order matching rule can reach a sighted false equilibrium. The regional signals
+   balance even though another window would earn more hits.
 3. **The ladders imply a duty cycle, and the duty study measured the real one.**
    Worst-case arithmetic (a 17-sample walk against each rung) overstates the machine 2–4×: over
    6193 density samples on the 49-cell battery the mean **armed** excursion is 4.2 samples
    (starvation) and 7.7 (audit), and the occupancy split is `steer` 42.2%, `park` 25.9%, audit
    excursion 19.0%, starvation excursion 5.9%, blind-corner `hold` 6.1%, `undo` 1.0% — the
-   machine commands nothing (32.0%) more often than it explores. (R4-F1's "6% → 43%" shieldtrap
-   occupancy was the round-3 clock; at the shipped tree that cell reads 13.4% park + 13.4%
-   walk.) A crash-prone workload sustains
+   machine commands nothing (32.0%) more often than it explores. The rise in audit occupancy
+   on `shieldtrap` (6% → 43%) came from the round-3 clock changes. The shipped version measured
+   here spent 13.4% parked and 13.4% walking. A crash-prone workload sustains
    audit duty indefinitely (~11% at cycle ≈7.7+64: `crashnoise_a12`, `whisper_mod_a12`,
    `h4c1_attack`), because the wait reaches 512 only through completed deepest-rung failures
-   while a crash deliberately keeps the ladder cadence — R4-F1's shape, structural. Two
-   refutations from the same study: **the constants are not derivable from one declared duty
-   number** (a declared audit band recovers two of the four), and **no duty or dwell bound can
-   see the deferral defects** — H4-C1 and adv4-F2 violate the schedule's *provenance*, not its
-   magnitude (`maxOverdue` measures 0 through the whole 130-sample H4-C1 pin). What the duty
-   budget does generate is the C2 *progress* clause (§6).
+   while a crash deliberately keeps the ladder cadence. A single duty target recovered only
+   two of the four constants. **A duty or dwell bound cannot detect which event extended
+   the wait.** Before the fix, repeated crashes on the H4-C1 pulse train doubled the audit
+   wait while `maxOverdue` stayed at 0 through all 130 samples at the floor. In a separate
+   failure, audit endings increased the starvation probe's backoff. The proposed progress
+   check in §6 bounds consecutive refusals of a due audit.
 
 Two caveats so the map is not over-claimed. Morse's hysteresis lemma bounds the switch count
 only for **monotone or exponentially discounted** monitoring signals; `Rates.smoothed` is a
@@ -170,12 +171,10 @@ would give a stated bound on anchor churn). And "scale-independent hysteresis" i
 the *multiplicative* form `μ_p(1+h) < μ_q`; the rail is additive with a noise-adaptive margin —
 related, not the same.
 
-The map also predicts the rail/audit split the F1 study found by measurement: in dual control the
-**cautious** branch is conservative in the *loss* metric while the **probing** branch is optimized
-for *information*, so the two want opposite pricings and must not share one margin. That has now
-found three instances, the last of them **inside a single walk**: the rail's margin against the
-audit's confirming streak (F1), the starvation probe's bar against the audit's (adv3), and the
-audit walk's own crash abort against its reversal (§4). The third is the sharpest
+In dual control the **cautious** branch limits *loss* while the **probing** branch
+seeks *information*. The two need different thresholds. This distinction explains the rail's
+margin versus the audit's confirming streak, the starvation probe's crash bar versus the
+audit's, and the audit walk's own crash abort versus its reversal (§4). The third is the sharpest
 reading of the principle, because the two exits are five lines apart in the same walk and shared
 one threshold: the crash abort is the cautious branch, priced on the loss it is measuring, while
 the reversal is the probing branch, which must not turn around on evidence it cannot distinguish
@@ -251,8 +250,8 @@ owns it; a confirmed family lands here and in the gate table.
   constructive proof that live-probation adjudication is an absorbing false-veto and the
   pre-walk freeze is earned. Gate row: frozen-v5a must stay far above the live-variant's pin.
 - **whisper + window-irrelevant modulation** (`whisper_mod.py`) and **mixmod**
-  (`gen_adv.py mixmod`): the F1 dose instruments — a hit-rate modulation that provably does not
-  change the optimal window (pin-sweep verified) must not turn the goal-metric layer off. The
+  (`gen_adv.py mixmod`) test whether rate modulation disables the goal-metric layer.
+  A sweep of fixed windows verified that the modulation leaves the optimum unchanged. The
   deviation-priced confirm failed this dose-responsively; owned by the raw-sample streak
   confirm and the fresh-park shield, with the deep a0.12 dose (whose scatter crosses the
   audit's crash bar) closed by the crash-streak time persistence — the sentinels now sit
@@ -262,10 +261,10 @@ owns it; a confirmed family lands here and in the gate table.
 - **shieldtrap / climbtrend / loopcliff** (`gen_adv.py`, round-2 instruments promoted to gate
   rows by round 4): regime-change-after-confirm, trend-driven misconfirm (plus the flat+wave
   `saw_p40` variant), and the no-cliff invariant at the structural misconfirm landing.
-  `shieldtrap` and `saw_p40` are the **audit-amplification sentinels** (R4-F1): the round-3
-  clock repairs multiply audit reachability — worth +10.4 on the attack rows, giving back
-  −1.0..−2.1 on these already-below-LRU synthetics (audit share of the run 6% → 43% on
-  shieldtrap, which also turns bimodal) while twelve real density-tier cells move ±0.07.
+  `shieldtrap` and `saw_p40` measure the **cost of more frequent audits**. The round-3
+  clock repairs gave +10.4 on the attack rows and −1.0..−2.1 on these already-below-LRU
+  synthetics (audit share of the run 6% → 43% on shieldtrap, which also turned bimodal)
+  while twelve real density-tier cells moved ±0.07.
   The rows exist so the next audit-schedule change is measured against the cost side too.
   **Part of that give-back was never the schedule's**: the audit-bar split recovers
   +0.79/+1.75/+1.17 (N=8: 78.06/77.19/77.44 → 78.84/78.94/78.62, re-based in the gate table) with
@@ -279,7 +278,7 @@ owns it; a confirmed family lands here and in the gate table.
   audit clock forever (66.9 → 56.1 = the audit-free pin, −8.9 below LRU; scale-invariant at
   16384). Owned by the decaying clock and the audit-owned schedule (the `j50` ±50%-jitter and
   `d25` period-2.5 rows recover to 66.4–66.5); the sample-aligned every-sample variant (`d0`)
-  still jams — it needs ±¼-sample grid alignment (the D4 exposure class), is a deterministic
+  still jams. It requires ±¼-sample alignment with the sampling grid, is a deterministic
   9.3pp regression against the reactive arm, and is **constructed-only, priced and parked**
   (the stillness-measure study stays deliberately unspent). A slow
   square duty re-creates the starved clock below every-sample motion (the Sol
@@ -307,7 +306,7 @@ owns it; a confirmed family lands here and in the gate table.
   51.16 ± 0.13, identical to `noaudit`, against reactive's 56.08 and a 60.0 static peak, at every
   period from 2.3 to 9.0 samples. The shrink (`stillness_starve_min.json`, the band dropped) keeps
   the mechanism, and holding the rider steady arms four audits. Another dose, not a new family.
-- **crashnoise / mixnoise** (`crashnoise.py`, `mixnoise.py`, adv3 rows): the whisper and
+- **crashnoise / mixnoise** (`crashnoise.py`, `mixnoise.py`): the whisper and
   mixture bases under a mean-centred, RMS-normalised rate modulation whose **amplitude** is
   the dose — the walk's exit-bar instruments. The two interior exits test different statistics
   (crash abort = level vs the rate frozen at arm; reversal = first difference vs the previous
@@ -320,7 +319,7 @@ owns it; a confirmed family lands here and in the gate table.
   (−2.8 → −0.8 vs LRU); the residual is the crash abort's robustness price.
 - **whisper** (`whisper.py`): a mixture base plus a ~0.2% immediately-re-read trickle sized to
   keep the window's sample hits JUST above the starvation bar, so no blind corner is ever
-  declared and no probe arms — the sharpest F4 instrument (pinned −9pp below LRU at 8192, −12
+  declared and no probe arms. This is a sighted false equilibrium (pinned −9pp below LRU at 8192, −12
   at 16384, knife-edged exactly on `MIN_SIGNAL_SHIFT`; the quarter-dose variant drops below
   the bar and the marginal verdict escapes where the average form stays pinned). Owned by the
   equilibrium audit: 66.8 against LRU 64.6 on every seed, identical under both verdict forms
@@ -419,7 +418,7 @@ owns it; a confirmed family lands here and in the gate table.
   contaminated base and the stale veto's hold pins the machine, and an audit arming inside the smoothing
   horizon after a shift, which measures against a blend of the regimes.
 
-- **crestpast** (spec `audit-regret/specs/crestpast.json`): a
+- **crestpast** (spec `audit-regret/specs/crestpast.json`, pre-repair behavior): a
   uniform bulk over 1.2·max at 72% of traffic (main's population, its hits linear in main's capacity)
   and a two-reference band 1,100 requests apart at 25%, caught by an 8% window. Static: 45.8 at 1%,
   44.7 at 5%, 62.5 at 8%, 64.4 at 10%, then a decline of ~0.9pp per 6.25% stride to 54.3 at 80%; LRU
@@ -428,8 +427,8 @@ owns it; a confirmed family lands here and in the gate table.
   (`AUDIT_CONFIRM_STREAK` completes at stride 4, `AUDIT_COMMITMENT` holds the verdict to stride 5),
   so it parks at 33% earning 3.2pp less than the crest it walked over; the park's audit walks back
   down, has the crest under foot at its fourth stride and its fifth on the cliff side, where the level
-  test crash-aborts before `auditEnding` can be reached; the undo's arrival discards the anchor (the
-  C2 shape) and density's average law, which reads the caught band as a dense window against a thin
+  test crash-aborts before `auditEnding` can be reached. The undo's arrival discards the
+  anchor and density's average law, which reads the caught band as a dense window against a thin
   main, drifts the window up and away from the crest until the next audit fails at the corner and
   the rail vetoes back. Seeded 1–8: 57.93 ± 0.04 at 132 samples against 64.9 at 10%, reactive 46.5
   and noaudit 46.2 both pinned at the floor (the hit-rate law steps into the 1–7% decline and never
@@ -437,19 +436,22 @@ owns it; a confirmed family lands here and in the gate table.
   crest (62.4). The verdict's position is the mechanism: the confirm lands at stride max(k + 3, 5) for
   a crest crossed at stride k, from either side, so the two endpoints the machine visits (the floor
   and the floor's fifth stride) can neither of them confirm the crest, and what the machine holds
-  between audits is the average law's rest point above it. Planted at 40% the down-audit's fifth
-  stride lands on the crest and confirms there, and the row still reads 59.7 (gap 5.0): a confirmed
-  crest is lost after one audit cycle (the corner audit's fail, the veto, the second park's crash,
-  density's drift), so the retention half is the larger part of the steady loss and the verdict's
-  position decides where the first park lands. Each stride's sample is an arrival transient, so on
-  most cells the walk's best sample is one to two strides past the static crest, which bounds what a
-  verdict at the walk's best could recover.
+  between audits is the average law's rest point above it.
+  The 40% plant read 59.7 (gap 5.0pp). The 2026-08-18 repair study (`07c6e370c`)
+  corrected the original interpretation. The down-audit parked at 1,773 entries
+  (21.6%), on the far slope where the static rate was 62.7% against 64.4% at 10%.
+  The retreat cover alone recovered 1.4pp of that gap. Overshooting the crest cost
+  more than losing the park. The repair returns to the best qualifying sample of the
+  confirming run and protects the park through the walk's retreat and landing.
+  Each stride's sample includes an arrival transient. On most cells the walk's best
+  sample is one to two strides past the static crest, limiting what a verdict at the
+  walk's best could recover.
   The far side's slope prices it: bisecting the bulk's size finds the knee at 0.68·max, main's capacity
   at the park, below which the bulk still fits from the parked position and the overshoot lands on a
-  shelf (`demoflood`'s recorded overshoot, which the C2 discard there accidentally corrects because
+  shelf (`demoflood`'s recorded overshoot, corrected on anchor discard because
   density's rest point sits at that crest). Robust across the band's distance (800–2,200 requests),
   the bulk's size (1.0–1.5) and 16384 (ten cells at 4.4–8.0). Class 9 (the audit verdict,
-  `Walk.isConfirmed`) with class 1 holding the loss and the C2 discard handing it over. With the crest
+  `Walk.isConfirmed`) with class 1 sustaining the loss after the anchor is discarded. With the crest
   beyond the fifth stride (the band 4,000–4,400 requests apart), the same verdict parks the window in
   the valley on the cold reference instead, `regimeramp`'s recorded misconfirm at ten times its
   sentinel's dose (`s_fatbase`: 29.6 against 44.3 at 45%, LRU 37.2, at 72 samples).
@@ -461,9 +463,8 @@ owns it; a confirmed family lands here and in the gate table.
   crashes at the cliff, the undo's arrival discards the anchor, density slides off the cliff, the
   floor's ×1 walks fail against the haze, and the rung-16 audit re-crosses. Seeded 1–8 at 320
   samples: 41.09 ± 1.80 (38.3–42.0), 8pp below LRU, against the reactive law's 36.5 and noaudit's
-  37.5, so the layer earns its keep and loses most of it every cycle. A sentinel with per-seed bars,
-  not a pass bar; the row exists so a change to the corner audit, the C2 discard or density's slide is
-  measured against it.
+  37.5, so the layer earns its keep and loses most of it every cycle. Use this sentinel's
+  per-seed bars to measure changes to the corner audit, the anchor discard or density's slide.
 
 - **parkveil** (specs `audit-regret/specs/parkveil.json` at
   240 samples and `parkveil_min.json` at 60): a zipf core (0.5·max, α 1.05) and a two-reference
@@ -489,9 +490,9 @@ owns it; a confirmed family lands here and in the gate table.
   27/27/7/27/12/17/12/13 at periods 2–32, a resonance structure with one narrow escape at 6),
   amplitude, band distance (deepens to 22.1 at d=0.6), 16384 (21.2), phase offsets (6.7–20.2,
   none clean) and trace regeneration (~2pp milder). Class 5 (the chase; controller) with class 6
-  (the discard; recovery layer); the census C3 observation's first cost-bearing cell, and the
-  mirror of `flashpark` (there the shield holds a wrong park through a regime end; here the
-  shield's expiry ends a right one).
+  (the discard, recovery layer). This was the first measured cost of repeated anchor
+  discards on rate swings. On `flashpark` the shield holds a wrong park through a regime end.
+  Here the shield expires and the next swing ends a useful park.
 
 - **latebloom** (specs `audit-regret/specs/latebloom.json` at
   262 samples and `latebloom_min.json` at 187): a zipf core (0.15·max, α 1.0) at 60% of traffic
@@ -525,11 +526,11 @@ owns it; a confirmed family lands here and in the gate table.
   (187 samples) is the never-found form, 55.78 ± 0.02 against `noaudit` 55.79. Class 4 (the
   exploration cadence, `auditWait`, and `chooseDirection`'s side choice from an interior rest
   point) on a class-3 terrain; the retreat cover's hold is incidental above the family's
-  boundary. Nearest recorded: H4-C1 and `metronome`, which reach wait 128 through crashes on
-  trap terrain; this reaches it through the designed path and prices a detected regime change
+  boundary. The H4-C1 pulse train and `metronome` reached wait 128 through crashes.
+  This workload reaches it through the designed path and prices a detected regime change
   that reschedules nothing. The latency face of that residual, whose
   re-arm was priced dead (§5's re-arm entry: the stand-down alignments' gaps fall to
-  5–6 and the price lands on the F1 sentinels).
+  5–6 and the rate-modulation sentinels regress).
 - **mainsat** (`/audit-regret` round 7; spec `audit-regret/specs/mainsat.json`, 72 samples): the
   main-side masked signal, the sighted lane's directed slot for seven rounds. A zipf core over
   0.45·max at 30% of traffic (recurrence ~12k requests, longer than the window's residency at
@@ -559,9 +560,9 @@ owns it; a confirmed family lands here and in the gate table.
   Release posture is **HOLD** on the repeated-real-trace recheck; the planted
   synthetic prize remains valid, but the original one-pass gate was not the full price. Class 3
   owned by the audit layer, as `whisper` is on the window side, with
-  class 6 on the plants: the C2 arrival-discard shape on the rail's return, which the
-  re-price found unreachable because the rail never fired across the battery. Rowed as the
-  main-side mask's sentinel.
+  class 6 on the plants. The rail's return used to discard the anchor on arrival.
+  The earlier comparison missed that loss because no veto fired on the cells it tested.
+  This row tracks the main-side mask.
 - **longreturn** (`climber-gate/gen_longreturn.py`, burst and steady, 340 samples at a 5,000
   maximum; the visitor traffic of an OSS Scanner report): a static shelf at 36.0 from a 1% to a
   50% window under a cliff to 53.19 at 70%, LRU 49.51. The audits climb the window to the 80.2%
@@ -700,7 +701,7 @@ owns it; a confirmed family lands here and in the gate table.
   `Walk.crashBar`'s audit arm and `Walk.isConfirmed`'s streak. `b_moatnoise`, the blind lane's
   independent construction (a sine modulation of a resident zipf on a gradient terrain), reproduces
   the escalation block but not the reversal, since the calibration audit earns +1.7 there. Nearest
-  recorded: the F1 dose instruments, whose rows sit at LRU parity on shallow bases and whose largest
+  recorded: the rate-modulation tests, which sit at LRU parity on shallow bases and whose largest
   audit-layer cost was `flashpark`'s −3.8, and `shallowmoat`/`lowbar`, whose terrain this is; what
   is new is a cell the machine solves undosed and loses entirely dosed, and a coincidence axis the
   record does not price. No arm recovers it: nothing tested exceeds 41.8 against the 51.8 ceiling
@@ -805,19 +806,24 @@ owns it; a confirmed family lands here and in the gate table.
   wide face reads solved: the discard lands at ~s116. At the restored park the deficit is -13 then
   -4.5 after the up-audit's crash and -1.2 after a down-audit's (4 of 4 each, parked sd ~0.2, ~10:1
   on every seed of both wide cells): class 7's first synthetic reading above scatter, and small by
-  itself. Robust to the band's distance (0.52-0.62), the loop's size (0.50 flips the narrow cell
-  wide by moving the knee out, the fifth sample clearing by +0.44), two regenerated traces and 16384
+  itself. Compare rates at the same position inside the surviving park. `undo_deficit`
+  compares the three samples after an undo, crash or failure with other samples, each
+  relative to the whole-trace static curve. A phase change can mimic damage in that
+  comparison. The loss is robust to the band's distance (0.52-0.62), the loop's size
+  (0.50 flips the narrow cell wide by moving the knee out, the fifth sample clearing by
+  +0.44), two regenerated traces and 16384
   (14 of 14 neighborhood cells at 4.9-8.2). Class 4 in the verdict's geometry (narrow), and class 7
   feeding class 6 (wide), both owned by the recovery layer; class 1 is the co-requisite of each. The
   narrow face needs narrowness only, the run breaking where the far slope has merely returned to the
   flat's level; the far side's depth is what class 7 and the wide face's route need. Nearest
   recorded: `crestpast`, whose far side declines slowly enough for the fifth sample to clear, and
   every far-band family, whose plateau runs to the cap where a walk wall-sits for its streak. Round
-  8's `pinnacle` (record only; its workspace is gone) overshoots by one stride on arrival, which the
+  8's `pinnacle` (historical observation, no preserved spec) overshoots by one stride on arrival, which the
   narrow face does not. Constructed; the narrow face's prize is bounded near 8pp by the generator (a
   steeper far side lets the window hold the loop itself), and no real instance is claimed. The
-  ten-point anchor grid has no point between 40% and 50% and under-reads this ceiling by 1.2-3.6pp;
-  sweep it densely.
+  ten-point anchor grid has no point between 40% and 50% and under-reads this ceiling by 1.2-3.6pp.
+  The coarse gap ranked the witness tenth of seventeen. Sweep suspected narrow peaks densely
+  before using the gap to decide which cells merit a longer run.
 
 
 ### Terrain classes, and what reachability means
@@ -1072,14 +1078,14 @@ Non-starved samples are the pure density step. The additions:
      the owning ladder's rung unchanged because an exogenous phase shift can resemble probe
      damage, and increasing backoff would delay re-exploration. Consecutive crashes escalate that
      ladder at `PROBE_CRASH_ESCALATION`. A **starvation probe's bar is priced** against the workload's own
-     scatter — `min(max(5pp, 3·rateDeviationEma), 15pp)`, the adv3 study: the fixed 5pp sat
+     scatter using `min(max(5pp, 3·rateDeviationEma), 15pp)`. The fixed 5pp sat
      below real per-sample noise and severed the blind corner's only exit (the dosed mixture
      trap crash-cycled one stride off the floor for half its run, −3.4 below LRU, healed to
      +4.8 over by the pricing), while the 15pp cap keeps the abort's second job — bounding a
      damaging walk's excursion — after uncapped pricing let walks roam the all-blind families
      at a measured cost (metronome −0.6, recovered by the cap). An **audit's crash abort keeps the
-     absolute 5pp**: a priced audit bar lets audits survive to confirm and park more, which is
-     the R4-F1 amplification dial (zigzag −10.5, widepin below bar, demoflood −5.2 under
+     absolute 5pp**. Scaling the audit bar with noise lets more walks confirm and park,
+     increasing the cost of audits (zigzag −10.5, widepin below bar, demoflood −5.2 under
      `devaudit`). Its **depth** stays absolute, but
      the threshold is a level test against the rate frozen at the arm, so where the whole rate is
      smaller than 5pp the test is unsatisfiable and only the budget bounds a walk doing real
@@ -1097,12 +1103,13 @@ Non-starved samples are the pure density step. The additions:
      of walking out the other side (a ±5pp blip once converted an up-probe into an unterminated
      down-walk that pinned the window at a single entry).
    - **Adjudication**, when the watched region earns ≥ 4× the bar AND the walk has taken at least
-     its **committed depth** (see 5). An up-probe confirms iff
-     `ln((windowDensity+ε)/(walk.baseProbationDensity+ε)) > 0` — the probed window must out-earn
-     main's MARGINAL rate, the probation density **frozen when the probe armed** — while
-     down-probes keep the average-density test (`error·dir > 0`; the window has no marginal
-     substructure to price against). Why marginal: climbing donates only the protected
-     allocation, whose squeeze demotes into probation and displaces probation's coldest entries,
+     its **committed depth** (see 5). An up-probe confirms when
+     `ln((windowDensity+ε)/(baseline+ε)) > 0`. The baseline is the probation density
+     **frozen when the probe armed**, scaled by the ratio of the current sample's request
+     count to the arming sample's. That puts both densities on the same sample length.
+     Down-probes keep the average-density test (`error·dir > 0`) because the window has no
+     marginal substructure to price against. A window increase takes capacity from protected,
+     which demotes entries into probation and displaces probation's coldest entries,
      so probation is the boundary a window grow actually taxes; adjudicating against main's
      AVERAGE (the rejected simpler form — four simpler verdict shapes were measured, each trading
      a family, see §5) vetoes genuinely-winning positions because the protected core dominates it
@@ -1111,9 +1118,10 @@ Non-starved samples are the pure density step. The additions:
      probation (a protected-saturating hot core demoted mid-walk earns furiously there), and live
      adjudication is an ABSORBING false-veto (demoflood: 58.94 pinned with zero confirms vs 67.17
      frozen) — the freeze's own cold-start-transient baseline is bounded and self-heals because
-     every re-arm re-snapshots. Confirmation keeps the position and resets the ladder to 1
-     (control passes to the density arm in the SAME sample); anything else fails (undo + ladder
-     ×2) — neutral verdicts must fail or density walks the window home and the probe refires (S3).
+     every re-arm re-snapshots. A confirmation clears the refractory countdown. New progress
+     that steering will keep resets the ladder to 1. Reversed or repeated confirmations
+     deepen it (see 5). A neutral verdict fails and undoes the walk, since otherwise
+     density walks the window home and the probe refires (S3).
      A zero baseline (probation earning nothing at arm) means any ≥4×bar earnings confirm —
      intended, the opportunity cost of a dead boundary is ~zero (nullchurn stays harmless). The
      named trade, priced and journaled: on low-HR bistable shapes whose probation concentrates the
@@ -1125,8 +1133,8 @@ Non-starved samples are the pure density step. The additions:
      absolute depth capped at `AUDIT_BAR_FRACTION` of the frozen rate, and the audit's
      reversal — a first-difference test, not a level test — takes the same fraction of the
      larger of that rate and the noise band; every widening of the crash abort is dead (§5).
-     Four simpler verdict forms were measured and each traded a distinct family — see the
-     local study archives.
+     The four simpler verdicts each traded a distinct family. See the July comparison
+     of window hits against absolute and relative thresholds in §5.
    - **Budget expiry**: failed experiment (undo + ladder ×2).
 5. **Escalating commitment** — the resolution of the stray-exit dilemma. Stray and transferred
    hits scale ~linearly with the region's size while their *density* does not, so an absolute exit
@@ -1184,17 +1192,19 @@ Non-starved samples are the pure density step. The additions:
    cleared on the anchor's discard: the confirm sample is itself the lure's on-step, and where the
    walk lands at the previous anchor that step discards the anchor on the very sample the confirm
    is judged (measured 41.4 against 46.4 on `absolve_p8` seed 1).
-6. **Refractory ladder**: length starts 16 and doubles per adjudicated failure to 64 (the arming
-   doubles first, so effective waits are 32 → 64; after a kept confirm the next failure waits 2;
-   a confirm the density arm reverses doubles the rung without a wait).
+6. **Refractory ladder**: the initial rung is 16. An adjudicated failure doubles it before
+   starting the wait, up to 64, so successive failures wait 32 then 64 samples. After a
+   rewarded confirmation the next failure waits 2. A reversed or repeated confirmation
+   doubles the rung up to the same cap without starting a wait.
 7. **Below-floor lift**: the density arm's clamp raises a sub-floor window to the 2% floor (the
    initial window is 1% and otherwise wedges under the documented floor). The blind-corner
    refractory hold honors the lift too — a workload whose every sample is blind never reaches
    the steering step, and the bare hold wedged the initial 1% window for the life of the run
-   (adversary F4, metronome; enforcing the floor there costs the one thin-signal
-   cell that was enjoying the wedge its documented price, w50 −0.5pp, siblings unmoved).
-8. `setMaximumSize` resets the probe state, the pending `adjustment` (a probe-scale residue
-   must not crush a fresh partition), and `sample.previousHitRate` (a baseline earned under the old
+   on `metronome`. Enforcing the floor moved w50 by −0.5pp and left its siblings
+   unchanged. It was the only thin-signal cell that benefited from staying below the floor.
+8. When the effective maximum changes, `setMaximumSize` resets the probe state, the pending
+   `adjustment` (a probe-scale residue must not crush a fresh partition), and
+   `sample.previousHitRate` (a baseline earned under the old
    geometry inverts the seeded direction of the first sample under the new one, at
    restart magnitude), and the sample period is
    `min(saturated 4·maximum, sketch.sampleSize)` — the sketch's sample is entry-denominated, so
@@ -1298,15 +1308,17 @@ needs a back-reference and would move the cross-layer writes out of the class th
 permanently dead field), and `undoRemaining` deliberately *outlives* the walk, which is why it is
 a density-tier field rather than `Walk` state.
 
-The **write-owner map** — which layer's endings may move which fields — is the boundary the
-H4-C1/F2 repairs restored; keep new writes inside their owner:
+The **write-owner map** lists the fields each layer may change when a walk ends.
+Sharing retry state let audit crashes extend the audit wait on the H4-C1 pulse train
+and let audit endings delay later starvation probes. Keep new writes within the
+owning layer except for the documented transfers below.
 
 | Owner | Fields | Notes |
 |---|---|---|
-| Observation | `sample` (a `Sample`: `hits`, `misses`, `windowHits`, `probationHits`, `previousHitRate`) | the counters are zeroed at sample close; `previousHitRate` deliberately keeps a different lifetime, since it is the memory ACROSS samples that the reactive climber's direction and the walk's bold driver compare against — `close(hitRate)` carries it forward while zeroing the rest, and only `reset` (a resize) discards it. `WindowClimber` keeps thin `recordHit`/`recordMiss`/`resetSample` delegates because `BoundedLocalCache` calls them on the read and write paths |
-| The active walk | `walk` (a `Walk`, null while none is in flight: `ladder`, `isAudit`, `down`, `baseWindow`, `baseHitRate`, `baseSmoothedRate`, `baseProbationDensity`, `samples`, `belowBarStreak`, `aboveStreak`, `beatBase`), `undoRemaining` | one walk at a time. It is an object rather than eleven flat fields, so "dead state while not probing" is the absent object rather than a comment, and a reader must hold a walk to ask it anything — `armProbe` is the complete constructor, `endWalk` clears the field, and the router keeps the ended walk in a local because the undo that prices it still reads the bases. The bases are `final`: frozen-at-arm is the property the verdict studies keep re-deriving (§4's "why frozen"), so the compiler now holds it. `walk.ladder` is the arming layer's ledger, which makes "an ending may only deepen the machine that produced it" a reference rather than a lookup; `refractoryLeft` is the starvation refractory alone and belongs to the row below |
-| Starvation retry | `starvation` (a `Ladder`: `rung`, `crashStreak`), `refractoryLeft` | moved by starvation endings only (an audit confirm cheapens `starvation.rung` and zeroes `refractoryLeft`, the one journaled bridge write, spelled out at its site rather than hidden behind `Ladder`'s methods; an audit's undo leaves the refractory alone) |
-| Audit retry + schedule | `audit` (a `Ladder`), `auditClock` (an `AuditClock`: `down`, `waitSamples`, `stillSamples`, `lastWindow`) | moved by audit endings and the position-stillness clock only. The clock owns `tick`/`isDue`/`restart`/`reset`, so the stillness rule (a moving sample **decays** the run, it does not zero it) lives with the counter it governs rather than in a climber method. `reset` preserves the preferred direction, but a resize constructs a new clock with `down = true`; direction alternation does not survive the resize. `AuditClock.reschedule` is handed the audit ladder's rung by the ending that prices it, so the clock never reads the other layer's ledger itself |
+| Observation | `sample` (hit, miss and region counts, previous hit rate) | Closing a sample saves its hit rate for the next comparison and clears the counters. Discarding an underfilled cache's full sample preserves the previous rate. A resize or an uninitialized sketch resets both. The reactive step, probe strides and workload-shift detection all depend on this distinction. |
+| The active walk | `walk` (arming references, progress, streaks and best position), `undoRemaining` and `retreatLeft` | Only one walk can be active. Its final fields freeze the starting position, rates, probation density and sample length at arm. Its ladder identifies the owner of the ending. After `endWalk` clears the field, the local reference still supplies the bases for undo. The remaining command and retreat cover can outlive the walk. |
+| Starvation retry | `starvation` (rung, crash streak and farthest confirmed position by direction), `refractoryLeft` | Starvation endings update retry state. Only a refractory hold spends a sample of the countdown. The audit-confirmation exception is described below. |
+| Audit retry + schedule | `audit` (rung and crash streak), `auditClock` (direction, settled rate, wait, stillness and last position) | Audit endings set the next wait from their own ladder. The clock tracks movement by any layer. A moving sample decays the stillness count by one. A clock reset preserves the preferred direction, while a resize constructs a new clock with `down = true`. |
 | Goal guard | `anchor` (an `Anchor`: `window`, `rate`, `held`, `freshLeft`, `returning`, `returnLeft`, `retestClaim`, `settleLeft`, `shortfallStreak`), `rates` (a `Rates`: `smoothed`, `deviation`) | anchor/park/veto authority and the rate references. `Anchor` is the memory *and* its defense in one object because the layer's three invariants run between those parts, and it now holds them by construction rather than by assertion: a shield lives and dies with its park (`park`/`hold`/`release` are the only writers — an audit's confirm arms a shield, a rail veto holds without arming or spending one, since the shield's clock belongs to the confirm that armed it), a park defends only a planted anchor (`discard` takes the hold with it), and a return implies the park that follows it (`beginReturn` arms both). `isAt`/`isAwayFrom` give the band test one definition instead of three inline copies, and they are deliberately not each other's negation — an unplanted anchor is neither at nor away, and there is no claim to veto against. `Rates` owns the EMA pair and the two bars priced off it — `noiseBand` is the three-deviation width, `vetoMargin` is that floored at `VETO_MARGIN_MIN` — so the rail's margin and the starvation probe's walk-interior bar read one definition instead of recomputing `VETO_MARGIN_SCALE * deviation` apiece. The deviation is read LIVE, and the audit's confirming streak is deliberately not priced off it; both notes live on `noiseBand` itself. A stand-down that discards the claim re-seeds the pair (below): the event that invalidates a claim invalidates the reference the claim would be re-planted from, and the two are one layer's state |
 | Motion out | `tier` (the bound `Climber`, owning a `Step`: `size`), `adjustment` | the single per-sample command. `step.size` and `adjustment` have different owners and lifetimes: `adjustment` belongs to `WindowClimber` and is drained by `BoundedLocalCache` across maintenance cycles as the transfer carry-over, so it changes at the cycle rate while the strategy's step changes at the sample rate. A resize constructs a new strategy with a freshly seeded `Step` |
 
@@ -1343,18 +1355,18 @@ wall samples counting toward the commitment depth is what lets a wall position a
 and expiry pricing stays uniform because ladder escalation on walled families is load-bearing for
 the deep-band escapes. That adjudication covers walks whose wall-ward direction is *forced* (a
 starvation probe's direction comes from the starved region); an **audit chooses its direction**,
-and `auditDirection` refuses one with less than a full stride of room — a window in
+and `AuditClock.chooseDirection` refuses one with less than a full stride of room — a window in
 (2·floor, floor+stride] used to be sent into the floor with sub-stride room by the first
 interior toggle, clamping on the entry stride and burning 15/16 budget samples motionless
-before the information-free expiry doubled both the refractory ladder and the audit clock
-(adversary round, F2: mixture d025@32768 spent 54% of the trace at its pin; the
-room rule is worth +8.1/+9.7/+11.7pp on the mixture-audit family with every other gate row
-unchanged). What was a real bug — a restart-scale improving sample at the wall
+before the information-free expiry doubled both the refractory ladder and the audit clock.
+On mixture d025@32768 the window stayed pinned for 54% of the trace. Requiring
+room for a stride gained +8.1/+9.7/+11.7pp on the mixture-audit family with every other
+gate row unchanged. What was a real bug — a restart-scale improving sample at the wall
 striding upward off positive zero's sign — is fixed by the negative-zero clamp and pinned by
 `WindowClimberTest.walkStep_floorBlocked_restartHoldsDirection`.
 
 **Why the tiers stay:** the `hybrid-all` rejection at cs@563 (−1.27) rules out density at *every*
-size, and the D2 study closes the weaker question of where the boundary belongs:
+size. The tier crossover study tested where the boundary belongs.
 `corda`'s own tier crossover sits between 2048 and 4096 (density − reactive reads −0.61 / −0.86 /
 −0.50 / **+0.43** at 512 / 1024 / 2048 / 4096), so the threshold is within one octave of the
 sensitive trace's crossover even though the aggregate crossover is between 563 and 1024. The
@@ -1362,16 +1374,15 @@ placement is set by the worst case, not the mean (§3, the tier boundary). The w
 also remains in the weigher's units; the tested [entry-count alternatives](#entry-count-tier-selection-for-weighted-caches)
 did not establish a reason to change it.
 
-**The goal-metric layer (the F4 answer; shipped, then hardened).**
-The probe machine's trigger taxonomy is starvation-only, and a workload can hold the density arm
-at a **sighted false equilibrium** — unstarved, earning enough to be believed, and wrong (F4:
-whisper's trickle keeps the window sighted; the mixture family re-pins quietly at scale). The
-layer that closes it: an **equilibrium audit** arms the walk machinery from a position held
+**The goal-metric layer detects sighted false equilibria.** Starvation probes cannot
+help when both regions earn enough hits to keep steering active at a poor split.
+The trickle in `whisper` keeps the window sighted, and the mixture family gets stuck
+again at larger sizes. An **equilibrium audit** arms the walk machinery from a position held
 still for `AUDIT_WAIT_INITIAL` samples — the clock counts positional stillness only, decays by
 one on a moving sample rather than resetting, and its schedule is owned by audit endings alone;
 the FIRST audit after a (re)size is a calibration probe at `AUDIT_WAIT_FIRST` = 4 — and is
 judged by the **goal metric**, `AUDIT_CONFIRM_STREAK` consecutive raw samples above the
-reference frozen at arm plus the one-shot `auditBeatBase` gate, because density holds the
+reference frozen at arm plus the one-shot `Walk.beatBase` gate, because density holds the
 equilibrium under test and would veto every walk away from it. A confirm plants the **anchor**
 and **parks** without a parting density step, shielded from crash-scale weather for one initial
 audit wait; the **guard rail** vetoes a noise-cleared sustained shortfall back to the anchor.
@@ -1404,29 +1415,28 @@ own best sample and the continued audit wastes two samples before the crash retu
 rest bit-identical. Alternation resumes after that audit. Invariants and don't-harmonize warnings
 live in `rules/design-decisions.md`.
 
-**What the guard rail is for, and what it is not.** It fires rarely, and for two distinct reasons
-that were once recorded as one. On blind-corner cells it is **not reached** at all: the refractory
-hold outranks its branch, and the starved samples the hold claims are exactly the stalest ones.
-Where it is reached, which test binds depends on the population — on constructed cells the
-**margin** does, with the shortfall present and large while the streak never reaches one; on real
-cells the **streak** does, the shortfall holding for many consecutive rail evaluations while one
-clearing evaluation resets it (walk, undo, return, retest and blind-corner samples neither count
-nor reset it). The corollary worth keeping: between the veto's `rate − 3·dev` and the confirm's
-`rate + VETO_MARGIN_MIN` lies a band in which **neither goal-metric layer can act**, and the
-machine spends real time there.
+**When the guard rail can return the window.** A veto needs a sustained shortfall
+against the anchor's claim. Walk, undo, return, retest and blind-corner samples neither
+advance nor reset the streak. The evaluations are consecutive even when the samples are
+far apart. In the 2026-08-04 measurements (causes separated on 2026-08-06), the
+refractory hold took priority on the stalest blind-corner samples. Where the rail ran,
+the margin absorbed the shortfall on most constructed cells. On real cells a single
+clearing evaluation often broke the streak. Between the veto's `rate − 3·dev` and the
+confirm's `rate + VETO_MARGIN_MIN` lies a band in which neither goal-metric layer can act.
 
-Deleting the rail is rejected by the shallow moat doses, where it is the only mechanism that
-recovers the window and several audits arm over the run without rescuing it. Everywhere else
-removal is free, and on the real cells where it fires it is worth about −0.01pp. So it is kept
-because it is free and is the sole exit on a rowed adversarial family — which makes the case
-conditional: **if the moat rows were ever retired, the case for the rail goes with them**, and §5's
-`agedown` kill, which rests on disarming the rail, would need re-grounding. Two facts not to
-re-derive: the streak is not consecutive **in time** (walk, undo, return and blind samples neither
-increment nor reset it), and `beginReturn`'s hold is not cleared by the return's own rate move:
-the landing and settle samples, and a stride's rise toward the claim, wait for the retest
-(`isReturnTest`). The hold ends at a failed retest or at a shift the cover does not claim; a
-passed retest keeps it, which suppresses density steering, not exploration, since a due clock
-outranks the hold.
+The rail was the only recovery on the constructed shallow moat doses in that study.
+It gained 2.44pp on `moat_h4000` and 3.36pp on `moat_h5000` across eight seeds despite
+four audits that failed to rescue the window. On the real cells where it fired, the
+measured effect was about −0.01pp. The [later ablations](#what-each-step-is-worth-the-ablation-prices)
+found a cost on `sidecliff` and a separate benefit on `mainsat` when the starting window
+was already large. `longreturn` also exercises the rail from the normal start. Evaluate
+a change that disarms the rail, such as one-sided aging (`agedown`, §5), against both
+the costs and the recoveries.
+
+The hold set by `beginReturn` survives the return's own recovery. The landing and settle
+samples, and a stride's rise toward the claim, wait for the retest (`isReturnTest`).
+The hold ends at a failed retest or at a shift outside that cover. A passed retest keeps
+the hold, which suppresses density steering. A due audit still outranks it.
 
 **`AUDIT_CRASH_PERSISTENCE`'s tolerance is one-shot by construction.** Any non-crash ending,
 including the tolerant retry's own budget expiry, retires the crash streak. A workload that runs
@@ -1436,15 +1446,19 @@ deliberate rather than an oversight.
 
 ## 5. The graveyard (do not re-explore without new insight)
 
-2026-05 sweeps (~40 variants on real BLC, see `large_cache_climber_findings` memory): PID and all
+**Reactive climber, May 2026.** The historical sweeps compared about 40 variants on the
+real bounded cache. The rejected approaches included PID and all
 descendants (integrator + no setpoint = corda catastrophe), feedback/ghost signals (break on loop),
 Borkar, Smith predictor, RLS parabola, shadow/probe/MAB state-replacement (noise-driven switching),
 EWMA smoothing alone, dead-zone smoothing (`ap_dz`, 28 cells, 6 big wins / 3 big losses — "each
 fixes some, breaks others"), Gini/Indicator classifiers (skew does not predict the optimal
 window), POSINIT. That campaign is the reason the density tier exists: it was a two-session
-attempt to improve the **reactive** law at >512 and its verdict was "ship nothing". Its metric was
-relative %, which the project later disowned, so the individual rows are weak evidence — the
-dead-zone row in particular was re-tested properly in 2026-08 (below).
+attempt to improve the **reactive** law above 512. A second pass on 2026-05-20 used
+`product.Caffeine`, five seeds and 24 cases. Neither pass justified a change. The
+original per-run data are unavailable. The first pass used relative percentages, so
+its win counts cannot establish the size of a hit-rate change in percentage points.
+See [the August comparison](#repairing-the-reactive-law-instead-of-replacing-it)
+for the later reversal-band measurements.
 
 2026-07 density-era escapes (Opus session): kickoff-to-center (false-fires on w50 −8), EWMA-regret
 (transient — re-traps after the EWMA catches up), annealing HR-walk (inconsistent), wide start
@@ -1476,57 +1490,101 @@ is real, not tunable away):
   earned, not decorative; on every non-saturating family live ≡ frozen (mixture d010/d025/
   d050_long identical).
 - **Average-density up-probe verdict** (the rejected simpler adjudication): vetoed real
-  reuse bands whenever the squeezed main stayed denser on average (F3 trickle −14..17, B1
-  bandtrap2 ×3 discard, widepin/aligned-phases pins) — replaced by the probation-marginal frozen
-  baseline; its one superiority (lucky diluted-average confirms on lowmix-class bistable low-HR
-  shapes) is the named, journaled trade.
+  reuse bands whenever the squeezed main stayed denser on average (trickle −14..17 from
+  slow ladder escalation, bandtrap2 ×3 discard, widepin/aligned-phases pins). The frozen
+  probation-marginal baseline replaced it. The old form's one advantage was a lucky
+  diluted-average confirmation on lowmix-class bistable low-HR shapes.
 
-2026-07 fresh-eyes study kills (all pre-registered, data in the
-local hill-climber-study workspace ledger): per-sample goal-metric triumph
-confirm (spoofed
-by phase-rise traps; ratchet/troughwalk2); verdict-gated triumph (widepin +9.7 but two defended
-traps regress and the pin persists); probe-time sample compression (halved-sample verdict noise
-re-pins mixture_d040 −24); sketch-as-ghost repeat-miss lean (null — never engaged its cells);
-confirmed-window warm start (null — widepin never first-confirms); boundary marginal-cost damping
-(moved the give-backs +1.5 for the first time, but the admission-boundary comparison is degenerate
-by construction — victims are always sketch-hotter — and the equilibrium-gated variant is inert);
-and four honest-window-hits verdict forms (absolute / vs-main-average / vs-own-baseline /
-vs-baseline-with-bar-floor), each trading a distinct family — the verdict-design tradeoff surface
-in that study's report. The one survivor shipped: the rung-scaled walk stride (§4, the walk).
+**Probe alternatives, July 2026.** The preregistered study retained the rung-scaled
+walk stride (§4). The following observations explain why the other changes were
+rejected. The original runs and per-family result tables are unavailable.
+
+- A rising phase fooled a per-sample goal-metric confirmation (`ratchet` and
+  `troughwalk2`). Gating that test on the verdict gained 9.7pp on `widepin`, but two
+  defended traps regressed and the window still got stuck.
+- Halving the probe sample amplified verdict noise on `mixture_d040` (−24pp).
+  The sketch-based repeat-miss signal never engaged on its target cells. Starting
+  from the first confirmed window could not help `widepin`, which never confirmed.
+- Boundary marginal-cost damping recovered 1.5pp, but the admission comparison
+  always found the victim hotter in the sketch. The equilibrium-gated variant was inert.
+- Four verdicts based on attributed window hits each lost on a different family.
+  An absolute threshold suppressed ladder escalation. Comparing with main's average
+  rejected profitable bands. Comparing with the window's own baseline failed at zero.
+  Adding a floor to that baseline still failed to measure the cost of taking space
+  from main. The adopted comparison uses probation's marginal value frozen before
+  the walk (§4).
 
 ### What each step is worth (the ablation prices)
 
-Every step against the whole battery, 91 cells at seeds 1 and 2, beside the firing counts from a
-ship run of each cell. Nothing is dead: `corner` reads 0 because that step was deleted, and every
-other site fires. What each step buys where it acts, against what it spends elsewhere: the
-retest 33:1, a repeat confirm's escalation 22:1, a park's first audit following its walk 20:1,
-the frozen probation baseline 17:1, the audit layer 13.5:1, the return and retreat cover 9.3:1, a
-reversed confirm's escalation 7.6:1, the walk's commitment depth 5.3:1, a blind corner's probe
-4.9:1, the fresh-park shield 4.1:1, the refractory ladder 3.9:1, the rung-scaled stride 3.7:1.
+**2026-08-23 baseline.** The recorded product revision was `f3fad1bdb`. The `full`
+comparison used 91 cells (78 gate and 13 real) and 14 arms, with admission seeds 1 and 2
+and the normal 1% start. The lists matching that scope were committed in `6f12c6ec7`.
+Running the earlier revision's defaults would omit `sidecliff`, `jumpslide`, `lowbar`
+and the `noreturncover` arm.
 
-Both candidates are closed. Restoring the deleted upper-corner probe (`cornerprobe`)
-costs 9.61 across 18 rows against 4.32 across 5, and 27:1 against on that cell set
-itself, so the deletion holds on the evidence that flagged it. The walk's commitment depth read
-0.23:1 at N=8 then and 5.3:1 now.
+Each row sums the hit-rate benefit (`buys`) and cost (`spends`) of **keeping** the step
+in percentage points across cell-seed pairs. For the deleted upper-corner probe the
+comparison restored it. The historical runner counted firings in one separate baseline
+run per cell without specifying a seed. A dash means no dedicated counter. The
+[current runner](../skills/climber-minimize/SKILL.md#how-to-run) counts each seeded
+baseline, so its totals have a different denominator.
 
-**The guard rail's veto is the one price that inverted, and the battery cannot decide it.** On the
-that cell set at the same seed it fell from 11:1 to 1.86:1; over the whole battery it reads
-0.28:1, and at N=8 across the eight cells either rail arm moves it reads 0.33:1 with 10.95 of its
-12.87pp cost on `sidecliff` alone (−1.34 to −1.42 on all eight seeds, while `cp_w015` splits by
-basin, +0.26 on five seeds against −0.26 to −0.37 on three). Every battery cell starts where the
-product starts it, and a rail that returns the window to an anchor has little to defend from a 1%
-start. Planted, it is worth **+6.3 to +6.6pp on four of four seeds** on `mainsat` at a 55% window
-(32.42–32.68 against `noveto`'s 25.90–26.65) and +0.15 to +0.52 at 70%. The step stays and the
-`mainsat` plants are what holds it; without a planted cell the battery reads it deletable. On
-`sidecliff` the rail is a net cost on every seed and the retest is what bounds it, since
-`noretest` there takes seed 2 from 59.25 to 51.63.
+| step | fires | buys | spends | ratio |
+|---|---|---|---|---|
+| the return's retest | 13 | 10.00 | 0.30 | **33:1** |
+| a repeat confirm escalates | 16 | 39.31 | 1.76 | **22:1** |
+| a park's first audit follows its walk | 26 | 60.71 | 3.00 | **20:1** |
+| the frozen probation baseline | 104 | 191.21 | 11.39 | **17:1** |
+| the audit layer | — | 921.93 | 68.37 | **13.5:1** |
+| the return and retreat cover | — | 44.12 | 4.73 | **9.3:1** |
+| a reversed confirm escalates | 43 | 71.69 | 9.41 | **7.6:1** |
+| deep rungs commit the walk | 86 | 12.48 | 2.34 | **5.3:1** |
+| a blind corner arms a probe | 551 | 300.37 | 61.07 | **4.9:1** |
+| the fresh-park shield | 103 | 60.77 | 14.71 | **4.1:1** |
+| the refractory ladder | 192 | 193.82 | 49.35 | **3.9:1** |
+| deep rungs stride wider | 678 | 76.05 | 20.56 | **3.7:1** |
+| the guard rail's veto | 14 | 0.94 | 3.36 | **0.3:1** |
+| the deleted upper corner's probe | 0 | 4.32 | 9.61 | **0.4:1**, restored |
 
-**The retreat cover's widening is real and small.** The commit that moved the retreat's
-cover out of `isParkTest`, so it now runs without a held park. `nowidecover` (the cover scoped
-back to a held park, the return half kept) is bit-identical on 66 of 68 rows and costs 0.07 and
-0.08 on `cp_w081`'s two seeds. So `noreturncover`'s 44.12pp belongs to the held-park retreat cover
-and the return half rather than to the widening, which is why the moat and `hazefloor` rows move
-under that arm while the commit landing the return half read them bit-identical.
+Every arm changed at least one result. The baseline's `corner` count was zero because
+the probe had been removed on 2026-08-21. Every other counted site fired. Of the two
+2026-08-18 candidates, restoring that probe cost 9.61pp across 18 rows for a gain of
+4.32pp across five, a cost of 2.2 per unit gained (27:1 on the original cell set).
+The deletion stood. The walk's commitment depth was kept. Its benefit-to-cost ratio
+rose from 0.23:1 at eight seeds in the earlier study to 5.3:1 in this comparison.
+
+The audit layer's earlier 21:1 ratio came from a different comparison. On 2026-08-05
+the gate ran `hybrid`, `noaudit` and `reactive` on 52 rows at each row's repeat count.
+Against `noaudit`, the layer gained 268pp across the rows it helped and cost 13pp on
+the others (mean +4.91pp, median +0.75pp, worst −2.39pp on `balloonflip`). The
+13.5:1 above uses the larger battery and counts each admission seed separately.
+
+**The starting window changes the case for the guard rail.** On the 2026-08-18 cell
+set at the same seed the veto's ratio fell from 11:1 to 1.86:1. On the 91-cell set it
+was 0.28:1 (0.94 / 3.36, rounded to 0.3:1 in the table). Across the eight cells moved
+by either rail arm, an eight-seed comparison gave 0.33:1. `sidecliff` accounted for
+10.95 of the 12.87pp cost (−1.34 to −1.42pp on all eight seeds). The retest limited
+that loss. Removing it with `noretest` took seed 2 from 59.25% to 51.63%. On `cp_w015`
+the sign depended on the basin (+0.26pp on five seeds, −0.26 to −0.37pp on three).
+
+Starting at 1% gives the rail little opportunity to defend a large window. The four-seed
+`mainsat` comparison starting at 55% reported 32.42–32.68% for `hybrid` and 25.90–26.65%
+for `noveto`. Even the lowest `hybrid` rate exceeded the highest `noveto` rate by
+5.77pp. The reported paired gain of +6.3 to +6.6pp is inconsistent with those ranges.
+On the seed where `noveto` earned 26.65%, the gain could be at most 6.03pp from the
+printed rates. The reported gain at 70% was +0.15 to +0.52pp. The record omits the
+seed IDs and horizon. Use these results for direction only. Keep the
+[planted comparison](../skills/climber-minimize/SKILL.md#planted-guard-rail-comparison)
+separate from §3's 160-sample return-cover measurements.
+
+**Separate the parts of the return cover.** On 2026-08-21 the retreat cover moved
+out of `isParkTest`, so it could run without a held park. In a separate 68-row
+comparison, `nowidecover` restricted it to held parks while preserving the return
+cover. It was bit-identical on 66 rows and cost 0.07 and 0.08pp on `cp_w081`'s two
+seeds. The 44.12pp benefit under `noreturncover` came from the older held-park retreat
+cover and the return cover. This explains why the moat and `hazefloor` rows moved
+under that arm even though adding the return cover alone left them unchanged.
+The stride cover was added later, so the historical price excludes it.
 
 **The stride cover is held by one row.** `nostridecover` judges a return's strides for a shift
 again while the rate recovers toward the claim. Its `stride` counter never fires on the battery's
@@ -1556,7 +1614,7 @@ with the arms rotated inside each seed, the floors and the corpus:
   the discard. `whisper_mod_p6`'s period-6 swing is ±6–7pp, every swing at the floor anchor
   discards it, the discard zeroes the stillness run, and with discards every three samples the
   clock never reaches its four-sample wait: no audit arms in the whole run, the window sits at
-  the floor throughout, 55.58 against 66.01 on every seed (the F4 pin). `whisper_mod_a12` −2.9 at
+  the floor throughout, 55.58 against 66.01 on every seed. `whisper_mod_a12` −2.9 at
   seeds 1–8, `mixmod_a010` −12.2, `widepin` −5.7 and `phases_d050@32k` −5.3 unseeded, `moat_h7800`
   −1.1 at seeds 1–8. The pin `auditClock_rateSwings_doNotResetStillness` fails on this form.
 - **rearmcold** (every discard; the wait drops and the ladder resets, stillness kept): a
@@ -1578,9 +1636,10 @@ with the arms rotated inside each seed, the floors and the corpus:
   bit-identical at seeds 1–8; `metronome` and the h4c1 rows bit-identical; floors within 0.2;
   corpus within the spread (`cp_w100` 45.77 → 45.23 against a 0.36 spread, `cp_w098` −0.30). It
   earns `whisper_mod_p6` +0.32, `scarburst` +0.54 and the witness +3.79 on five seeds, and it
-  pays on the F1 pair: `whisper_mod_a12` 63.59 → 61.72, −2.2 on seven seeds against the row's
-  ≥ 62.8 sentinel and 2.65 below LRU, and `crashnoise_a12` 61.69 → 60.13, the high basin lost on
-  four seeds. The post-shield swing discards the park, the restart arms an audit four samples
+  loses on two rate-modulated workloads. `whisper_mod_a12` fell from 63.59 to 61.72,
+  −2.2 on seven seeds against the row's ≥ 62.8 sentinel and 2.65 below LRU.
+  `crashnoise_a12` went from 61.69 to 60.13, losing the high basin on four seeds.
+  The post-shield swing discards the park, the restart arms an audit four samples
   later from the park's position, and on the ±12pp swings those walks crash and spend the rung
   where the kept wait spaces the audits out.
 - **rearmheldcold** (the held gate with the stillness kept): `whisper_mod_p6` 66.01 → 63.31 on
@@ -1850,17 +1909,24 @@ rather than a rule for this shape.
   clamp(3·dev, [5pp, 15pp])): crashnoise_a12 +1.71 and deterministic, `rep_r6` seed 4 +30.9, and
   **cp_w081 −0.39 on 4 of 4 seeds**, arc_P8 −0.19, arc_ConCat −0.13, moat_h7800 −0.94 (a basin
   collapse). The fixed trigger's churn on noisy cells is inert on the corpus and protective on
-  cp_w081, where a persisting anchor lets the rail veto on slow weather. A trade; do not re-derive
-  the level, and do not read the C3 churn as a defect without this cell.
+  cp_w081, where a persisting anchor lets the rail veto on slow weather. On `needle_wide`
+  (§3) the same change gains 5.9pp by preserving a valid park through the cache's own
+  recovery. Keep both controls when judging the cost of discarding a claim. The
+  recovery gain alone does not justify retuning the threshold or classifying repeated
+  discards as a defect.
 - **`nocorner`** was the diagnostic that priced the upper corner's probe here (+2.3 rep_r6, +3.8
   balloonflip against −0.2 on cp_w015 and arc_ConCat, read then as "the probe stays"). The probe
   was deleted and the arm with it; `cornerprobe` restores it, and the
   battery reads the restoration 2.2:1 against.
-- **`deferreward`** (the wedge pricing's next-sample half): a redistribution of `rep_r6`'s seeds
-  (+3.0 mean, one seed −20.9) and inert or slightly negative elsewhere (`phases_d050` −0.49); the
-  ladder's doubling is coarse against a 91-sample trace, so any faster escalation wins the seeds
-  where the deeper probe finds the band and loses the one where it hits a thin burst. Not landed;
-  the arm is in the workspace if the sentinel's mean is ever worth that.
+- **`deferreward`** delayed the reward for a confirmation that survived its own sample.
+  On the next steering sample it rewarded a command that kept the position and escalated
+  if density sent the window back or the same corner was blind again. On `rep_r6` the
+  mean gained 3.0pp (53.89 → 56.91), but seed 7 lost 20.9pp when the rung-32 probe met
+  a thin burst. Doubling the rung is a coarse adjustment on a 91-sample trace. At eight
+  seeds, 23 of 25 other cells were unchanged. `phases_d050` lost 0.49pp and
+  `phases_d050@32k` lost 0.01pp. The change redistributed outcomes across
+  seeds and was rejected. The study at `e918d1610` records the comparison. The
+  experimental arm is absent from the current harness.
 
 ### Other prices for a confirm the density arm reverses
 
@@ -2269,9 +2335,9 @@ Corpus-scale evidence for the premise from outside the project. `d_tail` is one 
 their 20 per region, so bin resolution is the knob if a future arm reads ambiguous; nothing
 else in the paper transfers (it is a static per-trace configuration selector). **Screen any
 successor on rest-point tracking before spending a battery**: Spearman(meanWindow, peakWindow)
-over the nine D3 cells reads ship +0.917, `marghalf` +0.983, `margtail` +0.367, and a candidate
-that does not beat +0.917 is buying stability with tracking — trap wins paid for by corpus
-losses.
+over the nine marginal-steering study cells (D3) reads ship +0.917, `marghalf` +0.983,
+`margtail` +0.367. A candidate that does not beat +0.917 trades tracking for stability,
+gaining on traps at the expense of the corpus.
 
 The thread was closed against a corpus prize under a point. The LLM prefix-cache cells (§3, terrain
 classes) are real traces where the average law's rest error is most of a 3–7pp loss: on the static
@@ -2310,9 +2376,9 @@ record's blank is priced in the direction the prior expected.
 margin, was the named answer to the one marginal-steering residue that halving the gain does not
 touch. It is dead in both directions, and the reason was derivable from §4 before it was built.
 
-**It halves the prize.** On the nine D3 cells `margtail` is +0.43 mean with **four** losses
-(P9 −0.41, P10 −0.55, w081 −0.64, w060 −0.75) against the full form at half gain `marghalf`,
-+0.84 with one.
+**It halves the prize.** On the nine marginal-steering cells (D3) `margtail` is +0.43 mean
+with **four** losses (P9 −0.41, P10 −0.55, w081 −0.64, w060 −0.75) against the full form
+at half gain `marghalf`, +0.84 with one.
 
 **It fails the gate it existed to pass.** Seeded at N=8, `slowswap_r1` reads 36.31±0.92 and
 `slowswap_r20` 37.52±0.59 against a ≥40 bar and ship's 40.44 / 42.19. It recovers ~63% of
@@ -2396,7 +2462,7 @@ never spent — neither arm reached a ship gate.
   whether to abort it. That description is accurate; the inference that it is a defect is not.
   The feedback is **load-bearing**: on a dosed workload the deviation at arm is a *pre-dose*
   value, so a frozen bar sits too low and the walk crash-aborts inside the dose — exactly the
-  failure the adv3 probe-side pricing exists to fix. Measured: `mixnoise_a10` 60.70 → **55.97**
+  failure the noise-adjusted starvation-probe bar prevents. On `mixnoise_a10`, 60.70 → **55.97**
   (−4.73, spread 0.01, fails its ≥58 bar — the pricing's own prize row) and `crashnoise_a12`
   63.59 → **62.18** (−1.41, spread 0.01, drifts below its 63.6 floor); `devfreeze_nocap` is worse
   (`widepin` −2.48, `phases_d050` −2.75). The live deviation and `PROBE_BAR_CAP` are a matched
@@ -2404,10 +2470,11 @@ never spent — neither arm reached a ship gate.
   bounds where that would run away. Don't freeze it, and don't drop the cap.
 - **A within-sample confidence dead-band** (`deadband<z>`): suppress a steering step whose error
   is inside `z·√(1/H_w + 1/H_m)` (the delta method on two counts — free from counters in hand),
-  as a derived answer to F-2 and, since a step never taken cannot move the window, a derived
-  stillness band. Dead twice over. **It barely binds**: at a 4×C sample period each region earns
-  thousands of hits, so 3·sd is ≈0.04 nats and the step that commands is ≈0.13% of the maximum —
-  measured mean **+0.03** across 40 non-bimodal cells, two cells past ±0.2. **And its motivating
+  testing whether sampling noise explains small steering moves and whether suppressing
+  them gives a useful stillness band. **It barely binds.** At a 4×C sample period each
+  region earns thousands of hits, so 3·sd is ≈0.04 nats and the corresponding step is
+  ≈0.13% of the maximum. The measured mean was **+0.03** across 40 non-bimodal cells,
+  with two cells past ±0.2. **And its motivating
   case is not a significance problem**: on `posjam_d0`, **0 of 121** super-band moves have an
   error inside its confidence interval — the jam's motion is statistically *real* and window-
   *irrelevant*, so no confidence test can act as a stillness measure (the dose-matched flat
@@ -2447,18 +2514,16 @@ fix re-seeds the goal metric on a discarding stand-down instead.
   where tracking is the cure — regimeramp 54.8 → 48.5, widepin 54.8 → 48.5 (below its bar),
   phases@8192 −4.1. The bounded fresh-park shield (one initial audit wait) keeps the prizes
   with all three at ship values — the shield length is load-bearing, not a tuning residue.
-- **Deviation-priced audit margins generally** (the F1 mitigation table: `flat`/`ema`/`cap`
-  margin modes recover only 25–35% and trade the rail for the audit) — superseded by the
-  run-length streak; kept here so nobody re-prices the confirm by any multiple of
-  `rateDeviationEma` again.
+- **Deviation-priced audit margins.** The `flat`/`ema`/`cap` margin modes recover
+  only 25–35% and trade the rail for the audit. This is why confirmation uses a streak
+  of samples instead of a multiple of `rateDeviationEma`.
 
 ### Blending the two steering laws
 
 - **Confidence-gated steering blend** (`(1−w)·density + w·reactive`, `w = W·min(1, |ΔHR|/devEMA)`):
-  the T1a form. Whisper −1.1, jam-control −3.4, and **zero rescue on its own targets** — the
-  density attractor undoes uncommitted per-sample nudges exactly as §T1's coin-flip analysis
-  predicted; a confidence gate does not change the physics. Committed walks (probes, audits) are
-  the only instruments that cross basins.
+  Whisper −1.1, jam-control −3.4, and **zero rescue on its own targets**. The density
+  law undoes isolated steering moves even when weighted by confidence. Only committed
+  walks (probes and audits) crossed basins in this comparison.
 - **Settle-then-judge** (hold a walk's final position ≤5 samples, adjudicate by live-margin rate):
   demoflood +6.6 but phases −8.4/−11.5 dose-responsive — an exogenous phase rise credits the
   held position (misconfirm) and plants a wrong anchor. Any goal-metric confirm must survive the
@@ -2665,6 +2730,13 @@ controls and §6's decision-replay protocol, with its own source binding and val
   evidence of nothing, interleaving arms limits temporal drift but does not make their draws
   common, and a single-cell regression is adjudicated by basin count at N≥10, never by a mean at
   N=2.
+- **Separate shared and individual optima.** Compare each tenant's observed rate with its
+  rate at the aggregate optimum and at its own optimum. The first comparison asks what a shared
+  static window could recover. The second includes the cost of sharing the window.
+  [Per-tenant measurements](../skills/audit-regret/tenants.py) pool hit and miss counts
+  across the requested seeds, so run one seed at a time to preserve a split between basins.
+  For a dedicated cache, recount samples from that tenant's requests and assigned capacity.
+  A long aggregate run can leave the minority tenant in warmup.
 - Adaptive N is sound and ~60% cheaper: N=2 everywhere, N=5 where |Δ| ∈ 0.5–2.5pp or spread >0.5.
 - **Lengthen a trace with fresh keys, not a plain replay.** Replaying a trace back to back lets the
   frequency sketch remember every key from the previous pass, which flatters small windows and can
@@ -2682,12 +2754,12 @@ controls and §6's decision-replay protocol, with its own source binding and val
   eviction can motivate a fill-transition hypothesis, but admission, sketch initialization/aging,
   capacity pressure and workload phase can change together. Isolate those effects before
   attribution; a filling cache is not unconditionally equivalent to a large LRU window.
-- Trajectories (window size per adaptation) are the diagnostic instrument — every fix in §4 was
-  found by reading a trajectory, not a scoreboard. The debug hook pattern: stderr print in
-  `determineAdjustment` behind a temporary system property (the simulator forwards `caffeine.*`);
-  no hook is checked in — the 2026-07 study's working-tree harness (variant knob + debug + seeded
-  admission RNG) is preserved in the
-  local hill-climber-study workspace (`experiment-harness.patch`).
+- **Read the trajectory behind a changed hit rate.** Apply and verify the
+  [measurement harness](../skills/climber-gate/harness.py) in a private worktree.
+  Set `CAF_TREE` to its absolute path. The harness supplies variant selection, seeded
+  admission and one `climb` line per density sample. Use the
+  [gate instructions](../skills/climber-gate/SKILL.md#harness) for per-seed dumps.
+  The production tree alone supplies end-to-end rates without those diagnostics.
 - **Separate information, actuation, and deployability.** First ask whether a signal predicts reuse
   or ranks counterfactual window sizes on a declared observation stream. Use past-only features,
   complete negative labels, cold-start accounting, authentic frequency and equally deep no-feature
@@ -2744,12 +2816,17 @@ controls and §6's decision-replay protocol, with its own source binding and val
   absolute bar and every arm ties by construction. Selecting by "unspent + density tier + enough
   adaptations" is not sufficient: screen the candidate band against the constant's own binding
   condition first, or the freeze spends cells on a null result that reads like a pass.
-- Holdout discipline: freeze a fresh holdout BEFORE tuning, sizes by LRU-only characterization,
-  score it exactly once at the ship gate — and screen the candidate cells against the constant's
-  own binding condition first (above). Every earlier holdout generation is SPENT (each spend is
-  recorded in its study's entry and workspace); the density-climber **merge-gate holdout**
-  (frozen with a hash-pinned spec in the merge workspace) remains **UNSPENT** — no
-  candidate arm may touch its cells before the final pre-merge gate.
+- **Freeze a fresh holdout before tuning.** Select sizes by LRU-only characterization
+  and check that the candidate's condition can bind. Record trace identity, size, reader,
+  selection rule and input hashes with the study. Score the holdout once at the final
+  gate. A missing manifest cannot establish that a trace is unused.
+- **Keep the historical merge set excluded.** The 2026-08-06 release study scored
+  the 12-cell set frozen on 2026-08-01. The record at `ccef95542` reports a loss on
+  WebSearch3 at 4M (−5.97pp), and [the corpus screen](../skills/climber-gate/screen.py)
+  records the use of `proj_4`. The original hash-pinned manifest is unavailable.
+  [The real-trace list](../skills/climber-gate/real.py) documents the family exclusions,
+  not a complete manifest. Keep the separate ARC P3 reservation. Neither the old
+  merge results nor the missing manifest establish a pass for a later candidate.
 - The simulator has NO reference implementation of this climber (the experimental
   density-arm-only `SimpleDensityPropClimber` was retired rather than shipped
   half-faithful); `product.Caffeine` is the only arbiter until a faithful reference
@@ -2782,7 +2859,8 @@ controls and §6's decision-replay protocol, with its own source binding and val
 - Simulator operational gotchas: the default `admission` list includes `Clairvoyant`, which wraps
   the trace in a materializing reader (pass `-Dcaffeine.simulator.admission.0=Always` for LRU
   anchors, or run product-only); `simulator:simulate`'s chart renderer wedges headless (run one
-  size per call); Twitter/IBM holdout projections live at `~/projects/merlin-traces/holdout/`.
+  size per call). A Twitter or IBM trace projection needs the original input and
+  projection parameters. A local copy alone does not establish holdout eligibility.
 
 ### Decision attribution and later retention
 

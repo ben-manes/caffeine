@@ -22,8 +22,10 @@ maintenance progress, node lifecycle, weight accounting, and async completion an
 Test harnesses and model counterexamples provide diagnostic evidence for these cache properties
 under the recorded configurations and bounds.
 
-The drain/maintenance path was recently changed ("assist maintenance directly when
-the write buffer is full"), so Machine 1 is the priority.
+When auditing all three machines, start with Machine 1. A full write buffer makes
+`afterWrite` run maintenance inline. The writer can restore `IDLE` while an earlier
+drain task is still queued. Check that `evictionLock` serializes maintenance and
+identify who drains pending work when a task defers to a lock waiter.
 
 ## Machine 1: Drain status (priority)
 
@@ -114,10 +116,11 @@ timestamp, `refreshes()`, the refresh bit in `writeTime` (`& 1L`).
 
 ## Model checking
 
-A machine with a spec in [specs/](specs/) is also checked with TLC, the TLA+ model checker. One
-without a spec gets one when an interleaving question about it cannot be settled by reading,
-written in TLA+ or PlusCal with an action per method it models. TLC checks the model, not the
-code:
+A machine with a spec in [specs/](specs/) is also checked with TLC, the TLA+ model checker.
+Run TLC and edit specs in the [private tree](../../docs/audit-output.md#proposed-changes).
+If the machine lacks a spec and reading cannot settle an interleaving question, write one
+in TLA+ or PlusCal with an action per method it models. TLC checks the model against its
+stated bounds.
 
 - **Recheck the spec against the code first.** Read each method that an action names and update
   any action that no longer matches. A spec that has drifted from the code proves nothing.
@@ -128,18 +131,18 @@ code:
   until the verdict stops changing.
 - **A counterexample is a lead.** Reproduce it in Java with Fray, Lincheck or a unit test before
   reporting it, then add the bug as a control.
-- **Keep a spec that settled a question** in `specs/`, with a config per check and per control,
-  and a header that names what it models, what it leaves out, and the bounds it was checked to.
-  List what you added or changed there in the report.
+- **Save proposed spec changes** as a patch under `.local/`, including a config per check
+  and per control and a header naming the model, omissions and bounds. Link the patch
+  from the report for triage.
 
 TLC is `tla2tools.jar` from a [tlaplus/tlaplus release](https://github.com/tlaplus/tlaplus/releases)
-(1.8.0 or later). Keep its working files in the run's workspace:
+(1.8.0 or later). From the private tree, use the assigned workspace for TLC's working files:
 
 ```sh
 S=.claude/skills/audit-state-machine/specs
 java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers auto -noGenerateSpecTE \
-  -metadir .local/experiments/state-machine-<date>/states \
-  -config $S/AsyncExpiry-write-2035.cfg $S/AsyncExpiry.tla
+  -metadir "${W:?}/states" \
+  -config "$S/AsyncExpiry-write-2035.cfg" "$S/AsyncExpiry.tla"
 ```
 
 ## Output

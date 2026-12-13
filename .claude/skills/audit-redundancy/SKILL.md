@@ -140,11 +140,10 @@ because the immediate-scheduler recursion guard is `future == null && nextFireTi
 only `cancel()` reaches it. `ruled-out.md` §Core records that one as "do not simplify it back".
 Expect more of this shape, and expect proof item 3 to be what catches it.
 
-The auditor's *Project-Specific Context* lists further patterns that read as waste and are not.
-At Phase 1.5 take the module's rule file and its `ruled-out.md` section together; a standing
-"do not simplify" ruling lands directly on this lens, and the entry is the thing to argue past
-rather than rediscover. Use `git log -L` to explain a leftover, but blame alone does not
-establish that anyone intended it to be dead.
+At Phase 1.5 check `.claude/docs/design-decisions.md`, the module's rule file and its
+`ruled-out.md` section together. If a standing ruling rejects the simplification, address
+its reason. Use `git log -L` to explain a leftover, but blame alone does not establish that
+anyone intended it to be dead.
 
 ## Phases, validation, and output
 

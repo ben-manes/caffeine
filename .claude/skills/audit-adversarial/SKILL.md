@@ -1,16 +1,14 @@
 ---
 name: audit-adversarial
-description: Hostile full-codebase review by parallel adversarial agents with no design context — finds bugs that domain familiarity masks
+description: Adversarial review of Caffeine subsystems in parallel, with independent source analysis before design adjudication
 argument-hint: "[subsystem or file to focus on, default: all source files]"
 context: fork
 disable-model-invocation: true
 allowed-tools: Read, Grep, Glob, Bash, Agent
 ---
 
-Run a hostile adversarial review of the Caffeine source code. Unlike the other
-audit skills which use the auditor agent (with design context), this skill
-deliberately gives reviewers NO project context — they review with fresh eyes
-and a hostile mindset.
+Reviewers trace each subsystem independently and record what the code does.
+The orchestrator checks the resulting candidates against design rulings in Step 5.
 
 ## Target
 
@@ -22,38 +20,56 @@ and `examples/*/src/main/java/`. The adapters hold the same quality bar as the
 core. The examples are sketches: report one failing at what it shows, not
 hardening it leaves to the user (`ruled-out.md` §examples).
 
+Before inventory, start the Step 7 report at `AUDIT_REPORT_PATH` if non-empty, following
+[Run status and checkpoints](../../docs/audit-output.md#run-status-and-checkpoints).
+Otherwise use the assigned path or `.local/audits/<model>/audit-adversarial.md`.
+Give each reviewer and evaluator a separate checkpoint and its update instructions
+inline. Update the report after each result and before waiting for agents.
+
 ## Step 1: Inventory source files
 
-List all Java source files in scope. Group into 6-8 subsystems for parallel
-review — core subsystems plus one group per non-core module (examples reviewed
-against the contracts of the third-party libraries they compose).
+List every Java source file in scope. For a full review, partition the files
+into 6–8 subsystems, with separate groups for Guava, JCache, the simulator and
+the examples. Review the examples against the contracts of the third-party
+libraries they compose. For a focused review, group only the requested files.
+
+Start the report's coverage table with one row per subsystem. Record its file
+list or link to the inventory. Check that every in-scope file has an owner.
 
 ## Step 2: Launch parallel hostile reviewers
 
-Spawn 4-6 subagents simultaneously. Each reviews one subsystem. Critically:
-**DO NOT give them design-decisions.md, synchronization.md, or any .claude/docs.**
-They should review from first principles only.
+Assign one independent reviewer to each subsystem. Run up to six reviewers
+concurrently, subject to available capacity. Queue the remaining subsystems
+and dispatch them as slots open. Keep the assignments separate even when
+only one slot is available.
 
+Omit design rationale, `.claude/docs/` and other reviewers' conclusions from
+the briefs. Project instructions and path-specific rules may still load.
+
+Assign [private workspaces](../../docs/audit-output.md#proposed-changes) before dispatch.
 Each agent gets this prompt (adapted to their subsystem):
 
 ```
 You are a senior Java concurrency expert performing a hostile code review.
-A competitor built this library and it's gaining adoption over your work.
-You want to find every flaw to demonstrate it's not production-worthy.
-
-Your reputation is on the line. Be ruthless but precise — cite methods,
-trace code paths, construct failing scenarios.
+Treat no behavior as intentional until the code justifies it. Be precise:
+cite methods, trace code paths, construct failing scenarios.
 
 Rules:
-- Dig deep. Zero findings are allowed ONLY with a coverage proof listing
-  files inspected, methods traced, interleavings attempted, and attack
-  surfaces checked. If coverage is shallow, keep looking.
+- Derive observations from the source and applicable contracts. Record the
+  trigger, path and consequence in your checkpoint before design adjudication.
+  Leave design lookups and dismissals based on intent to the orchestrator.
+- In the coverage summary, name any design guidance visible at startup or
+  during review and when it arrived, including automatically loaded rules
+  and required reads. Report this even with zero findings. If unsure, say so.
+- Read the shared checkout without editing it. Use your assigned workspace
+  under .local/ for private builds, tests and proposed patches for triage.
+- With every review, list files inspected, methods traced, interleavings
+  attempted and attack surfaces checked. Pursue gaps even if you found issues.
 - Every finding must include: exact location, concrete evidence, a
   falsifiable scenario, and confidence (high/medium).
 - Only report issues provable with code evidence
 - Construct concrete interleavings, inputs, or scenarios
 - Do not critique style — focus on correctness and robustness
-- Do not accept "by design" — if the design has consequences, document them
 - Read the actual source code before making claims
 - Look for what's MISSING, not just what's wrong
 
@@ -77,25 +93,27 @@ Format: numbered list with file:method, description, evidence
 
 ## Step 3: Validate completeness
 
-If any agent returns zero findings, require a coverage summary from that
-agent (scope inspected, attack surfaces checked, interleavings attempted).
-Re-launch with a more specific prompt only if coverage is shallow. Zero
-findings with thorough coverage proof is acceptable.
+Check each subsystem against its assignment. Send shallow coverage back to the
+reviewer with the specific gaps to trace. Zero findings with thorough coverage
+is acceptable.
 
 ## Step 3.5: Evaluator challenge (per reviewer)
 
-For each reviewer that returned findings OR a zero-findings coverage proof,
-spawn a separate evaluator subagent. The evaluator gets ONLY the reviewer's
-report — no source code, no design docs.
+Assign a separate evaluator to every reviewer, including those with zero
+findings. Reviewers and evaluators share the Step 2 limit. Queue excess
+evaluators until slots open. Give each evaluator only its reviewer's report,
+without source code or design docs.
 
 ```
 You are a hostile evaluator reviewing another auditor's report of a Java
 cache library. Your job is to find what the auditor MISSED.
+Base challenges on the report. Separately note any automatic design guidance
+and when it appeared. Leave design adjudication to the orchestrator.
 
 1. For each confirmed invariant, construct a 2-thread interleaving that
    would violate it. If you cannot, explain what prevents it.
-2. For each zero-finding claim, identify the most likely bug category
-   the auditor could have missed given their stated coverage.
+2. Given the stated coverage, which failure mechanism was most likely
+   missed? Consider paths beyond the reported candidates.
 3. For each finding, check whether the evidence is concrete or hand-wavy.
    Flag findings that assert a bug without a specific interleaving.
 
@@ -108,14 +126,9 @@ the reviewer confirms.
 
 ## Step 4: Consolidate and deduplicate
 
-Collect findings from all agents. Deduplicate (same issue found by multiple
-agents = higher confidence). Remove findings that are clearly wrong (misreading
-the code). Keep findings even if they might be "by design" — the point is to
-surface things domain familiarity masks.
-
-**Confidence decay check**: If any reviewer's findings are >60% medium-confidence,
-note this in the report — that reviewer's area may need a more targeted follow-up
-audit rather than more speculative findings.
+Collect findings and context disclosures from all reviewers and evaluators.
+Deduplicate findings. Agreement between independent reviewers raises confidence.
+Remove source misreadings. Keep possible design matches for Step 5.
 
 **Escalation**: If any reviewer flagged issues they could not resolve statically
 (e.g., "depends on JDK internal behavior"), mark these as ESCALATED for dynamic
@@ -132,11 +145,18 @@ source that was not consulted. For each finding, check whether it is an
 intentional trade-off and reclassify it:
 - **confirmed** — supported evidence violates an applicable contract or invariant;
   absence of a design explanation alone is insufficient
-- **intentional** — documented design decision, not a defect
+- **intentional** — an exact match to a supported design decision
 - **ambiguous** — needs more evidence or maintainer input
 
-Keep intentional findings in the report (labeled as such) but do not count
-them as bugs. The value is surfacing them for review, not asserting they're wrong.
+Follow [Applying a ruling](../../docs/ruled-out.md#applying-a-ruling). Record exact
+matches only in the subsystem's coverage summary. Keep ambiguous cases visible.
+Recheck Step 3 per subsystem after adjudication. If all its candidates were
+dismissed, check the evaluator's suggested failure mechanism against the traces.
+Send uncovered paths back for source review without supplying the rulings.
+Challenge and adjudicate new candidates before counting them.
+
+For each reviewer with surviving findings, check the share of those findings
+at medium confidence. Above 60%, flag the area for possible targeted follow-up.
 
 ## Step 6: Triage confirmed findings
 
@@ -150,14 +170,22 @@ Additionally tag each confirmed finding:
 
 ## Step 7: Report
 
-Write the full report to `.local/audits/<model>/audit-adversarial.md`
-(see `.claude/docs/audit-output.md`).
+Reconcile the coverage table with the Step 1 inventory. Check the reviewer
+and evaluator checkpoints and required follow-up for every row. Use `complete`
+only when every file is covered and every row is finished. Otherwise name
+the gaps, preserve partial results and update the status line in place to
+`incomplete` or `blocked` as applicable.
 
 Format:
 ```
+Audit: audit-adversarial
+Audit status: in-progress
+Date: <ISO-8601>
+Commit: <audited revision>
+
 # Adversarial Review: Caffeine Source Code
 
-[N] parallel auditors reviewed [M] source files (~K lines).
+[N] of [T] subsystems reviewed, covering [M] of [F] source files (~K lines).
 Findings consolidated, deduplicated, and triaged by severity.
 
 ## Likely Bugs
@@ -171,6 +199,13 @@ Findings consolidated, deduplicated, and triaged by severity.
 
 ## Design/Maintenance Concerns
 ...
+
+## Coverage by subsystem
+| Subsystem | Files | Reviewer checkpoint | Evaluator checkpoint | Follow-up and gaps |
+|---|---|---|---|---|
+
+[For each subsystem, record the paths and interleavings checked, design guidance
+visible to the reviewer or evaluator and when it arrived, and exact matches with reasons.]
 
 ## Summary
 [N] likely bugs, [M] API issues, [K] validation gaps, [J] concerns.

@@ -4,8 +4,8 @@ Verification pass for the temporal walker.
 
 Reads the walker's state file, takes the open issues at or above a confidence
 threshold, and asks Claude per issue whether the bug witness still applies to
-current HEAD code. Findings that survive verification are emitted as a
-detail.dev-format markdown report.
+current HEAD code. The report separates surviving findings from witnesses
+that need more evidence.
 
 Resumable: skips issues already verified in the verified.json file.
 """
@@ -20,6 +20,7 @@ import sys
 import time
 from pathlib import Path
 
+import audit_cli
 import audit_paths
 
 DEFAULT_SCOPE = "caffeine/src/main/java/com/github/benmanes/caffeine/cache/"
@@ -36,115 +37,32 @@ DEFAULT_FINDINGS_MD = REPORTS_DIR / "findings.md"
 DEFAULT_PROMPT = SCRIPT_DIR / "verify.txt"
 DEFAULT_LOG_DIR = REPORTS_DIR / "verify-log"
 DEFAULT_DESIGN_DECISIONS = REPO_ROOT / ".claude" / "docs" / "design-decisions.md"
-MAX_FILE_BYTES = 300_000
-MAX_DESIGN_BYTES = 30_000
-MAX_FPS_BYTES = 20_000
+RULINGS = DEFAULT_DESIGN_DECISIONS.with_name("ruled-out.md")
+MAX_FILE_CHARS = 300_000
+MAX_DESIGN_CHARS = 30_000
+MAX_RULING_CHARS = 20_000
+MAX_FPS_CHARS = 20_000
 MAX_EXTRA_FILES = 3
 MAX_GREP_SYMBOLS = 25
 
 CONFIDENCE_RANK = {"high": 3, "med": 2, "low": 1}
+VERDICTS = {"still_exists", "implicitly_resolved", "false_positive", "uncertain"}
+VERDICT_FIELDS = ("verdict", "explanation", "finding_markdown")
+VERDICT_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": list(VERDICT_FIELDS),
+    "properties": {
+        "verdict": {"enum": sorted(VERDICTS)},
+        "explanation": {"type": "string", "minLength": 1},
+        "finding_markdown": {"type": "string"},
+    },
+}
+FINDING_SECTIONS = ("Summary", "Code with bug", "Explanation", "Recommended fix")
 
 # Symbols too generic to be useful keywords for relocating moved code.
 COMMON_JAVA_SYMBOLS = frozenset({
     "True", "False", "None", "Object", "String", "Override", "Nullable",
     "boolean", "double", "long", "void", "List", "Map", "Set",
 })
-
-
-# --------------------------------------------------------------------------
-# Memory discovery (project-relative, not user-specific)
-# --------------------------------------------------------------------------
-
-def default_known_fps_path() -> Path | None:
-    """Discover the cross_model_audit_results.md file for this project under
-    Claude Code's per-project memory directory. Returns None if not found.
-    """
-    encoded = str(REPO_ROOT).replace("/", "-")
-    candidate = (Path.home() / ".claude" / "projects" / encoded
-                 / "memory" / "cross_model_audit_results.md")
-    return candidate if candidate.exists() else None
-
-
-# --------------------------------------------------------------------------
-# JSON extraction (mirrors walker.py)
-# --------------------------------------------------------------------------
-
-def extract_balanced_json(text: str, required_keys: tuple[str, ...]) -> dict:
-    candidates: list[tuple[int, int]] = []
-    n = len(text)
-    i = 0
-    while i < n:
-        if text[i] != "{":
-            i += 1
-            continue
-        depth = 0
-        in_str = False
-        escape = False
-        for j in range(i, n):
-            ch = text[j]
-            if in_str:
-                if escape:
-                    escape = False
-                elif ch == "\\":
-                    escape = True
-                elif ch == '"':
-                    in_str = False
-                continue
-            if ch == '"':
-                in_str = True
-            elif ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth -= 1
-                if depth == 0:
-                    candidates.append((i, j + 1))
-                    break
-        i += 1
-    for start, end in candidates:
-        try:
-            obj = json.loads(text[start:end])
-        except json.JSONDecodeError:
-            continue
-        if isinstance(obj, dict) and any(k in obj for k in required_keys):
-            return obj
-
-    # Repair-fallback for trailing-brace truncation: a complete-looking response
-    # whose tail is missing a closing brace/bracket. Re-walk from the first '{'
-    # tracking the bracket stack; if it ended unbalanced, append the matching
-    # closers and retry once. Mirrors walker.py's extractor.
-    start = text.find("{")
-    if start != -1:
-        stack: list[str] = []
-        in_str = False
-        escape = False
-        for j in range(start, n):
-            ch = text[j]
-            if in_str:
-                if escape:
-                    escape = False
-                elif ch == "\\":
-                    escape = True
-                elif ch == '"':
-                    in_str = False
-                continue
-            if ch == '"':
-                in_str = True
-            elif ch in "{[":
-                stack.append(ch)
-            elif ch in "}]":
-                if stack:
-                    stack.pop()
-        if stack:
-            tail = text[start:].rstrip().rstrip(",")
-            repair = "".join("}" if c == "{" else "]" for c in reversed(stack))
-            try:
-                obj = json.loads(tail + repair)
-                if isinstance(obj, dict) and any(k in obj for k in required_keys):
-                    return obj
-            except json.JSONDecodeError:
-                pass
-
-    raise ValueError(f"No parseable verdict JSON in: {text[:600]}")
 
 
 # --------------------------------------------------------------------------
@@ -173,12 +91,11 @@ def select_open(state: dict, min_conf: str) -> list[dict]:
 # --------------------------------------------------------------------------
 
 def read_file_bounded(path: Path) -> str:
-    if not path.exists():
-        return f"[FILE NOT FOUND AT HEAD: {path}]"
-    text = path.read_text()
-    if len(text) > MAX_FILE_BYTES:
-        return text[:MAX_FILE_BYTES] + f"\n[TRUNCATED {len(text)} bytes total]"
-    return text
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return ""
+    return truncate_to(text, MAX_FILE_CHARS, "source")
 
 
 def render_history(issue: dict) -> str:
@@ -222,14 +139,8 @@ def render_issue_block(issue: dict) -> str:
     }, indent=2)
 
 
-def grep_keywords(issue: dict) -> list[str]:
-    """Pull distinctive symbols from the issue's description and bug_witness,
-    grep the scope for each, and rank files by how many distinct symbols they
-    match. Returns absolute paths, most-relevant first.
-
-    Used to surface code that may have been moved or renamed since the issue
-    was first seen.
-    """
+def issue_symbols(issue: dict) -> set[str]:
+    """Distinctive Java symbols in the description and witness."""
     text = issue.get("description", "") + " " + issue.get("bug_witness", "")
     symbols: set[str] = set()
     for m in re.finditer(r"[A-Za-z_][A-Za-z0-9_]{4,}", text):
@@ -240,6 +151,12 @@ def grep_keywords(issue: dict) -> list[str]:
         # (CONSTANT), or has a non-leading uppercase (camelCase method).
         if sym[0].isupper() or "_" in sym or any(c.isupper() for c in sym[1:]):
             symbols.add(sym)
+    return symbols
+
+
+def grep_keywords(issue: dict) -> list[str]:
+    """Rank possible locations of moved code by the number of matching symbols."""
+    symbols = issue_symbols(issue)
     if not symbols:
         return []
 
@@ -269,33 +186,62 @@ def render_code_block(issue: dict) -> str:
     """Build the CURRENT CODE block: the issue's tracked files plus up to
     MAX_EXTRA_FILES additional files that match the issue's keywords (in case
     the affected code has been moved/renamed)."""
-    chunks: list[str] = []
-    listed: set[str] = set()
+    listed: dict[Path, str] = {}
     for f in issue["files"]:
-        rel = f if "/" in f else SCOPE + f
-        path = REPO_ROOT / rel
-        listed.add(str(path))
-        chunks.append(f"=== {rel} (issue's tracked file) ===\n"
-                      f"{read_file_bounded(path)}")
+        # Walker paths are scope-relative, including nested packages. Older
+        # reports may still give a repository-relative path.
+        path = REPO_ROOT / SCOPE / f
+        if "/" in f and not path.exists():
+            path = REPO_ROOT / f
+        listed[path] = "issue's tracked file"
 
-    extras = [p for p in grep_keywords(issue) if p not in listed][:MAX_EXTRA_FILES]
-    for p in extras:
-        rel = p.replace(str(REPO_ROOT) + "/", "", 1)
-        chunks.append(
-            f"=== {rel} (additional file matching issue keywords; included "
-            f"because the original file may have been refactored — verify "
-            f"whether the bug actually lives here now) ===\n"
-            f"{read_file_bounded(Path(p))}"
-        )
+    extras = [path for path in map(Path, grep_keywords(issue)) if path not in listed]
+    for path in extras[:MAX_EXTRA_FILES]:
+        listed[path] = "keyword match, check for relocated code"
 
-    if not chunks:
-        chunks.append("[NO CODE LOCATED FOR THIS ISSUE — assume "
-                      "implicitly_resolved unless proven otherwise]")
-    return "\n\n".join(chunks)
+    chunks = []
+    has_source = False
+    for path, label in listed.items():
+        source = read_file_bounded(path)
+        if source.strip():
+            has_source = True
+        else:
+            source = "[FILE MISSING OR EMPTY]"
+        chunks.append(f"=== {path.relative_to(REPO_ROOT)} ({label}) ===\n{source}")
+    return "\n\n".join(chunks) if has_source else ""
+
+
+def ruling_excerpt(text: str, issue: dict) -> str:
+    """Include standing principles and matching entries from this module's bullet lists."""
+    module = SCOPE.split("/", 1)[0]
+    headings = {
+        "caffeine": ("Core", "Async", "Performance", "Code generation", "Serialization"),
+        "guava": ("guava adapter",),
+    }.get(module, (module,))
+    parts = re.split(r"(?m)^## (.+)$", text)
+    sections = dict(zip(parts[1::2], parts[2::2]))
+    principles = sections.get("Standing principles", "").strip()
+    excerpt = truncate_to(principles, MAX_RULING_CHARS, "Standing principles")
+    symbols = issue_symbols(issue) | {Path(f).stem for f in issue["files"]}
+    matches = []
+    for heading in headings:
+        for entry in re.split(r"(?m)^- ", sections.get(heading, ""))[1:]:
+            # A subheading at the end introduces the next list.
+            entry = entry.split("\n\n**", 1)[0].strip()
+            score = len(symbols.intersection(re.findall(r"\w+", entry)))
+            if score:
+                matches.append((score, f"\n\n[{heading}] {entry}"))
+    for _, entry in sorted(matches, key=lambda m: -m[0]):
+        if len(excerpt) + len(entry) <= MAX_RULING_CHARS:
+            excerpt += entry
+    return excerpt
 
 
 def render_prompt(template: string.Template, issue: dict,
-                  design_excerpt: str, fps_excerpt: str) -> str:
+                  design_excerpt: str, fps_excerpt: str, rulings: str) -> str | None:
+    code = render_code_block(issue)
+    if not code:
+        return None
     return template.substitute(
         issue_block=render_issue_block(issue),
         history_block=render_history(issue),
@@ -303,8 +249,9 @@ def render_prompt(template: string.Template, issue: dict,
             introducing_commit_message(issue.get("first_seen_commit", ""))
             or "[introducing commit message unavailable]"
         ),
-        code_block=render_code_block(issue),
+        code_block=code,
         design_decisions=design_excerpt,
+        rulings=ruling_excerpt(rulings, issue),
         known_fps=fps_excerpt,
     )
 
@@ -316,7 +263,7 @@ def render_prompt(template: string.Template, issue: dict,
 def call_claude(prompt: str, model: str | None, effort: str | None,
                 log_dir: Path, iid: str) -> dict:
     log_dir.mkdir(parents=True, exist_ok=True)
-    cmd = ["claude", "-p"]
+    cmd = ["claude", "-p", "--safe-mode"]
     if model is not None:
         cmd += ["--model", model]
     if effort is not None:
@@ -326,19 +273,47 @@ def call_claude(prompt: str, model: str | None, effort: str | None,
         "--tools", "",
         "--disable-slash-commands",
         "--output-format", "json",
+        "--json-schema", json.dumps(VERDICT_SCHEMA),
     ]
     proc = subprocess.run(
         cmd, input=prompt, capture_output=True, text=True, timeout=1800,
     )
-    (log_dir / f"{iid}.raw.json").write_text(proc.stdout)
-    if proc.returncode != 0:
-        raise RuntimeError(f"claude exit={proc.returncode} stderr={proc.stderr[:500]}")
-    envelope = json.loads(proc.stdout)
-    if envelope.get("is_error"):
-        raise RuntimeError(f"claude error: {envelope.get('result', '')[:500]}")
-    return extract_balanced_json(
-        envelope.get("result", ""), required_keys=("verdict",),
-    )
+    result = audit_cli.structured_output(proc, log_dir / f"{iid}.raw.json")
+    validate_verdict(result)
+    return result
+
+
+def validate_verdict(result: dict) -> None:
+    """Check the verdict and report body before the result can be cached."""
+    # Reject unpaired surrogates before caching text that the report cannot write.
+    json.dumps(result, ensure_ascii=False).encode("utf-8")
+    if result.keys() != set(VERDICT_FIELDS):
+        raise ValueError(f"Expected exactly {', '.join(VERDICT_FIELDS)}")
+    if not isinstance(result["verdict"], str) or result["verdict"] not in VERDICTS:
+        raise ValueError(f"Unknown verifier verdict: {result['verdict']!r}")
+    explanation = result["explanation"]
+    if not isinstance(explanation, str) or not explanation.strip():
+        raise ValueError("Missing verdict explanation")
+    body = result["finding_markdown"]
+    if not isinstance(body, str):
+        raise ValueError("finding_markdown must be a string")
+    if result["verdict"] != "still_exists":
+        if body:
+            raise ValueError("Only still_exists can include finding_markdown")
+        return
+    # The report supplies its own title and file grouping. A model-supplied
+    # title must not become another finding or a top-level report heading.
+    body = body.strip()
+    title, _, rest = body.partition("\n")
+    if title.strip() != "### Summary" and rest.lstrip().startswith("### Summary"):
+        if re.sub(r"^#{1,6}\s+", "", title).strip() in FINDING_SECTIONS:
+            raise ValueError("Unexpected finding section before Summary")
+        body = rest.lstrip()
+    sections = re.split(r"(?m)^### (.+)$", body)
+    if (sections[0] or tuple(s.strip() for s in sections[1::2]) != FINDING_SECTIONS
+            or any(not s.strip() for s in sections[2::2])):
+        raise ValueError("Expected all four nonempty finding sections in order")
+    result["finding_markdown"] = body
 
 
 # --------------------------------------------------------------------------
@@ -352,9 +327,14 @@ def save_verified(verified: dict, path: Path) -> None:
     tmp.replace(path)
 
 
-def write_findings_markdown(verified: dict, path: Path, state: dict) -> None:
+def write_findings_markdown(verified: dict, path: Path, state: dict,
+                            blocked_issue: str | None = None) -> None:
     by_file: dict[str, list] = {}
+    uncertain = []
     for iid, rec in verified.items():
+        if rec.get("verdict") == "uncertain":
+            uncertain.append((iid, state["issues"][iid], rec))
+            continue
         if rec.get("verdict") != "still_exists":
             continue
         issue = state["issues"][iid]
@@ -364,16 +344,16 @@ def write_findings_markdown(verified: dict, path: Path, state: dict) -> None:
     lines = ["# Temporal walker findings (HEAD-verified)\n"]
     total = sum(len(v) for v in by_file.values())
     errored = sum(1 for v in verified.values() if v.get("verdict") == "error")
-    if errored:
+    if blocked_issue:
+        lines.append(f"> **PROVISIONAL — BLOCKED** at issue `{blocked_issue}` after a CLI refusal.\n")
+    elif errored:
         lines.append(
             f"> ⚠️ **PROVISIONAL — {errored} issue(s) still unverified** "
-            f"(verdict=error, from an interrupted run). The surviving-finding "
-            f"count below may be incomplete; re-run verify.py to retry them "
-            f"(errored issues are retried automatically on resume).\n"
+            f"(verdict=error). Re-run verify.py to retry these errors.\n"
         )
     lines.append(
         f"**{total}** verified surviving findings across "
-        f"**{len(by_file)}** file group(s). "
+        f"**{len(by_file)}** file group(s). **{len(uncertain)}** uncertain. "
         f"Generated from {state['stats']['commits_processed']} walked commits, "
         f"{state['stats']['issues_open']} open at walk completion.\n\n---\n"
     )
@@ -396,8 +376,18 @@ def write_findings_markdown(verified: dict, path: Path, state: dict) -> None:
             lines.append("\n#### Lineage")
             lines.append(render_history(issue))
             lines.append("\n---\n")
+    if uncertain:
+        lines.append("## Uncertain — evidence needed\n")
+        for iid, issue, rec in uncertain:
+            lines.append(f"### Uncertain [{iid}] {issue['description'][:120]}\n")
+            lines.append(f"- **Tracked files:** {', '.join(issue['files']) or '(unknown)'}")
+            lines.append(f"- **Witness:** {issue['bug_witness']}")
+            lines.append(f"- **Missing evidence:** {rec['explanation']}\n")
+            lines.append("#### Lineage")
+            lines.append(render_history(issue))
+            lines.append("\n---\n")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines))
+    path.write_bytes("\n".join(lines).encode("utf-8"))
 
 
 # --------------------------------------------------------------------------
@@ -406,7 +396,7 @@ def write_findings_markdown(verified: dict, path: Path, state: dict) -> None:
 
 def truncate_to(text: str, limit: int, label: str) -> str:
     if len(text) > limit:
-        return text[:limit] + f"\n[{label} truncated to {limit} bytes]"
+        return text[:limit] + f"\n[{label} truncated to {limit} characters]"
     return text
 
 
@@ -429,8 +419,8 @@ def main() -> None:
              "reports dir. Explicit path flags still win.")
     parser.add_argument(
         "--model", default=None,
-        help="Claude model alias or full name. If omitted, uses the claude "
-             "CLI's default (the session model).")
+        help="Claude model alias or full ID. If omitted, the verifier's "
+             "CLI resolves its own default. Pass --model and --effort to both stages.")
     parser.add_argument(
         "--effort", default=None,
         choices=["low", "medium", "high", "xhigh", "max"],
@@ -445,12 +435,11 @@ def main() -> None:
     parser.add_argument("--max-issues", type=int, default=None)
     parser.add_argument(
         "--design-decisions", type=Path, default=DEFAULT_DESIGN_DECISIONS,
-        help="Path to design-decisions.md (intentional-pattern filter).")
+        help="Path to the design decisions used to check the witness.")
     parser.add_argument(
-        "--known-fps", type=Path, default=default_known_fps_path(),
-        help="Path to cross_model_audit_results.md (known false-positive "
-             "filter). Auto-discovered from Claude Code's per-project memory "
-             "directory if available.")
+        "--known-fps", type=Path,
+        help="Optional file of reviewed false positives and their reasons. "
+             "No file is loaded by default.")
     args = parser.parse_args()
 
     # Variant isolation: mirror walker.py's --run-name path derivation so a
@@ -468,6 +457,7 @@ def main() -> None:
     if not args.state.exists():
         sys.exit(f"No state file at {args.state}. Run walker.py first.")
 
+    audit_cli.stop_if_blocked(args.state)
     state = json.loads(args.state.read_text())
     issues = select_open(state, args.min_confidence)
     print(f"Open issues at confidence >= {args.min_confidence}: {len(issues)}")
@@ -478,14 +468,17 @@ def main() -> None:
         print(f"Resuming: {len(verified)} already verified")
 
     template = string.Template(args.prompt.read_text())
+    rulings = RULINGS.read_text()
     design_excerpt = truncate_to(
-        args.design_decisions.read_text() if args.design_decisions and args.design_decisions.exists() else "",
-        MAX_DESIGN_BYTES, "design-decisions",
+        args.design_decisions.read_text() if args.design_decisions.exists() else "",
+        MAX_DESIGN_CHARS, "design-decisions",
     )
-    fps_excerpt = truncate_to(
-        args.known_fps.read_text() if args.known_fps and args.known_fps.exists() else "",
-        MAX_FPS_BYTES, "known-fps",
-    )
+    fps_excerpt = ""
+    if args.known_fps is not None:
+        try:
+            fps_excerpt = truncate_to(args.known_fps.read_text(), MAX_FPS_CHARS, "known-fps")
+        except (OSError, UnicodeError) as e:
+            parser.error(f"--known-fps: {e}")
 
     processed = 0
     for issue in issues:
@@ -501,11 +494,24 @@ def main() -> None:
         result = last_error = None
         for attempt in range(2):
             try:
-                prompt = render_prompt(template, issue, design_excerpt, fps_excerpt)
                 t0 = time.time()
-                result = call_claude(prompt, args.model, args.effort,
-                                     args.log_dir, iid)
+                prompt = render_prompt(template, issue, design_excerpt, fps_excerpt, rulings)
+                if prompt is None:
+                    result = {
+                        "verdict": "uncertain",
+                        "explanation": "No current source located. Find the implementation "
+                                       "or the change that removed the failure path.",
+                        "finding_markdown": "",
+                    }
+                else:
+                    result = call_claude(prompt, args.model, args.effort, args.log_dir, iid)
                 break
+            except audit_cli.Refusal as e:
+                try:
+                    write_findings_markdown(verified, args.findings, state, blocked_issue=iid)
+                except Exception as report_error:
+                    print(f"Could not write partial report: {report_error}", file=sys.stderr)
+                audit_cli.stop_if_blocked(args.state, e)
             except Exception as e:
                 last_error = e
                 print(f"  [{iid}] attempt {attempt + 1} failed: {e}", file=sys.stderr)
@@ -529,15 +535,13 @@ def main() -> None:
     write_findings_markdown(verified, args.findings, state)
     surviving = sum(1 for v in verified.values()
                     if v.get("verdict") == "still_exists")
+    uncertain = sum(1 for v in verified.values() if v.get("verdict") == "uncertain")
     errored = sum(1 for v in verified.values()
                   if v.get("verdict") == "error")
+    print(f"\nVerification: surviving={surviving} uncertain={uncertain} errors={errored}")
     if errored:
-        print(f"\n⚠️  INCOMPLETE VERIFY: {errored} of {len(verified)} issues are "
-              f"unverified (verdict=error) — run interrupted (quota/CLI error). "
-              f"The {surviving} surviving-finding count is PROVISIONAL; re-run "
-              f"verify.py to retry the errored issues (retried on resume).")
-    else:
-        print(f"\nVerification done. {surviving} surviving findings.")
+        print("⚠️  INCOMPLETE VERIFY: counts are PROVISIONAL. "
+              "Re-run verify.py to retry the errored issues.")
     print(f"Markdown report: {args.findings}")
     if errored:
         # Exit non-zero so callers (run.py battery, CI) can distinguish a

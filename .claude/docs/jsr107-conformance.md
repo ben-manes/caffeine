@@ -17,11 +17,12 @@ records no 1.1 behavior change.
 - [Reference implementation](https://github.com/jsr107/RI), version 1.1.1 sources:
   `https://repo1.maven.org/maven2/org/jsr107/ri/cache-ri-impl/1.1.1/cache-ri-impl-1.1.1-sources.jar`.
 
-Fetch the spec as needed; do not bundle it. Cite section or javadoc names because exports reflow.
+Fetch the spec as needed into the assigned workspace (`$W` under `.local/`). Do not bundle it.
+Cite section or javadoc names because exports reflow.
 
 ```bash
 SPEC_DOC=1ijduF_tmHvBaUS7VBBU2ZN8_eEBiFaXXg9OI0_ZxCrA
-curl -fsSL "https://docs.google.com/document/d/$SPEC_DOC/export?format=txt" -o /tmp/jsr107_spec.txt
+curl -fsSL "https://docs.google.com/document/d/$SPEC_DOC/export?format=txt" -o "${W:?}/jsr107_spec.txt"
 ```
 
 For an ambiguous behavior, read the spec, inspect what the TCK actually asserts, compare the RI

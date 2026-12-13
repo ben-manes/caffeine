@@ -71,17 +71,21 @@ retire. No, it looks like collateral damage from an unrelated change -> violate.
 
 A later commit may RESOLVE a violation-issue (it restores the property) or MODIFY it.
 
-If this diff establishes nothing, violates nothing, and retires nothing (docs/style/
-mechanical), output {"establish":[],"violate":[],"retire":[]} and stop.
+Always return all six arrays. If there are no changes to invariants or issues, output
+{"establish":[],"violate":[],"retire":[],"resolved":[],"modified":[],"new":[]} and stop.
 
-OUTPUT JSON (and nothing else — no prose, no code fences):
+OUTPUT JSON
+Return exactly the fields shown. Use [] for unused actions. Use only IDs supplied
+above and each at most once. Include at least one file per files array. Choose
+high, med or low for confidence.
+
 {
-  "establish": [{"statement":"the property, precisely and falsifiably", "files":["BoundedLocalCache.java", ...], "rationale":"what breaks if this is violated"}],
-  "violate":   [{"id":"inv_xxxx", "evidence":"the hunk that breaks it", "bug_witness":"public-API sequence exposing the failure", "confidence":"high|med|low", "files":["BoundedLocalCache.java", ...]}],
-  "retire":    [{"id":"inv_xxxx", "reason":"how this diff deliberately redesigned the property and updated dependents"}],
-  "resolved":  [{"id":"iss_xxxx", "evidence":"the hunk that restores the violated property"}],
-  "modified":  [{"id":"iss_xxxx", "update":"contract change that ripples to this violation-issue"}],
-  "new":       [{"description":"self-violation: site breaking an invariant established in THIS response", "files":["BoundedLocalCache.java", ...], "bug_witness":"public-API sequence exposing the failure", "confidence":"high|med|low", "pattern_match":"INV"}]
+  "establish": [{"statement":"the property, precisely and falsifiably", "files":["BoundedLocalCache.java"], "rationale":"what breaks if this is violated"}],
+  "violate":   [{"id":"<active invariant id>", "evidence":"the hunk that breaks it", "bug_witness":"public-API sequence exposing the failure", "confidence":"med", "files":["BoundedLocalCache.java"]}],
+  "retire":    [{"id":"<another active invariant id>", "reason":"how this diff deliberately redesigned the property and updated dependents"}],
+  "resolved":  [{"id":"<open issue id>", "evidence":"the hunk that restores the violated property"}],
+  "modified":  [{"id":"<another open issue id>", "update":"contract change that ripples to this violation-issue"}],
+  "new":       [{"description":"self-violation: site breaking an invariant established in THIS response", "files":["BoundedLocalCache.java"], "bug_witness":"public-API sequence exposing the failure", "confidence":"med", "pattern_match":"INV"}]
 }
 (resolved/modified act on the violation-issues in the open list above. A "violate" of an
 already-established invariant materializes its issue automatically; use "new" ONLY for a
@@ -98,6 +102,3 @@ PRECISION RULES:
 - Prefer FEW, SHARP invariants over many weak ones. A bloated ledger is a failed ledger.
 - confidence on a violation: "high" = reproducible failure; "med" = real but uncommon
   trigger; "low" = smell only.
-
-Output JSON only. Your entire response must be a single JSON object starting with an open
-brace and ending with a close brace.

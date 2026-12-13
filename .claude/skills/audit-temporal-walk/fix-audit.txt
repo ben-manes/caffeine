@@ -32,13 +32,13 @@ THREE HUNTS — run all three against this fix:
   2. UNFIXED SIBLING. The fix corrects path A; does a mirror path have the identical bug,
      untouched by this diff? Mirror families: sync vs async, bounded vs unbounded, single
      vs bulk, Function vs BiFunction, put fast vs slow path, the parallel removal-cause /
-     notification paths. Confirm the mirror with a targeted tool call (it may already be
-     correct). Flag a genuinely-unfixed mirror as `new`, naming it.
+     notification paths. Confirm the mirror from the diff or a targeted read if available.
+     Flag a genuinely-unfixed mirror as `new`, naming it.
   3. RECURRENCE ELSEWHERE. Abstract the root-cause SHAPE of this fix (e.g., "wrote a time
      field without repositioning the deque", "passed the new value to a REPLACED
-     notification", "computed frequency on a possibly-null key"). With ONE targeted Grep,
-     look for the same shape in unrelated code in scope. Flag a concrete second instance
-     as `new`.
+     notification", "computed frequency on a possibly-null key"). Look for the same shape
+     in unrelated code in scope. Use one targeted Grep when available, otherwise check
+     only the diff. Flag a concrete second instance as `new`.
 
 A fix WITHOUT an accompanying regression test is more likely to be incomplete — treat
 absence of a test as a reason to look harder, not as a finding in itself. The finding must
@@ -51,11 +51,16 @@ If the fix is complete, correctly mirrored, and the shape does not recur — say
 outputting {"resolved":[],"modified":[],"new":[]}. A clean fix is the common case; do not
 manufacture a gap.
 
-OUTPUT JSON (and nothing else — no prose, no code fences):
+OUTPUT JSON
+Return exactly the fields shown. Use [] for unused actions. Use only IDs supplied
+above and each at most once. Include at least one file per files array. Choose
+high, med or low for confidence.
+Use a pattern code (P1 through P12) or JSON null for pattern_match.
+
 {
-  "resolved": [{"id": "...", "evidence": "the hunk that closes this issue's remaining hole"}],
-  "modified": [{"id": "...", "update": "contract change in this fix that ripples to the issue"}],
-  "new":      [{"description":"INCOMPLETE / UNFIXED-SIBLING / RECURRENCE: what the fix left broken", "files":["BoundedLocalCache.java", ...], "bug_witness":"public-API sequence reaching the still-broken path", "confidence":"high|med|low", "pattern_match":"P<n>|null"}]
+  "resolved": [{"id": "<open issue id>", "evidence": "the hunk that closes this issue's remaining hole"}],
+  "modified": [{"id": "<another open issue id>", "update": "contract change in this fix that ripples to the issue"}],
+  "new":      [{"description":"INCOMPLETE / UNFIXED-SIBLING / RECURRENCE: what the fix left broken", "files":["BoundedLocalCache.java"], "bug_witness":"public-API sequence reaching the still-broken path", "confidence":"med", "pattern_match":null}]
 }
 
 PATTERN CATALOG (set pattern_match, or null for novel): P1 operator-order, P2 sibling-
@@ -74,6 +79,3 @@ PRECISION RULES:
   state-based removal cause (EXPIRED vs EXPLICIT at removal time).
 - confidence: "high" = reproducible residual failure; "med" = real but uncommon trigger;
   "low" = smell only.
-
-Output JSON only. Your entire response must be a single JSON object starting with an open
-brace and ending with a close brace.

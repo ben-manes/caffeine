@@ -1,21 +1,15 @@
 #!/usr/bin/env python3
 """Price each algorithmic step of the window climber by removing it.
 
-  CAF_TREE=<wired worktree> ablate.py <traces-dir> [arms] [cells] [seeds] [out.csv]
+  python3 .claude/skills/climber-minimize/ablate.py <traces-dir> [arms] [cells] [seeds] [out.csv]
 
-Arms are the mechanism ablations wired into `climber-gate/harness.py`; `all` expands to every
-one of them. Cells are gate labels, real-corpus labels, or one of the presets below. Arms are
-rotated inside each seed, as the gate does, so every arm sees the same machine state and the
-same admission draws.
-
-The output is one row per (cell, seed) with every arm's hit rate, and a summary that reports,
-per arm, the statistics a keep-or-prune decision is actually made on: how many cells the arm
-leaves bit-identical, the total gain across the cells it helps, the total cost across the cells
-it hurts, and the worst single row. It deliberately does not report a mean. A mechanism that
-buys a lot on a few cells and costs a little on many is insurance, and a mean is the one summary
-that hides exactly that.
+Set CAF_TREE to the absolute path of the wired worktree. Select `all` or a list of arms,
+and `quick`, `standard`, `full` or a list of cell labels. Lists are comma-separated.
+Each (cell, seed) row contains paired hit rates and the baseline's firing counts.
+Resume with the same ordered columns, trace inputs, harness and settings.
 """
 import csv, os, sys
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "../climber-gate"))
@@ -23,25 +17,24 @@ import run as R
 import gate as G
 import real as REAL
 
-# Every mechanism ablation harness.py wires. Keep this list in step with its FLAGS block.
-# `cornerprobe` is a restoration, not an ablation: it re-adds the upper-corner starvation probe
-# deleted 2026-08-21, so its summary sign reads inverted (the arm "helping" means the deletion
-# was wrong on that cell).
+# The mechanism comparisons in SKILL.md, wired in harness.py's FLAGS block.
+# `cornerprobe` restores the upper-corner starvation probe deleted 2026-08-21.
 ARMS = ["cornerprobe", "nostarve", "noladder", "noscale", "nocommit", "norepeat",
         "nowedge", "nofollow", "noshield", "noveto", "noretest", "noreturncover",
-        "nostridecover", "nofreeze", "noaudit"]
+        "nowidecover", "nostridecover", "nofreeze", "noaudit"]
 
 # The firing counter each arm's step reports under ship. An arm absent here has no counter, so
 # its verdict rests on the deltas alone: `cornerprobe` restores a deleted step, whose site cannot
-# fire in the tree being measured, and `noreturncover` and `noaudit` remove more than one site.
+# fire in the tree being measured, `nowidecover` has no dedicated counter, and
+# `noreturncover` and `noaudit` remove more than one site.
 STEP_OF = {"nostarve": "starve", "noladder": "ladder", "noscale": "scale", "nocommit": "commit",
            "norepeat": "repeat", "nowedge": "wedge", "nofollow": "follow", "noshield": "shield",
            "noveto": "veto", "noretest": "retest", "nostridecover": "stride",
            "nofreeze": "freeze"}
+COUNTERS = ["corner", *STEP_OF.values()]
 
 # Cell presets. `quick` is a smoke pass over the families most mechanisms touch; `standard`
-# adds the rest of the constructed families and the whole real corpus, which is what a
-# keep-or-prune decision needs; `full` is the entire battery and takes hours.
+# adds selected constructed families and the real corpus. `full` is the entire battery.
 QUICK = ["demoflood", "moat_h4000", "whisper", "norank_rep_r6", "mixture_d050",
          "straywall2", "crestpast", "hazefloor", "absolve", "scarburst"]
 STANDARD = QUICK + ["moat_h3000", "moat_h5000", "moat_h7800", "whisper_mod_p6",
@@ -57,145 +50,190 @@ def cell_table(traces):
         table[label] = (os.path.join(traces, name), "lirs", size)
     for label, path, fmt, size in REAL.CELLS:
         table[label] = (path, fmt, size)
+    if len(table) != len(G.CELLS) + len(REAL.CELLS):
+        raise ValueError("duplicate gate or real cell label")
     return table
 
 
-def firings(path, size, fmt):
-    """Returns {step: count} for one ship run with the firing counters on.
-
-    This is the reachability half of the verdict. A step whose site is never reached cannot
-    change an outcome, so an arm that reads inert while its step never fires is DEAD; one whose
-    step fires and still changes nothing is INERT, which is a far weaker claim.
-    """
-    r = R.gradle(size, path, ["-Dcaffeine.simulator.policies.0=product.Caffeine",
-                              "-Dcaffeine.climber.variant=hybrid",
-                              "-Dcaffeine.climber.counts=true"], fmt)
-    for ln in r.stderr.splitlines():
-        if ln.startswith("STEPFIRE"):
-            return {kv.split("=")[0]: int(kv.split("=")[1]) for kv in ln.split()[1:]}
-    return {}
+def rate(value):
+    result = float(value)
+    if not 0 <= result <= 100:
+        raise ValueError(f"invalid hit rate {value!r}")
+    return result
 
 
-def summarize(rows, arms, fired=None, complete=False):
-    """Prints the keep-or-prune statistics per arm. Ship is the baseline column."""
-    per_arm = {a: [] for a in arms}
-    for r in rows:
-        base = r.get("hybrid")
-        if base in (None, ""):
-            continue
-        for a in arms:
-            if r.get(a) not in (None, ""):
-                per_arm[a].append((r["cell"], float(r[a]) - float(base)))
-    cells = {r["cell"] for r in rows}
-    corpus = {c[0] for c in REAL.CELLS}
-    # a verdict that would license a prune is provisional until the real corpus has been run:
-    # every recorded counter-example to a "remove it" reading has come from there
-    provisional = "" if (corpus & cells) else " (PROVISIONAL — no real corpus in this run)"
-    # "never fired" is only evidence of death over a cell set wide enough to exercise the step.
-    # On a narrow set it means unexercised, and saying otherwise invites deleting a step that a
-    # cell one preset over depends on: `norepeat` never fires on demoflood and is worth 18.61 on
-    # absolve_p8. Even on the full set the count is a fact about the sample, so DEAD names the
-    # remaining work rather than licensing the delete: the gates have to be shown unsatisfiable.
-    if not complete:
-        provisional = provisional or " (PROVISIONAL — partial cell set)"
+def count(value):
+    if not value.isdecimal():
+        raise ValueError(f"invalid firing count {value!r}")
+    return int(value)
+
+
+def firings(stderr):
+    """The harness reports every counter, including zeros, once at shutdown."""
+    lines = [line for line in stderr.splitlines() if line.startswith("STEPFIRE")]
+    if len(lines) != 1:
+        raise ValueError(f"expected one STEPFIRE record, got {len(lines)}")
+    marker, *fields = lines[0].split()
+    counts = {}
+    for field in fields:
+        name, _, value = field.partition("=")
+        if name in counts:
+            raise ValueError(f"duplicate STEPFIRE counter {name}")
+        counts[name] = count(value)
+    if marker != "STEPFIRE" or counts.keys() != set(COUNTERS):
+        raise ValueError(f"unexpected STEPFIRE fields: {lines[0]}")
+    return {f"fires_{k}": v for k, v in counts.items()}
+
+
+def measure(path, size, fmt, seed, variants, offset):
+    """Rotate execution within a pair while preserving column identity by name."""
+    row = {}
+    for arm in variants[offset:] + variants[:offset]:
+        args = ["-Dcaffeine.simulator.policies.0=product.Caffeine",
+                f"-Dcaffeine.climber.variant={arm}", f"-Dcaffeine.climber.seed={seed}"]
+        if arm == "hybrid":
+            args.append("-Dcaffeine.climber.counts=true")
+        result = R.gradle(size, path, args, fmt)
+        # Even a failed process can print rates and run the counter shutdown hook.
+        if result.returncode:
+            raise ValueError(f"{arm} exited {result.returncode}: {result.stderr[-2000:]}")
+        rates = [line.split(",")[1] for line in result.stdout.splitlines()
+                 if line.startswith("product.Caffeine,")]
+        if len(rates) != 1:
+            raise ValueError(f"{arm}: expected one product.Caffeine rate, got {len(rates)}")
+        row[arm] = rate(rates[0])
+        if arm == "hybrid":
+            row.update(firings(result.stderr))
+    return row
+
+
+def read_rows(out, fields, variants, table):
+    """Validate the entire file before appending or invoking the simulator."""
+    rows = {}
+    if not out.exists() or out.stat().st_size == 0:
+        return rows
+    with out.open(newline="") as stream:
+        reader = csv.DictReader(stream, strict=True)
+        if reader.fieldnames != fields:
+            raise ValueError(f"{out}: incompatible CSV header, use a new output path")
+        for row in reader:
+            if None in row or None in row.values():
+                raise ValueError(f"{out}:{reader.line_num}: wrong column count")
+            cell = row["cell"]
+            seed, = R.parse_seeds(row["seed"])
+            key = cell, seed
+            if cell not in table or int(row["size"]) != table[cell][2]:
+                raise ValueError(f"{out}:{reader.line_num}: unknown cell or wrong size for {cell}")
+            if key in rows:
+                raise ValueError(f"{out}:{reader.line_num}: duplicate cell and seed {key}")
+            for arm in variants:
+                row[arm] = rate(row[arm])
+            for step in COUNTERS:
+                field = f"fires_{step}"
+                row[field] = count(row[field])
+            rows[key] = row
+    # A truncated final count can still parse as an integer.
+    with out.open("rb") as stream:
+        stream.seek(-1, os.SEEK_END)
+        if stream.read(1) not in (b"\r", b"\n"):
+            raise ValueError(f"{out}: unterminated CSV row")
+    return rows
+
+
+def summarize(rows, arms, full):
+    """Summarize only the validated rows in this invocation's measurement set."""
+    fired = {k: sum(row[f"fires_{k}"] for row in rows) for k in COUNTERS}
+    print("\nFirings across seeded baselines: "
+          + " ".join(f"{k}={v}" for k, v in fired.items()))
+    # norepeat never fires on demoflood and buys 18.61pp on absolve_p8.
+    provisional = "" if full else " (PROVISIONAL: partial battery)"
     width = max(len(a) for a in arms)
     print(f"\n{'arm':<{width}}  {'same':>5} {'helped':>7} {'hurt':>6} "
           f"{'+total':>8} {'-total':>8} {'worst':>8}  verdict")
     for a in arms:
-        deltas = per_arm[a]
-        if not deltas:
-            continue
+        # Price the step itself even when the experimental arm restores it.
+        absent, present = ("hybrid", a) if a == "cornerprobe" else (a, "hybrid")
+        deltas = [(r["cell"], r[absent] - r[present]) for r in rows]
         same = sum(1 for _, d in deltas if abs(d) < 0.005)
         up = [d for _, d in deltas if d >= 0.005]
         down = [(c, d) for c, d in deltas if d <= -0.005]
         gain, cost = sum(up), sum(d for _, d in down)
         worst = min(down, key=lambda x: x[1]) if down else ("", 0.0)
-        # the ratio is the mechanism's, not the ablation's: what the step buys per unit it
-        # spends, the way the audit layer's own 21:1 is quoted
         step = STEP_OF.get(a)
-        hits = None if (fired is None or step is None) else fired.get(step)
+        hits = fired[step] if step else None
         if same == len(deltas):
-            if (hits == 0) and complete:
-                verdict = "DEAD — its site never fired on any cell; prove it unreachable, then delete"
+            if hits == 0 and full:
+                verdict = "DEAD on this sample (prove unreachability before removal)"
             elif hits == 0:
-                verdict = "UNEXERCISED — its site never fired here" + provisional
+                verdict = "UNEXERCISED"
             elif hits:
-                verdict = f"INERT — fired {hits}x and changed nothing" + provisional
+                verdict = f"INERT (fired {hits}x)"
             else:
-                verdict = "INERT on these cells" + provisional
+                verdict = "INERT on these cells (no dedicated counter)"
         elif not down:
-            verdict = "NEGATIVE — removing it only helps" + provisional
+            verdict = "NEGATIVE (removing the step only helps)"
         elif not up:
-            verdict = "LOAD-BEARING — costs nothing here"
+            verdict = "LOAD-BEARING (costs nothing here)"
         else:
             verdict = f"PRICED {abs(cost / gain):.1f}:1, worst {worst[0]}"
         print(f"{a:<{width}}  {same:>5} {len(up):>7} {len(down):>6} "
-              f"{gain:>+8.2f} {cost:>+8.2f} {worst[1]:>+8.2f}  {verdict}")
-    print("\nThe ablation's sign is reversed from the mechanism's: an arm that gains by removing\n"
-          "a step means the step costs that cell. Read `+total` as what the step is spending and\n"
-          "`-total` as what it is buying.")
+              f"{gain:>+8.2f} {cost:>+8.2f} {worst[1]:>+8.2f}  {verdict}{provisional}")
+    print("\nDeltas are hit rates without the step minus rates with it, including restored steps.\n"
+          "Read +total as the step's cost and the magnitude of -total as its benefit.")
 
 
 def main():
-    traces = sys.argv[1]
-    arms = (ARMS if (len(sys.argv) < 3 or sys.argv[2] == "all")
-            else sys.argv[2].split(","))
+    if not 2 <= len(sys.argv) <= 6:
+        sys.exit(__doc__)
+    table = cell_table(sys.argv[1])
+    arms = ARMS if len(sys.argv) < 3 or sys.argv[2] == "all" else sys.argv[2].split(",")
     preset = sys.argv[3] if len(sys.argv) > 3 else "quick"
-    cells = {"quick": QUICK, "standard": STANDARD,
-             "full": [c[0] for c in G.CELLS] + [c[0] for c in REAL.CELLS]}.get(
-                 preset, preset.split(","))
-    seeds = [int(s) for s in sys.argv[4].split(",")] if len(sys.argv) > 4 else [1, 2]
-    out = sys.argv[5] if len(sys.argv) > 5 else "ablate.csv"
+    cells = {"quick": QUICK, "standard": STANDARD, "full": list(table)}.get(
+        preset, preset.split(","))
+    seeds = R.parse_seeds(sys.argv[4]) if len(sys.argv) > 4 else [1, 2]
+    out = Path(sys.argv[5] if len(sys.argv) > 5 else "ablate.csv")
+    for name, selected, known in (("arm", arms, ARMS), ("cell", cells, table)):
+        unknown = set(selected).difference(known)
+        if unknown or len(selected) != len(set(selected)):
+            sys.exit(f"Unknown or duplicate {name} in {selected}")
 
-    table = cell_table(traces)
-    columns = ["hybrid"] + arms
-    done = set()
-    if os.path.exists(out):
-        for r in csv.DictReader(open(out)):
-            done.add((r["cell"], int(r["seed"])))
-    fh = open(out, "a", newline="")
-    w = csv.writer(fh)
-    if not done:
-        w.writerow(["cell", "size", "seed"] + columns)
-        fh.flush()
-
-    for cell in cells:
-        if cell not in table:
-            print(f"SKIP {cell}: not a known cell", flush=True)
-            continue
-        path, fmt, size = table[cell]
-        if not os.path.exists(path):
-            print(f"SKIP {cell}: missing {path}", flush=True)
-            continue
-        for seed in seeds:
-            if (cell, seed) in done:
+    variants = ["hybrid", *arms]
+    fields = ["cell", "size", "seed", *variants, *(f"fires_{k}" for k in COUNTERS)]
+    saved = read_rows(out, fields, variants, table)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    rows = []
+    with out.open("a", newline="") as stream:
+        writer = csv.DictWriter(stream, fields)
+        if stream.tell() == 0:
+            writer.writeheader()
+            stream.flush()
+        for i, cell in enumerate(cells):
+            path, fmt, size = table[cell]
+            if not os.path.isfile(path):
+                print(f"SKIP {cell}: missing {path}", flush=True)
                 continue
-            row = [cell, size, seed]
-            for arm in columns:
-                hr, _ = R.variant(path, size, arm, fmt, seed=seed)
-                row.append("" if hr is None else hr)
-            w.writerow(row)
-            fh.flush()
-            print(" ".join(str(x) for x in row), flush=True)
-    fh.close()
+            for j, seed in enumerate(seeds):
+                row = saved.get((cell, seed))
+                if row is None:
+                    offset = (i * len(seeds) + j) % len(variants)
+                    try:
+                        values = measure(path, size, fmt, seed, variants, offset)
+                    except ValueError as error:
+                        sys.exit(f"INCOMPLETE {cell} seed {seed}: {error}")
+                    row = dict(cell=cell, size=size, seed=seed, **values)
+                    writer.writerow(row)
+                    stream.flush()
+                    print(cell, size, seed, *(row[arm] for arm in variants), flush=True)
+                rows.append(row)
 
-    # one ship run per cell with the counters on, summed: the reachability half of the verdict
-    total = {}
-    for cell in cells:
-        if cell not in table:
-            continue
-        path, fmt, size = table[cell]
-        if not os.path.exists(path):
-            continue
-        for step, n in firings(path, size, fmt).items():
-            total[step] = total.get(step, 0) + n
-    if total:
-        print("\nfirings under ship, summed over the cells: "
-              + " ".join(f"{k}={v}" for k, v in sorted(total.items())))
-    full = set(c[0] for c in G.CELLS) | set(c[0] for c in REAL.CELLS)
-    summarize(list(csv.DictReader(open(out))), arms, total,
-              complete=full.issubset(set(cells)))
+    expected = len(cells) * len(seeds)
+    if len(rows) != expected:
+        sys.exit(f"INCOMPLETE: {len(rows)}/{expected} cell-seed pairs. Restore missing traces and resume.")
+    summarize(rows, arms, full=set(cells) == set(table))
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (ValueError, csv.Error) as error:
+        sys.exit(f"INCOMPLETE: {error}")

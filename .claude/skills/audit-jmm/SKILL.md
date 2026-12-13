@@ -42,7 +42,8 @@ For each issue:
 - Verify the execution is legal under the JMM (not just TSO)
 
 Do not report issues that only affect performance.
-Do not report deliberately racy patterns with documented stale-read tolerance.
+Record a tolerated stale read under coverage when the ruling covers the observed
+consequence. Investigate any stronger effect of the race.
 
 **Platform focus**: Pay specific attention to aarch64 (ARM) memory ordering.
 ARM's weaker-than-TSO model exposes reordering bugs invisible on x86.
