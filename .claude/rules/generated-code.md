@@ -2,6 +2,8 @@
 paths:
   - "caffeine/src/javaPoet/**"
   - "caffeine/build/generated/**"
+  - "caffeine/src/main/java/com/github/benmanes/caffeine/cache/NodeFactory.java"
+  - "caffeine/src/main/java/com/github/benmanes/caffeine/cache/LocalCacheFactory.java"
 ---
 
 # Code Generation
@@ -9,13 +11,21 @@ paths:
 - Node classes (PS.java, PW.java, PSAWMW.java, etc.) are generated — never edit them directly
 - Generators live in `caffeine/src/javaPoet/java/com/github/benmanes/caffeine/cache/`
 - Node naming: P=strong key, F=weak key, S=strong value, W=weak value, D=soft value
+- Local cache naming, in order: S=strong key, W=weak key, S=strong value, I=weak or soft value,
+  L=removal listener, S=statistics
 - Feature suffixes: A=access-time, W=write-time, R=refresh, M=eviction (local caches),
   MS=unweighted eviction and MW=weighted eviction (nodes)
-- Local caches have the same code for a size or weight bound, so only nodes split it;
-  `BoundedLocalCacheTest.cacheFactory_sizeAndWeight` pins the shared cache type. Async eviction
-  requires mutable node weights even with `maximumSize`; a synchronous singleton weigher omits
-  per-node weight fields. Preserve these accounting requirements when specializing the node
-  generator.
+- `NodeFactory.getClassName` and `LocalCacheFactory.getClassName` rebuild the names at run time, so
+  they must match the generators' encodings. A rename also updates the `reflect-config.json` in
+  `examples/graal-native`
+- The names are internal and may change in any release. Don't keep or shape one for the GraalVM
+  native-image configurations that list it ([ruling](../docs/ruled-out.md#code-generation))
+- Local caches have the same code for a size or weight bound, so only nodes split it.
+  `BoundedLocalCacheTest.cacheFactory_sizeAndWeight` pins the shared cache type and
+  `nodeFactory_sizeAndWeight` which nodes store a weight. Async eviction requires mutable node
+  weights even with `maximumSize`, so a cache type cannot take a size bound to mean unweighted
+  entries; a synchronous singleton weigher omits per-node weight fields. Preserve these accounting
+  requirements when specializing either generator.
 - `Node` has constant getters, no-op setters, and throwing defaults. Match consumer feature
   gates to runtime factory selection and inherited overrides; a missing override can expose a
   silent default as well as an exception. `BoundedLocalCacheTest.node_unsupported` and

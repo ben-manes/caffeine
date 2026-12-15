@@ -44,9 +44,8 @@ final class ResilienceTest {
   /*
    * Synchronous:
    * ------------
-   * A synchronous cache performs the load while holding the hash table's lock, which may block
-   * writes to other entries within the same hash bin. To avoid long hold times, prefer performing
-   * the retry strategy outside of the cache load.
+   * A synchronous load may block writes to other keys in the same hash bin. Retrying outside
+   * the cache lets those writes proceed during the delay between attempts.
    */
 
   @Test
@@ -91,9 +90,9 @@ final class ResilienceTest {
     var result = failsafe.get(context ->
         cache.get(1, key -> { throw new IllegalStateException("failed"); }));
 
-    // Then complete with the fallback
+    // The fallback is outside the cache, so the next request can load the recovered value
     assertThat(result).isEqualTo("fallback");
-    System.out.println("Completed with " + result);
+    assertThat(cache.get(1, key -> "recovered")).isEqualTo("recovered");
   }
 
   @Test
@@ -127,9 +126,8 @@ final class ResilienceTest {
   /*
    * Asynchronous:
    * ------------
-   * An asynchronous cache performs the load within the future's lock after the mapping has been
-   * established. The retry strategy can be performed by the future task without penalizing other
-   * writes, allowing the policy to be placed closer to where the problems might occur.
+   * Callers requesting the same key share the future returned by the asynchronous loader.
+   * Retrying inside the load lets those callers share one sequence of attempts.
    */
 
   @Test
@@ -160,7 +158,7 @@ final class ResilienceTest {
   }
 
   @Test
-  void fallback_async() {
+  void fallback_async() throws Exception {
     AsyncCache<Integer, String> cache = Caffeine.newBuilder().buildAsync();
     var result = cache.get(1, (key, executor) -> {
       // Given the resilience policy
@@ -175,9 +173,12 @@ final class ResilienceTest {
       return failsafe.getAsync(context -> { throw new IllegalStateException("failed"); });
     });
 
-    // Then complete with the fallback
-    assertThat(result.join()).isEqualTo("fallback");
-    System.out.println("Completed with " + result.join());
+    // The loader returned the fallback, so later requests share it until the entry is removed
+    assertThat(result.get(5, TimeUnit.SECONDS)).isEqualTo("fallback");
+    assertThat(cache.get(1, key -> "recovered").get(5, TimeUnit.SECONDS)).isEqualTo("fallback");
+
+    cache.synchronous().invalidate(1);
+    assertThat(cache.get(1, key -> "recovered").get(5, TimeUnit.SECONDS)).isEqualTo("recovered");
   }
 
   @Test

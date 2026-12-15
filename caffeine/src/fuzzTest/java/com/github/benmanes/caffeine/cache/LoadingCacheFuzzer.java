@@ -93,6 +93,7 @@ final class LoadingCacheFuzzer {
     @Nullable String violation;
     @Var int nextValue = 1_000_000;
 
+    @SuppressWarnings("IfChainToSwitch")
     Harness(FuzzedDataProvider data) {
       this.data = data;
       ticker = new AtomicLong(data.consumeLong(0, Long.MAX_VALUE));

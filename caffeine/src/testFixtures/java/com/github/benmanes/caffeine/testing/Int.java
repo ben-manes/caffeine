@@ -19,9 +19,7 @@ import static com.google.common.base.Preconditions.checkArgument;
 import static java.util.Objects.requireNonNull;
 
 import java.io.Serializable;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -29,6 +27,8 @@ import java.util.concurrent.CompletableFuture;
 
 import org.jspecify.annotations.Nullable;
 
+import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 import com.google.errorprone.annotations.Immutable;
 
 /**
@@ -120,11 +120,11 @@ public final class Int implements Serializable {
       case 4: return List.of(valueOf(values[0]), valueOf(values[1]),
           valueOf(values[2]), valueOf(values[3]));
       default:
-        var list = new ArrayList<Int>(values.length);
+        var builder = ImmutableList.<Int>builderWithExpectedSize(values.length);
         for (int value : values) {
-          list.add(valueOf(value));
+          builder.add(valueOf(value));
         }
-        return list;
+        return builder.build();
     }
   }
 
@@ -137,11 +137,11 @@ public final class Int implements Serializable {
       case 4: return Set.of(valueOf(values[0]), valueOf(values[1]),
           valueOf(values[2]), valueOf(values[3]));
       default:
-        var set = new LinkedHashSet<Int>(values.length);
+        var builder = ImmutableSet.<Int>builderWithExpectedSize(values.length);
         for (int value : values) {
-          set.add(valueOf(value));
+          builder.add(valueOf(value));
         }
-        return set;
+        return builder.build();
     }
   }
 

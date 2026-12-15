@@ -1194,8 +1194,9 @@ after a young collection on G1 or Parallel), and the gains were the same with ei
 Moving the six fields into a separate object would cost about 20 bytes, but that object shares its
 line with whatever the collector places beside it, which JOL cannot check. The JDK pads its own
 separate counter objects (`ConcurrentHashMap.CounterCell`, `Striped64.Cell`) for that reason.
-`BoundedLocalCacheTest.evictionFields_ownCacheLines` checks the layout with JOL; only JDK 15 and
-later fill gaps, so only they can fail it.
+`BoundedLocalCacheTest.evictionFields_ownCacheLines` checks with JOL that each cache holds the six
+fields itself and that no other field shares their line. A missing pad fails it on JDK 11 too, but
+a field that fills an alignment gap fails it only on JDK 15 and later.
 
 ## Node State
 

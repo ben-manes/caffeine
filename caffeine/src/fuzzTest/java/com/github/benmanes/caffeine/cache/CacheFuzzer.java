@@ -75,6 +75,7 @@ final class CacheFuzzer {
   }
 
   /** Builds a cache with fuzzed configuration. */
+  @SuppressWarnings("IfChainToSwitch")
   private static Cache<Integer, Integer> buildCache(FuzzedDataProvider data,
       AtomicLong ticker, FailurePlan plan) {
     var builder = Caffeine.newBuilder().ticker(ticker::get).executor(task -> {

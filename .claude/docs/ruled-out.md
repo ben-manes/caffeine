@@ -1342,11 +1342,14 @@ lifecycle handling, incomplete READMEs, extreme inputs, and unused configuration
   simulator classpaths, which Gradle looks up in every repository on a cold cache or once the
   cached version list is a day old. The OSGi tests now download through the mirror, the plugin
   resolves from its POM, the jar resolves through a detached configuration, and `jaxb-runtime` is
-  excluded, since only ehcache's XML configuration uses it. bnd's baseline lookup of the released
-  versions still asks Central on a cold or day-old cache: bnd catches its failure, but Gradle then
-  disables Central for the rest of the build, so a later resolution that needs Central fails with
-  "Repository MavenRepo is disabled due to earlier error". Bring a retry back if that noise
-  returns.
+  excluded, since only ehcache's XML configuration uses it. Qodana's import never used the mirror
+  until its workflow forwarded `CI` into the linter container, which receives none of the runner's
+  environment. bnd creates its `baseline` configuration as consumable, so every resolution that
+  reached a bundle project ran its default dependency, which looks up the released versions in
+  every repository; bnd catches a failed lookup, but Gradle then disables Central for the rest of
+  the build ("Repository MavenRepo is disabled due to earlier error"). The configuration is now
+  resolvable only, so only the `baseline` task, which nothing runs, makes that lookup. Bring a
+  retry back if that noise returns.
 - `rerun-cancelled` re-running a Build job that hit its `timeout-minutes`. Every timeout it has
   re-run was the Fray leg stalling after its tests finished, on a remote build-cache store that
   hung (gradle/gradle#39064, a temporary network problem), and a re-run recovers it. A test hang
@@ -1393,8 +1396,8 @@ lifecycle handling, incomplete READMEs, extreme inputs, and unused configuration
   cancels the test matrix: the Build is red, the outage is temporary, and the next run tests every
   commit pushed during it.
 - The cacheable `jmh` task behind the benchmark gists, `analysis.yml`'s SARIF merge keeping only
-  the first input's `tool`, the `git diff` metadata freshness check missing a deleted or added file,
-  and the opt-in `-Pjfr` profile (JDK 16+ event settings, no declared recording output).
+  the first input's `tool`, the GraalVM job passing with metadata entries that the example no longer
+  needs, and the opt-in `-Pjfr` profile (JDK 16+ event settings, no declared recording output).
 - Moving or deleting an IntelliJ token in `@SuppressWarnings` for an inspection that `qodana.yaml`
   excludes (`ConstantValue`, `DataFlowIssue`, `NullableProblems`), even one that suppresses nothing
   where it sits. Only the IDE reports those inspections, so no build or CI step shows what the
@@ -1421,6 +1424,14 @@ lifecycle handling, incomplete READMEs, extreme inputs, and unused configuration
 - Field declarations and method shapes for evicting caches live in the generators, not in
   `BoundedLocalCache`. Trace a generated field back to its `AddX.java` before drawing a
   conclusion about its type or storage.
+- Keeping generated class names, or the `FACTORY` field, stable for GraalVM native images. Both are
+  internal and Caffeine ships no native-image metadata, so whoever lists them updates the list when
+  taking a new version, and the release notes announce a rename (#2038).
+- A guard in `LocalCacheFactory.newFactory` for images with stale metadata, where GraalVM (through
+  25.6.5.1) can return the parent class's `FACTORY` and silently drop the size bound. The JVM
+  resolves the right field, so the fix is GraalVM's (oracle/graal#14346). Across all 576 builder
+  configurations run with metadata for the old names, only caches with weak or soft references lost
+  the bound, and the collector still reclaims their entries.
 
 ---
 

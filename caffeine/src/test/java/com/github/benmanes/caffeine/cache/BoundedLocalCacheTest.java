@@ -156,6 +156,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.mockito.stubbing.Answer;
 import org.openjdk.jol.info.ClassLayout;
+import org.openjdk.jol.info.FieldLayout;
 
 import com.github.benmanes.caffeine.cache.BoundedLocalCache.Access;
 import com.github.benmanes.caffeine.cache.BoundedLocalCache.BoundedPolicy.FixedExpireAfterWrite;
@@ -3568,7 +3569,7 @@ final class BoundedLocalCacheTest {
   @ParameterizedTest
   @CacheSpec(implementation = Implementation.Caffeine, compute = Compute.SYNC,
       population = Population.EMPTY, maximumSize = Maximum.FULL,
-      weigher = {CacheWeigher.DISABLED, CacheWeigher.TEN}, expiry = CacheExpiry.DISABLED,
+      weigher = CacheWeigher.DISABLED, expiry = CacheExpiry.DISABLED,
       values = {ReferenceType.STRONG, ReferenceType.WEAK}, loader = Loader.NEGATIVE,
       evictionListener = Listener.DISABLED)
   void evictionFields_ownCacheLines(BoundedLocalCache<Int, Int> cache) {
@@ -3578,6 +3579,11 @@ final class BoundedLocalCacheTest {
     var evictionFields = Set.of("maximum", "weightedSize", "windowMaximum",
         "windowWeightedSize", "mainProtectedMaximum", "mainProtectedWeightedSize");
     var layout = ClassLayout.parseClass(cache.getClass());
+
+    // the cache holds the fields itself, as the collector chooses what lies beside another object
+    assertThat(layout.fields().stream().map(FieldLayout::name))
+        .containsAtLeastElementsIn(evictionFields);
+
     for (long address = 0; address < 128; address += 8) {
       var evictionLines = new TreeSet<Long>();
       var otherLines = new TreeSet<Long>();
@@ -8862,6 +8868,26 @@ final class BoundedLocalCacheTest {
 
     var factory2 = NodeFactory.loadFactory(cache.nodeFactory.getClass().getSimpleName());
     assertThat(factory2).isSameInstanceAs(factory1);
+  }
+
+  @Test
+  void nodeFactory_sizeAndWeight() {
+    // an entry stores its weight only if that can differ from one, as an in-flight load's does
+    var sized = Caffeine.newBuilder().maximumSize(10);
+    var weighted = Caffeine.newBuilder().maximumWeight(10).weigher((key, value) -> 5);
+    var singleton = Caffeine.newBuilder().maximumWeight(10).weigher(Weigher.singletonWeigher());
+
+    assertThat(storesWeight(sized, /* isAsync= */ false)).isFalse();
+    assertThat(storesWeight(sized, /* isAsync= */ true)).isTrue();
+    assertThat(storesWeight(weighted, /* isAsync= */ false)).isTrue();
+    assertThat(storesWeight(singleton, /* isAsync= */ false)).isFalse();
+  }
+
+  /** Returns if the cache's entries hold the weight they are given, rather than always one. */
+  private static boolean storesWeight(Caffeine<Object, Object> builder, boolean isAsync) {
+    var node = NodeFactory.newFactory(builder, isAsync).newNode(new Object(), new Object(),
+        /* valueReferenceQueue= */ null, /* weight= */ 5, /* now= */ 0);
+    return (node.getWeight() == 5);
   }
 
   @Test

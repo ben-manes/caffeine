@@ -1,47 +1,50 @@
-[Failsafe's][failsafe] retry, timeout, and fallback strategies can be used to make the cache
-operations resilient to intermittent failures.
+[Failsafe][failsafe] can retry a failed cache load, limit how long it runs, or provide a fallback.
+The examples below use a `String load(int key)` method that calls a remote service.
 
 ### Retry
-A [retry policy][retry] will retry failed executions a certain number of times, with an optional
-delay between attempts.
+This [retry policy][retry] allows up to three attempts, one second apart.
 
 ```java
-var retryPolicy = RetryPolicy.builder()
+var retryPolicy = RetryPolicy.<String>builder()
     .withDelay(Duration.ofSeconds(1))
     .withMaxAttempts(3)
     .build();
-var failsafe = Failsafe.with(retryPolicy);
+var retry = Failsafe.with(retryPolicy);
 
-// Retry outside of the cache loader for synchronous calls
-Cache<K, V> cache = Caffeine.newBuilder().build();
-failsafe.get(() -> cache.get(key, key -> /* intermittent failures */ ));
+// Retry outside the cache so other writes can proceed between attempts
+Cache<Integer, String> cache = Caffeine.newBuilder().build();
+retry.get(() -> cache.get(1, this::load));
 
-// Optionally, retry inside the cache load for asynchronous calls
-AsyncCache<K, V> asyncCache = Caffeine.newBuilder().buildAsync();
-asyncCache.get(key, (key, executor) -> failsafe.getAsync(() -> /* intermittent failure */ ));
+// Retry inside the asynchronous load so callers share the same attempts
+AsyncCache<Integer, String> asyncCache = Caffeine.newBuilder().buildAsync();
+asyncCache.get(1, (key, executor) -> retry.getAsync(() -> load(key)));
 ```
 
 ### Timeout
-A [timeout policy][timeout] will cancel the execution if it takes too long to complete.
+Apply a [timeout][timeout] around the retry policy to give all attempts a shared time limit.
 
 ```java
-var timeout = Timeout.builder(Duration.ofSeconds(10)).withInterrupt().build();
-var failsafe = Failsafe.with(timeout, retryPolicy);
-
-Cache<K, V> cache = Caffeine.newBuilder().build();
-failsafe.get(() -> cache.get(key, key -> /* timeout */ ));
+var timeout = Timeout.<String>builder(Duration.ofSeconds(10)).withInterrupt().build();
+Failsafe.with(timeout, retryPolicy).get(() -> cache.get(2, this::load));
 ```
 
 ### Fallback
-A [fallback policy][fallback] will provide an alternative result for a failed execution.
+A [fallback policy][fallback] supplies a value when the retries fail. For both synchronous and
+asynchronous caches, a fallback applied outside `get` serves only the caller. A fallback returned
+by the loader becomes the cached value.
 
 ```java
-var fallback = Fallback.of(/* fallback */);
-var failsafe = Failsafe.with(fallback, timeout, retryPolicy);
+var failsafe = Failsafe.with(Fallback.of("fallback"), retryPolicy);
 
-Cache<K, V> cache = Caffeine.newBuilder().build();
-failsafe.get(() -> cache.get(key, key -> /* failure */ ));
+// The next request can try the service again
+failsafe.get(() -> cache.get(3, this::load));
+
+// Later requests for this key reuse the fallback
+asyncCache.get(3, (key, executor) -> failsafe.getAsync(() -> load(key)));
 ```
+
+Even after the service recovers, `asyncCache` keeps returning `"fallback"` until the entry is
+replaced or removed. Set an expiration time to limit how long callers share a fallback.
 
 [failsafe]: https://failsafe.dev
 [retry]: https://failsafe.dev/retry

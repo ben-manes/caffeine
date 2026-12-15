@@ -112,8 +112,10 @@ jobs:
           arguments: >
             --project-dir examples/graal-native -Pagent -PSNAPSHOT run
             metadataCopy --task run --dir src/main/resources/META-INF/native-image
-      - name: Graal Native Image (Metadata)
-        run: git diff --exit-code -- examples/graal-native/src/main/resources/META-INF/native-image
+      # The agent's copy would hide an entry that is missing from the committed metadata
+      - name: Graal Native Image (Restore)
+        working-directory: examples/graal-native/src/main/resources/META-INF/native-image
+        run: git restore . && git clean -fd
       - name: Graal Native Image (Run)
         uses: $/.github/actions/run-gradle
         with:

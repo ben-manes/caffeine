@@ -98,6 +98,10 @@ tasks.named("assemble") {
   dependsOn(tasks.withType<JavaCompile>())
 }
 
+configurations.named("baseline") {
+  isCanBeConsumed = false
+}
+
 tasks.named<Jar>("jar").configure {
   inputs.property("version", project.version.toString())
   outputs.cacheIf { true }

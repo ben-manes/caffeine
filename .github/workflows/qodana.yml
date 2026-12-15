@@ -8,9 +8,6 @@ on:
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
-env:
-  DEVELOCITY_ACCESS_KEY: ${{ secrets.DEVELOCITY_ACCESS_KEY }}
-  JAVA_VERSION: 27
 
 jobs:
   qodana:
@@ -63,11 +60,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Build
-        uses: $/.github/actions/run-gradle
-        with:
-          java: ${{ env.JAVA_VERSION }}
-          cache-encryption-key: ${{ secrets.GRADLE_ENCRYPTION_KEY }}
       - name: Qodana - Code Inspection
         uses: JetBrains/qodana-action@ebc36052f1e11cb3d0c02c2de950d70d538d9e30 # v2026.3.2
         env:
@@ -77,7 +69,8 @@ jobs:
           use-caches: false
           upload-result: true
           github-token: ${{ secrets.GITHUB_TOKEN }}
+          env-vars-to-linter: CI,ORG_GRADLE_PROJECT_lint
       - name: Upload SARIF file for GitHub Advanced Security Dashboard
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: ${{ runner.temp }}/qodana/results/qodana.sarif.json

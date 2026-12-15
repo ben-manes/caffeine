@@ -25,3 +25,11 @@ jobs and separate-root examples may need extra dependency downloads on each run.
 job on an older commit can therefore displace the current compile cache in fallback
 selection. Keep cache writes in the dependency warm-up jobs. This setting controls
 GitHub Actions cache persistence, not Develocity's remote task-output cache.
+
+## Qodana
+
+The Qodana CLI runs the linter in a container that receives none of the runner's environment and
+mounts only the checkout and Qodana's own cache and results directories. A step's `env:` reaches
+only the CLI, so the action's `env-vars-to-linter` names what the container's Gradle import must
+see: `CI`, which adds the Maven Central mirror, and `ORG_GRADLE_PROJECT_lint`. A JDK or Gradle home
+set up on the runner goes unused.
