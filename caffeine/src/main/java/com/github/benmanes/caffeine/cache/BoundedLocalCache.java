@@ -692,6 +692,25 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     }
   }
 
+  /** Updates the total weighted size. */
+  @GuardedBy("evictionLock")
+  void applyWeightDelta(int delta) {
+    long size = weightedSize() + delta;
+    setWeightedSize(size);
+
+    long maximum = maximum();
+    if (size >= (maximum >>> 1)) {
+      if (size > MAXIMUM_CAPACITY) {
+        evictEntries(expirationTicker().read());
+      } else {
+        // Lazily initialize when close to the maximum
+        long capacity = isWeighted() ? data.mappingCount() : maximum;
+        frequencySketch().ensureCapacity(capacity);
+        recordReads();
+      }
+    }
+  }
+
   /** Evicts entries if the cache exceeds the maximum. */
   @GuardedBy("evictionLock")
   void evictEntries(long now) {
@@ -2068,22 +2087,9 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     @GuardedBy("evictionLock")
     public void run() {
       if (evicts()) {
-        setWeightedSize(weightedSize() + weight);
         setWindowWeightedSize(windowWeightedSize() + weight);
         node.setPolicyWeight(node.getPolicyWeight() + weight);
-
-        long maximum = maximum();
-        if (weightedSize() >= (maximum >>> 1)) {
-          if (weightedSize() > MAXIMUM_CAPACITY) {
-            evictEntries(expirationTicker().read());
-          } else {
-            // Lazily initialize when close to the maximum
-            long capacity = isWeighted() ? data.mappingCount() : maximum;
-            frequencySketch().ensureCapacity(capacity);
-            recordReads();
-          }
-        }
-
+        applyWeightDelta(weight);
         climber().recordMiss();
       }
 
@@ -2164,8 +2170,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
         if (access.recordsMiss()) {
           climber().recordMiss();
         }
-        long oldWeightedSize = node.getPolicyWeight();
-        node.setPolicyWeight(oldWeightedSize + weightDifference);
+        node.setPolicyWeight(node.getPolicyWeight() + weightDifference);
         if (node.inWindow()) {
           setWindowWeightedSize(windowWeightedSize() + weightDifference);
           if (node.getPolicyWeight() > maximum()) {
@@ -2190,10 +2195,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
           }
         }
 
-        setWeightedSize(weightedSize() + weightDifference);
-        if (weightedSize() > MAXIMUM_CAPACITY) {
-          evictEntries(expirationTicker().read());
-        }
+        applyWeightDelta(weightDifference);
       } else if (expiresAfterAccess()) {
         onAccess(node, access);
       }

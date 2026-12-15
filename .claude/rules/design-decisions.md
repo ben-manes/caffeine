@@ -47,11 +47,11 @@ For adjudication, also read your module's section of [ruled-out](../docs/ruled-o
   returns `FULL` to request a drain; it does not search other stripes. A thread's starting
   stripe is fixed because the JDK's mutable thread probe is inaccessible.
 - A fastpath cache starts with the disabled read buffer, and `recordReads()` swaps in a real
-  one at every sketch-initialization site (`AddTask`, `setMaximumSize`, the presized generated
-  constructor). Do not restore a sketch check on the hit path: it loads the cache line that
-  `size` dirties. A test that initializes the sketch directly must call `recordReads()` too.
-  Keep `readBuffer` volatile: a plain swap is safe only while a new buffer's constructor
-  writes nothing, and race detectors flag it.
+  one at every sketch-initialization site (`AddTask`, `UpdateTask`, `setMaximumSize` and the
+  presized generated constructor). Keep the sketch check off the hit path because it loads the
+  cache line that `size` dirties. A test that initializes the sketch directly must call
+  `recordReads()` too. Keep `readBuffer` volatile because a plain swap is safe only while a new
+  buffer's constructor writes nothing, and race detectors flag it.
 - The maximums and weighted sizes are padded from the fields that a hit loads
   (`AddMaximum.supertypes`): 120 bytes before the class that adds them, and 120 more before its
   expiring and refreshing subclasses, whose ticker and durations would otherwise follow them.

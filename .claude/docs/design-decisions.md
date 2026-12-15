@@ -205,9 +205,9 @@ halved until `++size` climbs back — restoring exactly the old-size cadence the
 and doing it for roughly `4 × tableLength` additions across successive resets. Measured
 (2026-08-07, `/audit-arithmetic`): a 64K-entry cache shrunk to 256 lands at `size = −62,579`,
 about 25 sample periods, and recovery is driven only by *novel* traffic — 1M requests against
-saturated counters advanced it by 932. Reachable with no `Policy` call: a weighted cache retracks
-on every addition, so updating resident entries to heavy weights collapses the entry count
-(200,000 → 20 measured) and drives it. During the stall `admit()` degrades to tie-breaking, so a
+saturated counters advanced it by 932. Replacing entries with heavier values can collapse the
+entry count (200,000 → 20 measured) without a `Policy` call. At or above half capacity, additions
+and updates retrack that count. During the stall `admit()` degrades to tie-breaking, so a
 post-shrink working set cannot displace stale survivors. The clamp is inert whenever the table
 matches the maximum, so it costs nothing on the normal path. Don't remove either half. Pinned by
 `FrequencySketchTest.ensureCapacity_shrink_denseTable_agesOnSchedule` — note its neighbour
@@ -219,7 +219,7 @@ shrink, an 8 MiB table took 1.94 ms under `evictionLock`, about 194 ns per incre
 against 0.19 ns when table and maximum match. Cost scales with peak/current ratio: a 10× swing
 was negligible, while ~1000× was visible. This is reachable through unweighted
 `Policy.Eviction.setMaximum` as well as weighted retracking. Hysteretic shrinking was declined
-because it conflicts with per-addition weighted retracking and loses the admission history.
+because it conflicts with weighted retracking and loses the admission history.
 
 The large-cache **sample period is `SAMPLE_MULTIPLIER × maximum` (4×), decoupled from the
 frequency sketch's own 10× reset** (they use separate counters — `sample.hits`/`sample.misses`
@@ -1138,11 +1138,23 @@ written in exactly one place, the value-checked `casDrainStatus(PROCESSING_TO_ID
 
 **Read recording starts with the frequency sketch.** A fastpath cache (bounded, strong keys and
 values, no access expiration) starts with the disabled read buffer, so its reads skip the eviction
-policy until the sketch is initialized: at half occupancy, when presized by `initialCapacity`, or
-when `setMaximum` makes the cache half full. Each of those sites calls `recordReads()`, which swaps
+policy until the sketch is initialized at half occupancy, when presized by `initialCapacity`, or
+when `setMaximum` makes a size-bounded cache half full. Each site calls `recordReads()`, which swaps
 in a `BoundedBuffer` under the eviction lock. A test that initializes the sketch directly must call
-`recordReads()` as well; `BoundedLocalCacheTest.fastpath`, `fastpath_presized` and
-`fastpath_setMaximum` pin the three sites.
+`recordReads()` as well. `BoundedLocalCacheTest.fastpath`, `fastpath_presized` and
+`fastpath_setMaximum` cover insertion, presizing and resizing.
+
+`AddTask` and `UpdateTask` both check capacity after applying the weight. An async bulk load can
+insert every key at weight zero and fill the cache entirely through completions, which add weight
+without recording hits. A synchronous cache can fill by replacing entries with heavier values.
+Waiting for the next insertion loses the intervening reads if recording is disabled or if growing
+the table clears its counters. `EvictionTest.evict_asyncBulk` and `evict_weighted_updates` check
+which entry survives the first eviction.
+
+A weighted `setMaximum` can leave the cache above half capacity with an absent or undersized
+sketch. Even an update that reduces the weight can leave it above that threshold. Sizing by
+entry count costs a `data.mappingCount()` on each such task.
+`BoundedLocalCacheTest.frequencySketch_weightedUpdateAfterShrink` covers both cases.
 
 `readBuffer` is volatile, so the swap is a safe publication. A plain field is also safe: a new
 buffer's constructor writes nothing, and JLS §17.4.4 makes default values visible to every thread.

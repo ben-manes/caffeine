@@ -2650,12 +2650,68 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
+  @CacheSpec(population = Population.EMPTY, maximumSize = Maximum.UNREACHABLE,
+      initialCapacity = {InitialCapacity.DEFAULT, InitialCapacity.FULL},
+      weigher = CacheWeigher.DISABLED, keys = ReferenceType.STRONG,
+      expireAfterAccess = Expire.DISABLED, expireAfterWrite = Expire.DISABLED,
+      expiry = CacheExpiry.DISABLED)
+  void frequencySketch_asyncCompletion(AsyncCache<Int, Int> cache,
+      CacheContext context, Eviction<Int, Int> eviction) {
+    var localCache = asBoundedLocalCache(cache);
+    var sketch = localCache.frequencySketch();
+    eviction.setMaximum(512);
+    for (int i = 1; i < 256; i++) {
+      cache.put(Int.valueOf(i), Int.futureOf(i));
+    }
+    var future = new CompletableFuture<Int>();
+    cache.put(context.absentKey(), future);
+    if (context.initialCapacity() == InitialCapacity.DEFAULT) {
+      assertThat(sketch.isNotInitialized()).isTrue();
+    } else {
+      assertThat(sketch.table).hasLength(FrequencySketch.MIN_SKETCH_SIZE);
+    }
+
+    // The completion reaches half capacity without counting as a hit
+    future.complete(context.absentValue());
+    assertThat(sketch.table).hasLength(512);
+    assertThat(sketch.size).isEqualTo(0);
+    assertThat(localCache.climber().sample.hits).isEqualTo(0);
+
+    assertThat(cache.getIfPresent(context.absentKey())).isSameInstanceAs(future);
+    localCache.cleanUp();
+    assertThat(sketch.frequency(context.absentKey())).isEqualTo(1);
+  }
+
+  @ParameterizedTest
+  @CacheSpec(compute = Compute.SYNC, population = Population.EMPTY,
+      initialCapacity = {InitialCapacity.DEFAULT, InitialCapacity.FULL},
+      maximumSize = Maximum.UNREACHABLE, weigher = CacheWeigher.VALUE,
+      keys = ReferenceType.STRONG, values = ReferenceType.STRONG)
+  void frequencySketch_weightedUpdateAfterShrink(BoundedLocalCache<Int, Int> cache,
+      CacheContext context, Eviction<Int, Int> eviction) {
+    var sketch = cache.frequencySketch();
+    for (int i = 0; i < 300; i++) {
+      assertThat(cache.put(Int.valueOf(i), Int.valueOf(2))).isNull();
+    }
+    eviction.setMaximum(1_024);
+    if (context.initialCapacity() == InitialCapacity.DEFAULT) {
+      assertThat(sketch.isNotInitialized()).isTrue();
+    } else {
+      assertThat(sketch.table).hasLength(FrequencySketch.MIN_SKETCH_SIZE);
+    }
+
+    // The weight drops from 600 to 599, still above half. The sketch tracks the 300 entries.
+    assertThat(cache.put(Int.valueOf(0), Int.valueOf(1))).isEqualTo(2);
+    assertThat(sketch.table).hasLength(512);
+    assertThat(sketch.sampleSize).isEqualTo(3_000);
+  }
+
+  @ParameterizedTest
   @CacheSpec(compute = Compute.SYNC, population = Population.FULL,
       maximumSize = Maximum.FULL, weigher = {CacheWeigher.DISABLED, CacheWeigher.TEN})
   void frequencySketch_sampleIsEntryDenominated(BoundedLocalCache<Int, Int> cache) {
-    // The add task lazily initializes the sketch with the entry count. A weighted cache passes
-    // its mapping count, not the weight-denominated maximum, so the mean entry weight cannot
-    // inflate the aging period (and this is the only path that retracks a weighted shrink)
+    // A weighted cache sizes the sketch by mapping count so that heavier entries do not
+    // inflate the aging period
     cache.maintenance(/* ignored */ null);
     assertThat(cache.frequencySketch().sampleSize)
         .isEqualTo(10 * FrequencySketch.MIN_SKETCH_SIZE);

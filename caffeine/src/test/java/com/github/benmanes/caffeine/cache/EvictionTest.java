@@ -257,6 +257,36 @@ final class EvictionTest {
 
   @ParameterizedTest
   @CacheSpec(population = Population.EMPTY, maximumSize = Maximum.TEN,
+      keys = ReferenceType.STRONG, weigher = CacheWeigher.DISABLED, loader = Loader.BULK_IDENTITY)
+  void evict_asyncBulk(AsyncLoadingCache<Int, Int> cache) {
+    // The bulk load installs every entry at zero weight before completing any of them
+    var keys = Int.listOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
+    assertThat(cache.getAll(keys).join()).hasSize(10);
+
+    makeHot(cache.synchronous(), Int.valueOf(10));
+    cache.put(Int.valueOf(11), Int.futureOf(11));
+    assertThat(cache).containsKey(Int.valueOf(10));
+    assertThat(cache).doesNotContainKey(Int.valueOf(1));
+  }
+
+  @ParameterizedTest
+  @CacheSpec(implementation = Implementation.Caffeine, compute = Compute.SYNC,
+      population = Population.EMPTY, maximumSize = Maximum.TEN, weigher = CacheWeigher.VALUE,
+      keys = ReferenceType.STRONG, values = ReferenceType.STRONG)
+  void evict_weighted_updates(Cache<Int, Int> cache, Eviction<Int, Int> eviction) {
+    eviction.setMaximum(2);
+    cache.putAll(Int.mapOf(1, 0, 2, 0, 3, 0));
+    cache.put(Int.valueOf(1), Int.valueOf(1));
+    cache.put(Int.valueOf(2), Int.valueOf(1));
+
+    makeHot(cache, Int.valueOf(2));
+    cache.put(Int.valueOf(3), Int.valueOf(1));
+    assertThat(cache).containsKey(Int.valueOf(2));
+    assertThat(cache).doesNotContainKey(Int.valueOf(1));
+  }
+
+  @ParameterizedTest
+  @CacheSpec(population = Population.EMPTY, maximumSize = Maximum.TEN,
       weigher = CacheWeigher.VALUE, removalListener = Listener.CONSUMING)
   void evict_weighted_async(AsyncCache<Int, Int> cache, CacheContext context) {
     var ready = new AtomicBoolean();
