@@ -64,8 +64,7 @@ public final class LocalCacheFactoryGenerator {
           .put(Feature.INFIRM_VALUES, "I")
           .put(Feature.LISTENING, "L")
           .put(Feature.STATS, "S")
-          .put(Feature.MAXIMUM_SIZE, "MS")
-          .put(Feature.MAXIMUM_WEIGHT, "MW")
+          .put(Feature.MAXIMUM, "M")
           .put(Feature.EXPIRE_ACCESS, "A")
           .put(Feature.EXPIRE_WRITE, "W")
           .put(Feature.REFRESH_WRITE, "R")
@@ -78,7 +77,7 @@ public final class LocalCacheFactoryGenerator {
     // The matrix dimensions in canonical naming order for matching to class names
     dimensions = ImmutableList.of(oneOf(Feature.STRONG_KEYS, Feature.WEAK_KEYS),
         oneOf(Feature.STRONG_VALUES, Feature.INFIRM_VALUES), optional(Feature.LISTENING),
-        optional(Feature.STATS), optional(Feature.MAXIMUM_SIZE, Feature.MAXIMUM_WEIGHT),
+        optional(Feature.STATS), optional(Feature.MAXIMUM),
         optional(Feature.EXPIRE_ACCESS), optional(Feature.EXPIRE_WRITE),
         optional(Feature.REFRESH_WRITE));
     rules = ImmutableList.of(new AddSubtype(), new AddConstructor(), new AddKeyValueStrength(),

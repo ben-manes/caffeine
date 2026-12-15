@@ -39,6 +39,8 @@ public enum Feature {
   EXPIRE_WRITE,
   REFRESH_WRITE,
 
+  // local caches use MAXIMUM; nodes split it by whether they hold a weight
+  MAXIMUM,
   MAXIMUM_SIZE,
   MAXIMUM_WEIGHT,
 
@@ -54,14 +56,11 @@ public enum Feature {
   }
 
   public static boolean usesAccessOrderWindowDeque(Set<Feature> features) {
-    return features.contains(Feature.MAXIMUM_SIZE)
-        || features.contains(Feature.MAXIMUM_WEIGHT)
-        || features.contains(Feature.EXPIRE_ACCESS);
+    return usesMaximum(features) || features.contains(Feature.EXPIRE_ACCESS);
   }
 
   public static boolean usesAccessOrderMainDeque(Set<Feature> features) {
-    return features.contains(Feature.MAXIMUM_SIZE)
-        || features.contains(Feature.MAXIMUM_WEIGHT);
+    return usesMaximum(features);
   }
 
   public static boolean useWriteTime(Set<Feature> features) {
@@ -81,7 +80,8 @@ public enum Feature {
   }
 
   public static boolean usesMaximum(Set<Feature> features) {
-    return features.contains(Feature.MAXIMUM_SIZE)
+    return features.contains(Feature.MAXIMUM)
+        || features.contains(Feature.MAXIMUM_SIZE)
         || features.contains(Feature.MAXIMUM_WEIGHT);
   }
 

@@ -6500,7 +6500,7 @@ final class BoundedLocalCacheTest {
         .initialCapacity(100)
         .maximumSize(100);
     var calls = new int[1];
-    var cache = new SSMS<>(builder, /* cacheLoader= */ Mockito.mock(), /* isAsync= */ false) {
+    var cache = new SSM<>(builder, /* cacheLoader= */ Mockito.mock(), /* isAsync= */ false) {
       @Override boolean admit(Object candidateKeyRef, Object victimKeyRef) {
         calls[0]++;
         assertThat(victimKeyRef).isInstanceOf(Int.class);
@@ -6522,7 +6522,7 @@ final class BoundedLocalCacheTest {
         .maximumSize(100)
         .weakKeys();
     var calls = new int[1];
-    var cache = new WSMS<>(builder, /* cacheLoader= */ Mockito.mock(), /* isAsync= */ false) {
+    var cache = new WSM<>(builder, /* cacheLoader= */ Mockito.mock(), /* isAsync= */ false) {
       @Override boolean admit(Object candidateKeyRef, Object victimKeyRef) {
         calls[0]++;
         assertThat(victimKeyRef).isInstanceOf(InternalReference.class);
@@ -8820,6 +8820,19 @@ final class BoundedLocalCacheTest {
     var c2 = staticFactory.newInstance(
         context.caffeine(), /* cacheLoader= */ null, context.isAsync());
     assertThat(c1.getClass()).isEqualTo(c2.getClass());
+  }
+
+  @Test
+  void cacheFactory_sizeAndWeight() {
+    // a size and a weight bound share the cache type, as only their node layouts differ
+    var sized = Caffeine.newBuilder().maximumSize(10);
+    var weighted = Caffeine.newBuilder()
+        .maximumWeight(10).weigher((Int key, Int value) -> value.intValue());
+    var bySize = LocalCacheFactory.newBoundedLocalCache(
+        sized, /* cacheLoader= */ null, /* isAsync= */ false);
+    var byWeight = LocalCacheFactory.newBoundedLocalCache(
+        weighted, /* cacheLoader= */ null, /* isAsync= */ false);
+    assertThat(byWeight.getClass()).isEqualTo(bySize.getClass());
   }
 
   @Test

@@ -81,11 +81,6 @@ interface LocalCacheFactory {
     }
     if (builder.evicts()) {
       className.append('M');
-      if (builder.isWeighted()) {
-        className.append('W');
-      } else {
-        className.append('S');
-      }
     }
     if (builder.expiresAfterAccess() || builder.expiresVariable()) {
       className.append('A');

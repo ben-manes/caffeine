@@ -82,7 +82,7 @@ on `containsAll([null])` was empirically wrong — both CHM *and* Guava return f
 NPE'd; and the CHMv8 `entrySet().add` history was non-obvious):
 
 - Classpath: the **built jar** `caffeine/build/libs/caffeine-*.jar` (it has the generated
-  node classes like `SSMS`; `build/classes/java/main` does NOT → factory reflection throws),
+  node classes like `PSMS`; `build/classes/java/main` does NOT → factory reflection throws),
   plus real guava from `~/.gradle/caches/**/guava-*.jar`. The `CaffeinatedGuava` facade is a
   third jar, `guava/build/libs/guava-<caffeine version>.jar`, named like Guava's; without it a
   "Guava" column built from `CacheBuilder` measures the reference the facade copies, not the
