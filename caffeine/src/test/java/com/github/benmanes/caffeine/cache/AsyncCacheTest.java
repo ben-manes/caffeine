@@ -159,6 +159,12 @@ final class AsyncCacheTest {
     assertThrows(NullPointerException.class, () -> cache.get(context.absentKey(), nullFunction()));
   }
 
+  @ParameterizedTest
+  @CacheSpec(population = { Population.SINGLETON, Population.PARTIAL, Population.FULL })
+  void getFunc_present_nullLoader(AsyncCache<Int, Int> cache, CacheContext context) {
+    assertThrows(NullPointerException.class, () -> cache.get(context.firstKey(), nullFunction()));
+  }
+
   @CacheSpec
   @ParameterizedTest
   void getFunc_nullKeyAndLoader(AsyncCache<Int, Int> cache) {
@@ -2120,16 +2126,16 @@ final class AsyncCacheTest {
   @CacheSpec(population = Population.EMPTY)
   void handleCompletion_completedWrite_obtrudedNull(
       AsyncCache<Int, Int> cache, CacheContext context) {
-    CompletableFuture<@Nullable Int> future = Mockito.spy();
-    ArgumentCaptor<BiConsumer<@Nullable Int, @Nullable Throwable>> captor =
-        ArgumentCaptor.captor();
-    doReturn(future).when(future).whenComplete(captor.capture());
+    // the write observes a completed value, so a result changed during it is not a load failure
+    var future = new CompletableFuture<@Nullable Int>() {
+      @Override public @Nullable Int join() {
+        var value = super.join();
+        obtrudeValue(null);
+        return value;
+      }
+    };
     future.complete(context.absentValue());
     cache.put(context.absentKey(), future);
-
-    // the write stored a completed value, so a result changed afterwards is not a load failure
-    future.obtrudeValue(null);
-    captor.getValue().accept(null, /* error */ null);
 
     assertThat(context).stats().hits(0).misses(0).success(0).failures(0);
     assertThat(cache).doesNotContainKey(context.absentKey());
@@ -2140,15 +2146,18 @@ final class AsyncCacheTest {
   @CacheSpec(population = Population.EMPTY)
   void handleCompletion_completedWrite_brokenFuture(
       AsyncCache<Int, Int> cache, CacheContext context) {
-    CompletableFuture<Int> future = Mockito.spy();
-    ArgumentCaptor<BiConsumer<@Nullable Int, @Nullable Throwable>> captor =
-        ArgumentCaptor.captor();
-    doReturn(future).when(future).whenComplete(captor.capture());
+    // reports a failure after the write observes the value, but completes its dependents with it
+    var future = new CompletableFuture<Int>() {
+      boolean broken;
+
+      @Override public boolean isCompletedExceptionally() {
+        boolean failed = broken;
+        broken = true;
+        return failed;
+      }
+    };
     future.complete(context.absentValue());
     cache.put(context.absentKey(), future);
-
-    future.obtrudeException(new IllegalStateException());
-    captor.getValue().accept(context.absentValue(), /* error */ null);
 
     assertThat(context).stats().hits(0).misses(0).success(0).failures(0);
     assertThat(cache).doesNotContainKey(context.absentKey());

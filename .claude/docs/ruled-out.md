@@ -341,6 +341,15 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
   `pacer_notForkJoinTask` pin the type on both paths. Reopen only for a design that never hands the
   same object to the executor twice; an upstream fix does not reopen it while older JDKs are
   supported. Details in [Known JDK Interactions](design-decisions.md#known-jdk-interactions).
+- **Reshaping `hasExpired` and `afterRead` when C2 compiles `getIfPresent` during the initial fill.**
+  If fewer than a quarter of reads hit at compilation, C2 (JDK 18 and later) can leave both calls
+  out of line even after the hit rate rises. Forcing the whole call chain inline saved 2.1 to 2.6 ns
+  per hit on a quarter-full size-bounded cache (JDK 27 and 29 EA). Splitting the methods saved at
+  most 0.3 ns because C2 then refused their callees. Testing `expires()` in the caller saved 1.2 ns
+  there and nothing measurable on a full cache with the default executor. As a proxy for the
+  profile at compilation, an unbounded cache hit on fewer than a quarter of the first 5,000 requests
+  in 2 of 24 application traces and 168 of 191 block-storage traces. Reopen for an application
+  that shows the same refusals and a measurable gain from a source change.
 
 ---
 
@@ -827,7 +836,7 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
 - A user-initiated `LocalLoadingCache.refresh` lacking the `getWriteTime() == writeTime` ABA
   guard.
 - `RefreshOperation.registration` replaced by comparing `register()`'s result with a placeholder
-  allocated before the compute, as the async view and `refreshIfNeeded` do. The field tells a
+  allocated before the compute, as the async view and `tryRefresh` do. The field tells a
   refresh's own registration from one it joins, which the placeholder's owner thread cannot, since
   a recursive refresh is returned its own thread's placeholder. The identity form allocates a
   placeholder on every coalescing call (32 bytes), against the field's retaining one owner `Thread`
@@ -849,6 +858,9 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
   new deadline. Only a move within the tolerance skips the task, and the old bucket's sweep then
   reschedules or removes the entry.
 - Refresh only triggering on access, and returning the stale value rather than the fresh one.
+- Installing a reload that completes after its entry expired, or serving the expired value until it
+  completes. The key would return after a caller had seen it absent, and `reload` may return the old
+  value it was given (Ben, 2026-12-16); see [refresh](design-decisions.md#refresh).
 - A read whose reload completes inline but outlasts the entry returning the old value and
   dropping the reload, where native Guava returns the reload, and `getAllPresent` returning a
   later key that expired during an earlier key's inline reload. Each value was live at its
@@ -1100,9 +1112,12 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
 - `asMap().putIfAbsent` and `computeIfAbsent` returning an existing value without read expiry when
   they waited on a load or found the value after their first lookup missed. See
   [async synchronous view](design-decisions.md#async-synchronous-view).
-- `AsyncCache.get(K, Function)` allocating its function adapter on a hit (16 B) once misses share
-  the compiled profile. Avoiding it takes a second hit probe ahead of the one in
-  `get(K, BiFunction)`, which a lambda allocation does not justify.
+- Adding a second lookup to avoid the `AsyncCache.get(K, Function)` adapter. Both overloads
+  share one initial lookup in `getIfPresentForLoad`. Construct the adapter only on a miss
+  before calling `doGet`. With the adapter ahead of the lookup, C2 eliminated its allocation
+  only while the profile held no miss, and retained 16 bytes on every hit after one miss in
+  100,000 calls. Keep argument validation before the lookup and leave miss accounting to the
+  atomic computation.
 - `synchronous().get(k, fn)` surfacing the cause of a `CompletionException` that the function threw
   itself, where the synchronous cache rethrows it unchanged. `supplyAsync` stores a thrown
   `CompletionException` as the wrapper it would otherwise add, so `resolve` cannot tell them apart.

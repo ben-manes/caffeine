@@ -82,8 +82,9 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
   @Override
   default CompletableFuture<V> get(K key, Function<? super K, ? extends V> mappingFunction) {
     requireNonNull(mappingFunction);
-    return get(key, (k, executor) -> CompletableFuture.supplyAsync(
-        () -> mappingFunction.apply(k), executor));
+    var present = getIfPresentForLoad(key, /* recordStats= */ true);
+    return (present != null) ? present : doGet(key, (k, executor) -> CompletableFuture.supplyAsync(
+        () -> mappingFunction.apply(k), executor), /* recordStats= */ true);
   }
 
   @Override
@@ -95,14 +96,22 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
 
   default CompletableFuture<V> get(K key, BiFunction<? super K, ? super Executor,
       ? extends CompletableFuture<? extends V>> mappingFunction, boolean recordStats) {
-    CompletableFuture<V> present = cache().getIfPresent(key, /* recordStats= */ false);
-    if (present != null) {
-      if (recordStats) {
-        cache().statsCounter().recordHits(1);
-      }
-      return present;
-    }
+    var present = getIfPresentForLoad(key, recordStats);
+    return (present != null) ? present : doGet(key, mappingFunction, recordStats);
+  }
 
+  /** Records a hit on the initial lookup. The atomic computation accounts for a miss. */
+  private @Nullable CompletableFuture<V> getIfPresentForLoad(K key, boolean recordStats) {
+    var present = cache().getIfPresent(key, /* recordStats= */ false);
+    if ((present != null) && recordStats) {
+      cache().statsCounter().recordHits(1);
+    }
+    return present;
+  }
+
+  /** Computes a value after the initial lookup missed. */
+  private CompletableFuture<V> doGet(K key, BiFunction<? super K, ? super Executor,
+      ? extends CompletableFuture<? extends V>> mappingFunction, boolean recordStats) {
     var deferred = new boolean[1];
     long startTime = cache().statsTicker().read();
     @SuppressWarnings({"rawtypes", "unchecked"})
@@ -243,6 +252,9 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
   default void handleCompletion(K key, CompletableFuture<? extends @Nullable V> valueFuture,
       long startTime, boolean deferred, boolean computed) {
     boolean recordLoad = computed || deferred;
+    if (!recordLoad && Async.isReady(valueFuture)) {
+      return;
+    }
     valueFuture.whenComplete((value, error) -> {
       long loadTime = cache().statsTicker().read() - startTime;
       if (value == null) {
@@ -550,6 +562,12 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
     @Override public CompletableFuture<V> computeIfAbsent(K key,
         Function<? super K, ? extends @Nullable CompletableFuture<V>> mappingFunction) {
       requireNonNull(mappingFunction);
+      var present = asyncCache.getIfPresentForLoad(key, /* recordStats= */ true);
+      return (present != null) ? present : doComputeIfAbsent(key, mappingFunction);
+    }
+    /** Computes a value after the initial lookup missed. */
+    private CompletableFuture<V> doComputeIfAbsent(K key,
+        Function<? super K, ? extends @Nullable CompletableFuture<V>> mappingFunction) {
       var deferred = new boolean[1];
       @SuppressWarnings({"rawtypes", "unchecked"})
       @Nullable CompletableFuture<V>[] result = new CompletableFuture[1];

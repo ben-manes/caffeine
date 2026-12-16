@@ -19,8 +19,12 @@ model-unique findings, including their most severe claims. The preferred order i
 `subsystem-safety`, `liveness`, `feature-interaction`, `jcache-conformance`,
 `sibling-divergence`. `build-ci` and `serialization` are the least worth it.
 
-**Leave `/audit-jdk-seam` out of a batch.** It is kept for an occasional manual run, not the
-normal checklist.
+**Two audits are opt-in.** Run `/audit-jdk-seam` for an occasional JDK source review.
+For compiler measurements on a quiet host, use
+`.github/scripts/run-audits.sh --skills audit-jit --no-consolidate`. Selecting `audit-jit`
+serializes the lanes for that entire invocation, including any other selected skills.
+Separate runner processes and unrelated builds can still interfere. Invoke `/audit-jit`
+directly to specify a JDK, workload or budget.
 
 **Down-weight, but do not skip:** re-entrancy (a full pass has closed at zero, and callback
 re-entrancy warnings are not wanted, which removes the remedy from most of what it finds);

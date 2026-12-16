@@ -75,11 +75,14 @@ before, is 6 under a redraw of the old layout and 5 under the fix). The losses t
 are DS1 at 4M, −0.75 under both placements, and S3 at 65,536, about −0.3 as a basin. Pinned by
 `FrequencySketchTest.increment_spreadsAcrossBlock`.
 
-**A weak-key lookup allocates, and that is accepted.** The weak-key node factories build a
-`LookupKeyReference` per lookup (20.0 ns/op and 24 B/op against 2.6 ns/op and 0 B/op for strong
-keys); it is handed to `ConcurrentHashMap.get`, so escape analysis cannot remove it. Avoiding the
-allocation means caching one wrapper in a thread-local and mutating it to set and unset the
-referent around each lookup, which pins that instance to the thread. That idea was raised and
+**A weak-key lookup can allocate, and that is accepted.** The weak-key node factories pass a new
+`LookupKeyReference` to `ConcurrentHashMap.get` (20.0 ns/op and 24 B/op against 2.6 ns/op and 0 B/op
+for strong keys). C2 eliminated the wrapper on a prefilled weak-key cache but kept it when the
+lookup saw other key types. Even with a single cache, when C2 compiled `getIfPresent` during the
+initial fill, subsequent hits allocated 24 B on JDK 25 and 16 B on JDK 27, 28 EA and 29 EA,
+up from 0 B on each.
+Caching a mutable wrapper in a thread-local would avoid the allocation but pin the wrapper to
+the thread, even if each lookup cleared the referent afterwards. That idea was raised and
 rejected in issue #294 over virtual threads, where an instance per virtual thread is unbounded,
 and over classloader pinning. A young-generation allocation is the accepted trade.
 
@@ -362,7 +365,7 @@ missing reorder/refresh. The quiet completions are pinned by
 `asyncBulkCompletion_doesNotRecordAccess`, the immaterial skip by
 `ExpireAfterAccessTest.quietCompletion_staleOrder_defersPhysicalExpiration`.
 
-The `refreshIfNeeded` completion's remap is quiet the same way (`RemapHints.quietly`, honored at
+The `tryRefresh` completion's remap is quiet the same way (`RemapHints.quietly`, honored at
 `remap`'s update dispatch): the triggering read already recorded its access, so a loud reload
 completion double-counted every refresh-eligible read into the sketch and the climber's hit
 sample (1000 reads → 2000 of each once past the refresh interval). A reload finalization is
@@ -693,12 +696,14 @@ is confined to the removal cause and `evictionCount`, both best-effort. Don't re
 straggler path, and dropping it puts a per-entry ticker call back under the eviction lock.
 
 **A hit probes the value future's readiness only where the answer is consumed.** `hasExpired`
-is timestamp-only, so a reader probes `isComputingAsync` solely on an expired verdict, and the
-successful-read blocks in `getIfPresent` and `computeIfAbsent`'s optimistic hit test
-`expiresAfterRead()` (access or variable) before their own probe, since `setAccessTime` and
-`tryExpireAfterRead` early-return otherwise. `Async.getIfReady` calls `isDone`,
-`isCompletedExceptionally` and `join`, each an acquire load of `CompletableFuture.result` that
-the JIT cannot elide or coalesce, so a `maximumSize`-only async hit was paying six of them for
+checks timestamps, so only an expired verdict needs a readiness check there. On a hit,
+`getIfPresent`, `putIfAbsent` and both the optimistic and locked paths of `computeIfAbsent`
+test `expiresAfterRead()` before probing the incumbent future. Without access or variable expiry,
+`setAccessTimeOnRead` and `tryExpireAfterRead` both return immediately. Keep the check of the
+incoming future in the async map separate from these probes. `Async.getIfReady` calls `isDone`,
+`isCompletedExceptionally` and `join`, each an acquire load of `CompletableFuture.result`. C2 never
+merges them. It also keeps them while every future has been seen ready, since it compiles the
+other outcome as a trap, so a `maximumSize`-only async hit was paying six of them for
 a result no branch could read. Measured on `AsyncGetPutBenchmark.read_only` (M3 Max, JDK 26, 8
 threads, 3 forks, ABA): 238–246M ops/s before, 370–384M after, **+53%**; an acquire load is
 `ldar` on arm64, so x86 should gain less. The probe count per healthy hit is 0 with no
@@ -706,6 +711,9 @@ expiration or with expire-after-write, 1 for expire-after-access and 2 for varia
 extra one is `AsyncExpiry.expireAfterRead`'s own `getIfReady`), pinned by
 `BoundedLocalCacheTest.getIfPresent_readinessProbes`. Don't cache the first probe's answer to
 save the second: a future can complete, or be obtruded, between the two observations.
+
+On writes, `expirationTimeFor` skips its readiness probe when neither expiration nor refresh
+is enabled. A refresh-only cache still needs the pending load's write-time sentinel.
 
 **The expiry read protocol pairs timestamp-before-value reads with value-before-timestamp
 writes.** A lock-free read must never return a value whose EXPIRED notification a concurrent
@@ -1440,6 +1448,25 @@ with explicit close semantics, as required by JSR-107.)
 value immediately and triggers an async reload. The next `get()` returns the
 refreshed value. This is the entire point — hiding reload latency from callers.
 
+**A reload stands only while the value it was given is live.** A commit replaces only the value the
+reload was given, so a reload that outlasts its entry is dropped, after expiry as after a write or
+`invalidate`. Installing it into the empty slot is declined for two reasons:
+
+- The key would return with no operation of the caller's to explain it. `containsKey`,
+  `remove(k, v)`, `replace` and `computeIfPresent` do nothing on an absent key and discard no
+  reload, so a decision based on their result would be undone later. The outcome of `remove(k, v)`
+  would also depend on whether maintenance had reaped the entry, since removing an unreaped one
+  discards the reload.
+- `reload` receives the old value and may return it or follow logic that `load` does not: RocketMQ,
+  Cassandra and Pulsar return it when their source is unreachable. That would restore a value
+  already reported `EXPIRED` for another full lifetime, as native Guava does. `refresh` of an
+  absent key calls `load`, so that result may fill an empty slot.
+
+Holding off expiration until the reload completes, as cache2k's `refreshAhead` does, is declined
+too, since a reload has no time limit. Caffeine 2.x did both, by moving a refreshing entry's write
+time into the future and by installing into an empty slot, and users reported each (#282, #193).
+Pinned by `RefreshAfterWriteTest.refreshIfNeeded_expired` and `LoadingCacheTest.refresh_expired`.
+
 **A read's inline reload that outlasts the entry is dropped, and the read returns the old value.**
 A read returns a reload that completed before `asyncReload` returned (#688), as one does under
 `executor(Runnable::run)` with the default `asyncReload`, with an `asyncReload` that does its work
@@ -1447,9 +1474,9 @@ synchronously, and with the Guava adapter's default `reload`, which calls `load`
 runs past the entry's expiry, the commit's `compute` evicts the entry as `EXPIRED` and takes the
 absent exit, so the reload is notified `EXPLICIT` rather than installed, and the read returns the
 value it read before the reload. That value was live at the read's clock sample, so the read stays
-linearizable, and the next read misses and loads. Native Guava returns the reload. Installing it
-would change every commit's absent exit, and treating the read as a miss costs a check after every
-read that refreshes and a second load in `get`.
+linearizable, and the next read misses and loads. Native Guava returns the reload. Installing it is
+declined for the reasons above, and treating the read as a miss costs a check after every read that
+refreshes and a second load in `get`.
 
 **Refresh only triggers on access.** An idle cache with no reads will never refresh.
 For proactive refresh, use `ScheduledExecutorService` with `cache.refresh(key)`.
@@ -1903,7 +1930,7 @@ the token and return value. Registration publishes a `PendingRefresh` placeholde
 `refreshes.compute`, and the loader is called after it returns. The loader's future then replaces
 the placeholder by identity, so a write that discarded it or a refresh that replaced it meanwhile
 leaves the load unowned. `PendingRefresh.publish` and `withdraw` carry that hand-off for all three
-refresh paths (this one, the async view's reload and `refreshIfNeeded`), so one pin covers each
+refresh paths (this one, the async view's reload and `tryRefresh`), so one pin covers each
 withdraw's failed future. A refresh that coalesces onto a placeholder waits for the loader to
 return, which is as long as it previously waited on the bin, and returns the loader's future, or a
 failed future if the loader threw. On the placeholder's own thread, which is a loader refreshing
@@ -1913,7 +1940,7 @@ its own key, it throws `IllegalStateException` rather than wait on itself, as CH
 an existing refresh attaches no additional handler. Pinned by
 `LoadingCacheTest.refresh_absent_coalesces*`, `refresh_recursive`, `refreshes_whileRegistering`,
 and `refresh_nullFuture_withdrawsRegistration`, whose failed registration would otherwise suppress
-automatic refresh through `refreshIfNeeded`'s `containsKey` gate, and the completion's order by
+automatic refresh through `tryRefresh`'s `containsKey` gate, and the completion's order by
 `refresh_absent`, whose loader returns a completed future.
 Both views coalesce with a completed registration too, one whose commit has not run, and replace a
 registration only for an entry pending eviction. Replacing a completed one let a replacement whose
@@ -1941,7 +1968,7 @@ identity argument does not catch it, because the token removed is the owner's; o
 wrong. A refresh completion that commits a mutation still discards the current registration by
 key. Pinned by `AsyncLoadingCacheTest.refresh_absent_racingRefresh`.
 
-**Automatic and async-view refreshes register the same way.** `refreshIfNeeded` and the async view's
+**Automatic and async-view refreshes register the same way.** `tryRefresh` and the async view's
 present-key `refresh` publish a `PendingRefresh` from `refreshes.computeIfAbsent` and call
 `asyncReload` after it returns, so no reload runs under a `refreshes` bin. While they called it
 inside, an inline reload (a caller-runs executor, a synchronous prefix, or the Guava facade's
@@ -1958,7 +1985,14 @@ hands the loader null when the future is obtruded between them
 `AsyncLoadingCacheTest.refresh_inlineReload_readsCollidingKey` and
 `refresh_coalescesWithAutomaticRefresh`.
 
-**`refreshIfNeeded` is intentionally lock-free.** Reads of `writeTime`, `getKey`,
+**Keep the refresh checks small enough to inline.** On JDK 28 and 29 EA, HotSpot C2 left a
+call on every hit when the checks shared a 372-byte method with reload coordination. With
+`refreshAfterWrite()` in `afterRead`, C2 folded away the call for a cache without refresh.
+With refresh enabled, it inlined the 30-byte `refreshIfNeeded` age check so only a stale
+entry reaches `tryRefresh`. Pass the observed write time through to the CAS. Reading it
+again could apply the age verdict to a newer write.
+
+**Automatic refresh is intentionally lock-free.** Reads of `writeTime`, `getKey`,
 `getValue`, `getKeyReference`, `isAlive`, and the CAS of `writeTime` happen
 without `synchronized(node)`. A stale observation could let `asyncReload` fire
 on a just-retired node, but the completion-path ABA guards (`currentValue ==
@@ -2040,10 +2074,10 @@ make; both remain necessary, since the write time still catches an in-place
 update of a node that never died. Pinned by
 `BoundedLocalCacheTest.refreshIfNeeded_reinsertedNode_rejectsStaleReload`. There the residue is
 bounded by one load and is a delay rather than a loss: automatic refresh is
-suppressed for that key while the orphan is in flight (`refreshIfNeeded` gates on
+suppressed for that key while the orphan is in flight (`tryRefresh` gates on
 the same `containsKey`), and a `refresh(k)` issued after the write coalesces onto
 the superseded token and is discarded. Don't drop the prescreen to close it, and
-don't add a registration-side re-check: it would fix only `refreshIfNeeded`, whose
+don't add a registration-side re-check: it would fix only `tryRefresh`, whose
 residue is a delay, and the manual registrations close the window without a
 write-time marker, as below.
 
@@ -2103,7 +2137,7 @@ do exactly that) is then unreachable: the successor's own `discardRefresh` build
 reference and cannot match it, and `Policy.refreshes()` skips it because its referent is null, so
 the registration and its future are retained for the cache's lifetime and the growth is invisible
 through the public view. `LookupKeyReference` holds the key strongly and is never cleared, which
-is why the two manual paths always used it; `refreshIfNeeded` now does too. This costs no extra
+is why the two manual paths and `tryRefresh` use it. This costs no extra
 retention: the loader call and the completion closure both capture the key strongly for the
 future's lifetime. The `containsKey` prescreen still reads `node.getKeyReference()`, which is
 free and equal to the lookup key while the key is live, so the allocation lands once per
@@ -2115,7 +2149,7 @@ node owns. Pinned by
 completion's commit normally clears the registration inside `remap`, so the outer `catch` looks
 redundant. It is not: `remap` has throw sites that precede every `discardRefresh`, including
 `requireIsAlive`'s broken-`equals` check and the ticker read behind `hasExpired`. A throw there leaves
-the registration behind, and because `refreshIfNeeded` gates on `refreshes.containsKey`, that key's
+the registration behind, and because `tryRefresh` gates on `refreshes.containsKey`, that key's
 **automatic refresh is suppressed for the rest of the cache's life** from one transient
 user-component failure. All three completions therefore mirror their own error branch with the
 identity-conditional `refreshes.remove(keyReference, ownFuture)`, which cannot take a successor's
@@ -2159,7 +2193,7 @@ prior token was cleared by a racing write, or by an `invalidate` + `refresh` tha
 an `asyncLoad` on the now-absent key — the by-key discard would steal the successor's token,
 dropping its freshly loaded value and leaving the cache stale (self-heals only on the next
 refresh-eligible read). So each completion path (`LocalLoadingCache.refresh`,
-`LocalAsyncLoadingCache.tryComputeRefresh`, `BoundedLocalCache.refreshIfNeeded`) computes
+`LocalAsyncLoadingCache.tryComputeRefresh`, `BoundedLocalCache.tryRefresh`) computes
 `owned = refreshes.get(kr) == ownFuture` and sets `preserveRefresh = !owned` on its non-commit
 exits — reject *and* absent — mirroring the error path, which was already owner-scoped
 (`refreshes.remove(kr, ownFuture)`). The hint protects a successor already present at the
@@ -2529,11 +2563,16 @@ read-side start broke.
 
 ## Async Put Re-registration
 
-**`AsyncCache.put(k, future)` re-registers a completion handler whenever the prior mapping differs
-by identity, so re-inserting an already-registered future double-fires `handleCompletion`.** The
-dedup in `LocalAsyncCache.put` only skips a *consecutive* same-instance put
-(`prior == castedFuture`), so `put(k, f1); put(k, f2); put(k, f1)` leaves two `whenComplete`
-handlers on `f1`. A single completion then replays `replace` + `recordLoadSuccess` once per handler.
+**A direct write of a ready future can skip its completion handler.** The write already weighed
+and dated the value and has no load to record. `handleCompletion` checks readiness again after
+storage because an obtrusion during the write can require removal. An obtrusion after that check
+can still escape cleanup, as it can after a one-shot handler runs. When `computed` or `deferred`
+is set, `handleCompletion` registers the handler even if the future is now ready.
+
+**Reinserting an in-flight future can register two completion handlers.** `LocalAsyncCache.put`
+skips registration when the same future is already mapped (`prior == castedFuture`). If a write
+of `f2` separates two writes of a pending `f1`, both writes of `f1` register a handler.
+A single completion then replays `replace` + `recordLoadSuccess` once per handler.
 Accepted, because there is no correct dedup: we cannot inspect a future's already-registered
 dependent actions, and tracking our own registration history would be wrong (unbounded, and stale
 the moment the entry is replaced). It is benign regardless. Re-inserting a specific future instance

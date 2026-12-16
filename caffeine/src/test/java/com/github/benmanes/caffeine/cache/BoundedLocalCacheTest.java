@@ -3699,6 +3699,17 @@ final class BoundedLocalCacheTest {
     var computed = localCache.computeIfAbsent(Int.valueOf(1),
         key -> { throw new AssertionError(); }, /* recordStats= */ false, /* recordLoad= */ false);
     assertThat(computed).isSameInstanceAs(future);
+    assertThat(probes.getAndSet(0)).isEqualTo(hitProbes);
+
+    // A concurrent insertion can turn the optimistic miss into a hit under the bin lock
+    var raced = localCache.doComputeIfAbsent(Int.valueOf(1), Int.valueOf(1),
+        key -> { throw new AssertionError(); }, new ComputeContext<>(), /* recordStats= */ false);
+    assertThat(raced).isSameInstanceAs(future);
+    assertThat(probes.getAndSet(0)).isEqualTo(hitProbes);
+
+    var candidate = CompletableFuture.completedFuture(Int.valueOf(2));
+    var prior = cache.asMap().putIfAbsent(Int.valueOf(1), candidate);
+    assertThat(prior).isSameInstanceAs(future);
     assertThat(probes.get()).isEqualTo(hitProbes);
     return hitProbes;
   }

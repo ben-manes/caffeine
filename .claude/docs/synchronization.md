@@ -61,7 +61,7 @@ lambda — which holds only the bin lock, no node monitor — e.g.
 | key (weak) | plain | set (retire/die only) | synchronized(node) for retire/die; otherwise immutable after construction; getRef uses getOpaque |
 | key reference held in a weak/soft value reference (W/D nodes, which have no key field) | getOpaque, after the value reference's getAcquire | plain in the constructor; `setValue` copies it into the replacement reference; retire/die setOpaque a sentinel on the current reference | synchronized(node); `setValue` runs only after an `isAlive` check, so it never copies a sentinel |
 | accessTime | getOpaque | setOpaque | benign races acceptable |
-| writeTime | getOpaque | setOpaque; CAS of the low bit | synchronized(node), except `refreshIfNeeded`'s lock-free `casWriteTime` that sets and clears the refresh soft-lock bit; `BoundedLocalCache.setWriteTime` always stores an even value (`toWriteTime`) |
+| writeTime | getOpaque | setOpaque; CAS of the low bit | synchronized(node), except `tryRefresh`'s lock-free `casWriteTime` that sets and clears the refresh soft-lock bit; `BoundedLocalCache.setWriteTime` always stores an even value (`toWriteTime`) |
 | variableTime | getOpaque | setOpaque, CAS | synchronized(node), except `tryExpireAfterRead`'s lock-free CAS |
 | weight | plain | plain | synchronized(node); unlocked reads accept staleness |
 | policyWeight | plain | plain | evictionLock; unlocked reads accept staleness |
@@ -205,7 +205,7 @@ Lock context depends on path:
 - **Expired/collected existing node**: INSIDE CHM bin lock + synchronized(node)
 
 ### CacheLoader.asyncReload — OUTSIDE the `refreshes` CHM bin lock
-A refresh (automatic `refreshIfNeeded`, the manual synchronous `refresh`, or the async view's
+A refresh (automatic `tryRefresh`, the manual synchronous `refresh`, or the async view's
 present-key `refresh`) publishes a `PendingRefresh` placeholder from a `refreshes` bin lambda and
 calls `asyncLoad` or `asyncReload` after the lock is released (design-decisions, *Refresh
 Internals*). A caller-runs executor (`Runnable::run`, a saturated `CallerRunsPolicy` pool) or a

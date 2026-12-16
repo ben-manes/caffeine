@@ -201,6 +201,7 @@ When to read which doc:
 | Re-entrancy from user callbacks | `/audit-reentrancy` |
 | Concurrent iteration and view consistency | `/audit-iteration` |
 | Performance inefficiencies on hot paths | `/audit-performance` |
+| HotSpot optimization opportunities in compiled code | `/audit-jit` (opt-in, [serial lanes](docs/audit-rounds.md)) |
 | Provably redundant work or state, including clarity-only cleanups | `/audit-redundancy` |
 | Serialization proxy completeness and safety | `/audit-serialization` |
 | Behavior under extreme/adversarial API inputs | `/audit-adversarial-input` |

@@ -40,9 +40,11 @@ paths:
   Reinserting the same future creates no separate owner: its earlier finalizer may still remove
   it on failure, or move its fixed access and write times on success. Do not add per-insertion
   generation tracking for that case.
-- Read `handleCompletion`'s `deferred` flag **before storing the future**. A later readiness
-  check could miss completion after insertion and leave weight 0 and the sentinel indefinitely.
-  The flag is conservative: the future can complete before insertion reads it, so a quiet
+- Determine `handleCompletion`'s `deferred` flag **before storing the future**. Sampling only
+  after insertion can miss a concurrent completion and leave weight 0 and the sentinel indefinitely.
+  When neither `computed` nor `deferred` is set, recheck readiness after storage before skipping
+  the callback. An obtrusion during the write can require cleanup without a load failure.
+  A future marked `deferred` can complete before insertion reads it, so a quiet
   `replace` rechecks the entry's sentinel. `AsyncExpiry` cannot distinguish completion from a
   genuine update. Do not defer every creation there: the synchronous `asMap()` compute family
   installs completed futures without completion handlers.
@@ -92,7 +94,7 @@ paths:
   Filling proxies in separate off-thread tasks would decouple their completions, but changes
   dependent execution and adds a task per proxy.
 - `handleCompletion`, the bulk completer's `failProxies` and the three refresh completions
-  (`refreshIfNeeded`, `RefreshOperation.complete`, `tryComputeRefresh`) suppress logging for a
+  (`tryRefresh`, `RefreshOperation.complete`, `tryComputeRefresh`) suppress logging for a
   bare `CancellationException`/`TimeoutException`; for refresh this qualifies the javadoc's "all
   exceptions thrown during refresh will be logged", and the failure is still recorded.
   Do not unwrap a `CompletionException` from a user stage such as `orTimeout().thenApply(...)`:

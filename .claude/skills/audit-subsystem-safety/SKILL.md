@@ -11,7 +11,7 @@ Audit the following subsystem for correctness defects: $ARGUMENTS
 
 Subsystem scopes (if no argument given, audit ALL subsystems one at a time):
 - Eviction path: evictFromMain, evictFromWindow, evictEntry, makeDead, resurrection
-- Refresh path: refreshIfNeeded, discardRefresh, LocalLoadingCache.refresh,
+- Refresh path: refreshIfNeeded, tryRefresh, discardRefresh, LocalLoadingCache.refresh,
   LocalAsyncLoadingCache.refresh and tryComputeRefresh
 - Write buffer: afterWrite, AddTask, UpdateTask, RemovalTask, drainWriteBuffer
 - Compute path: doComputeIfAbsent, remap, and their interaction with CHM compute lambdas

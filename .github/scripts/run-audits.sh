@@ -7,6 +7,7 @@
 #   .github/scripts/run-audits.sh --smoke          # one cheap run per lane; no consolidation
 #   .github/scripts/run-audits.sh --lanes opus     # one lane
 #   .github/scripts/run-audits.sh --skills audit-jmm,audit-liveness
+#   .github/scripts/run-audits.sh --skills audit-jit --no-consolidate  # serial lanes
 #   .github/scripts/run-audits.sh --consolidate    # only the consolidation pass
 #   .github/scripts/run-audits.sh --status         # what is banked and what is outstanding
 #   .github/scripts/run-audits.sh --release opus/audit-jmm,shared/audit-consolidated
@@ -18,7 +19,8 @@
 #
 # Lanes. Claude lanes run SEQUENTIALLY against each other because a Fable or Opus audit draws on
 # the same quota pool as an interactive session, and a mid-run exhaustion breaks the audit rather
-# than pausing it. The Codex lane draws on a separate pool, so it runs in parallel with them.
+# than pausing it. The Codex lane draws on a separate pool, so it normally runs in parallel.
+# Selecting audit-jit serializes all lanes in this invocation to isolate its measurements.
 #
 # Quota. Checked BEFORE each Claude run with `claude -p /usage`, which reports session and weekly
 # percentages and the reset time. Above AUDIT_QUOTA_LIMIT_PCT the lane sleeps until the stated
@@ -54,6 +56,7 @@ cd "$(git rev-parse --show-toplevel)" || exit 1
 # --------------------------------------------------------------------------------------------
 # Configuration
 
+# Keep audit-jit opt-in. It needs a quiet host and would serialize the whole battery.
 # Priority order, for when quota runs out mid-battery: what do you most want banked?
 SKILLS_DEFAULT=(
   # Expensive; see the note above.
@@ -761,6 +764,31 @@ run_lane() {
   return "$failed"
 }
 
+# A JIT witness can overlap a build in another lane even if those lanes reach audit-jit
+# at different times. Keep the requested skill order and run each lane in the foreground.
+run_lanes() {
+  local spec codex_pid="" failed=0
+  if [[ " ${SKILLS[*]} " != *" audit-jit "* ]]; then
+    for spec in "${LANES[@]}"; do
+      if [[ $spec == *"|codex|"* ]]; then
+        log "starting codex lane in background"
+        run_lane "$spec" & codex_pid=$!
+      fi
+    done
+  fi
+
+  for spec in "${LANES[@]}"; do
+    [[ -n $codex_pid && $spec == *"|codex|"* ]] && continue
+    run_lane "$spec" || failed=1
+  done
+
+  if [ -n "$codex_pid" ]; then
+    log "waiting for the codex lane"
+    wait "$codex_pid" || failed=1
+  fi
+  return "$failed"
+}
+
 # --------------------------------------------------------------------------------------------
 # Consolidation
 
@@ -930,26 +958,7 @@ fi
 
 start_all=$(date +%s)
 run_failed=0
-
-# Codex draws on a separate quota pool, so it runs alongside the Claude lanes. The Claude lanes
-# run one after another, because a mid-run exhaustion breaks an audit rather than pausing it.
-codex_pid=""
-for spec in "${LANES[@]}"; do
-  if [ "$(printf '%s' "$spec" | cut -d'|' -f2)" = codex ]; then
-    log "starting codex lane in background"
-    run_lane "$spec" & codex_pid=$!
-  fi
-done
-
-for spec in "${LANES[@]}"; do
-  [ "$(printf '%s' "$spec" | cut -d'|' -f2)" = codex ] && continue
-  run_lane "$spec" || run_failed=1
-done
-
-if [ -n "$codex_pid" ]; then
-  log "waiting for the codex lane"
-  wait "$codex_pid" || run_failed=1
-fi
+run_lanes || run_failed=1
 
 log "all lanes finished in $(( ($(date +%s) - start_all) / 60 ))m"
 

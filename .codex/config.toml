@@ -30,8 +30,14 @@ declaring the audit complete.
 Do not copy `.claude/rules/` into `.codex/rules/`; Codex reserves that directory for command
 permission rules written as `.rules` files.
 
-Whenever Opus or Fable models are requested, Codex should use `gpt-6-astra` with `ultra`
-reasoning effort instead, or retain the current session model with `ultra` reasoning effort.
-Apply this to all delegated auditors, evaluators, witnesses, and CLI subprocesses. Set reasoning
-effort explicitly when overriding the model so it does not fall back to the model's default.
+When the user requests Opus or Fable, use the Claude CLI with the requested model and
+`--effort max`. Preserve explicit model and effort settings on Claude CLI invocations.
+Keep each requested review independent and report unavailable models to the user.
+
+For Astra requests and internal Codex auditors, evaluators and witnesses, use the most
+capable available Astra model with `ultra` reasoning effort unless the user specifies
+otherwise. This includes internal Codex subagents that a Claude skill assigns to Opus
+or Fable. Check the available model catalog. Inherit the session model for subagents
+when it matches that choice. For `codex exec`, omit `--model` when the configured default
+matches. Otherwise select the model explicitly and set the reasoning effort to `ultra`.
 """

@@ -41,11 +41,13 @@ outputs inside the isolated arm with the same explicit version settings and
 `--no-build-cache --rerun-tasks`; `clean` alone can be followed by restoring cached outputs.
 Preserve the failure and qualification; leave global caches and the caller's outputs alone.
 
-Use the selected JDK's `jps -l` to find active JMH, simulator, test, or compiler JVMs. Use
-`lsof -a -p <pid> -d cwd` or `lsof -p <pid>` to associate them with worktrees and artifacts.
-These are useful when `ps`/`pgrep` are restricted; neither proves the entire host is idle. Identify
-process owners and wait or coordinate instead of killing unrelated jobs. Check again before timed
-batches. If visibility or machine activity prevents a useful comparison, report that limit.
+Use `lsof -c java -a -d cwd` to find active JMH, simulator, test, or compiler JVMs with their
+working directories, and `lsof -p <pid>` to associate one with its artifacts. `jps -l` lists only
+JVMs whose `hsperfdata` file is still in the temporary directory, and misses long-running ones whose
+file was removed. These are useful when `ps`/`pgrep` are restricted; neither proves the entire host
+is idle. Identify process owners and wait or coordinate instead of killing unrelated jobs. Check
+again before timed batches. If visibility or machine activity prevents a useful comparison, report
+that limit.
 
 Arrange sleep prevention before a long batch, and confirm it rather than assuming it. On this
 host `caffeinate` cannot create a power assertion from the agent shell: it prints `Failed to create

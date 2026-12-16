@@ -1343,7 +1343,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     if (shouldDrainBuffers(delayable)) {
       scheduleDrainBuffers();
     }
-    return refreshIfNeeded(node, now);
+    return refreshAfterWrite() ? refreshIfNeeded(node, now) : null;
   }
 
   /** Enables the read buffer (disabled if fastpath until the frequency sketch is initialized). */
@@ -1361,19 +1361,19 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
    * @param now the current time, in nanoseconds
    * @return the refreshed value if immediately loaded, else null
    */
-  @SuppressWarnings("FutureReturnValueIgnored")
   @Nullable V refreshIfNeeded(Node<K, V> node, long now) {
-    if (!refreshAfterWrite()) {
-      return null;
-    }
+    long writeTime = node.getWriteTime();
+    return ((now - writeTime) > refreshAfterWriteNanos()) ? tryRefresh(node, writeTime) : null;
+  }
 
+  /** Attempts to refresh a stale entry that still has the observed write time. */
+  @SuppressWarnings("FutureReturnValueIgnored")
+  private @Nullable V tryRefresh(Node<K, V> node, long writeTime) {
     K key;
     V oldValue;
-    long writeTime = node.getWriteTime();
     long refreshWriteTime = markRefreshing(writeTime);
     ConcurrentMap<Object, CompletableFuture<?>> refreshes;
-    if (((now - writeTime) > refreshAfterWriteNanos())
-        && ((key = node.getKey()) != null) && ((oldValue = node.getValue()) != null)
+    if (((key = node.getKey()) != null) && ((oldValue = node.getValue()) != null)
         && !isComputingAsync(oldValue) && !isRefreshing(writeTime)
         && !(refreshes = refreshes()).containsKey(node.getKeyReference())
         && node.isAlive() && node.casWriteTime(writeTime, refreshWriteTime)) {
@@ -1660,7 +1660,9 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
 
   /** Returns the time to record on the entry. */
   long expirationTimeFor(@Nullable V value, long now) {
-    return isComputingAsync(value) ? (now + ASYNC_EXPIRY) : now;
+    return (expires() || refreshAfterWrite()) && isComputingAsync(value)
+        ? (now + ASYNC_EXPIRY)
+        : now;
   }
 
   /** Returns the time truncated to the write time's granularity. */
@@ -2573,7 +2575,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
         V currentValue = prior.getValue();
         if ((currentValue != null) && (!expired || isComputingAsync(currentValue))
             && prior.isAlive()) {
-          if (!isComputingAsync(currentValue)) {
+          if (expiresAfterRead() && !isComputingAsync(currentValue)) {
             tryExpireAfterRead(prior, key, currentValue, expiry, now);
             setAccessTimeOnRead(prior, now);
           }
@@ -3028,7 +3030,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
       return null;
     }
     if ((ctx.oldValue != null) && (ctx.newValue == null)) {
-      if (!isComputingAsync(ctx.oldValue)) {
+      if (expiresAfterRead() && !isComputingAsync(ctx.oldValue)) {
         tryExpireAfterRead(node, key, ctx.oldValue, expiry(), ctx.now);
         setAccessTimeOnRead(node, ctx.now);
       }

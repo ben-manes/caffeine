@@ -1357,6 +1357,15 @@ final class AsyncAsMapTest {
         cache.asMap().computeIfAbsent(context.absentKey(), nullFunction()));
   }
 
+  @CheckNoStats
+  @ParameterizedTest
+  @CacheSpec(population = { Population.SINGLETON, Population.PARTIAL, Population.FULL })
+  void computeIfAbsent_present_nullMappingFunction(
+      AsyncCache<Int, Int> cache, CacheContext context) {
+    assertThrows(NullPointerException.class, () ->
+        cache.asMap().computeIfAbsent(context.firstKey(), nullFunction()));
+  }
+
   @ParameterizedTest
   @CacheSpec(removalListener = { Listener.DISABLED, Listener.REJECTING })
   void computeIfAbsent_nullValue(AsyncCache<Int, Int> cache, CacheContext context) {

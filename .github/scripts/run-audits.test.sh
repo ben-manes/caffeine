@@ -20,7 +20,7 @@ src = open(sys.argv[1]).read().split('\n')
 want = {'json_of', 'field_of', 'hit_quota', 'refused_cyber', 'killed_background', 'report_status',
         'session_of', 'resume_cmd', 'engine_completed', 'die', 'ts', 'log', 'report_path',
         'last_status', 'workstream_artifacts', 'run_status', 'report_ok', 'record_report_exit',
-        'banked_count', 'counter', 'release_runs', 'run_one', 'run_lane', 'consolidate',
+        'banked_count', 'counter', 'release_runs', 'run_one', 'run_lane', 'run_lanes', 'consolidate',
         'run_claude', 'run_codex', 'stream_view', 'usage_probe', 'wait_for_quota'}
 out, i = [], 0
 while i < len(src):
@@ -195,7 +195,7 @@ check() { local name=$1; shift
           else printf 'FAIL  %s\n' "$name"; fails=$((fails+1)); fi; }
 eq() { [ "$1" = "$2" ] || { printf '      got "%s" want "%s"\n' "$1" "$2"; return 1; }; }
 R="$D/repo"; mkdir -p "$R/bin"
-for s in audit-jmm audit-liveness audit-adversarial audit-adversarial-input; do
+for s in audit-jmm audit-liveness audit-jit audit-adversarial audit-adversarial-input; do
   mkdir -p "$R/.claude/skills/$s"; : > "$R/.claude/skills/$s/SKILL.md"
 done
 for c in claude codex; do
@@ -250,6 +250,34 @@ INIT='{"type":"system","subtype":"init","session_id":"f01103eb-2bcd-4e4f-a1d9-71
 WORK='{"type":"assistant","message":{"content":[{"type":"text","text":"tracing"}]}}'
 DONE='{"type":"result","subtype":"success","is_error":false}'
 JMM="$OUT_ROOT/opus/audit-jmm.md"
+
+printf '%s\n' "-- lane scheduling --"
+lane_schedule() (
+  local expected=$1 failing=$2 rc=$3 level=$BASH_SUBSHELL actual
+  shift 3
+  SKILLS=("$@")
+  : > "$D/lane-order"
+  # Observe foreground vs background without racing a sleep against the scheduler.
+  run_lane() {
+    local lane=${1%%|*}
+    printf '%s %d\n' "$lane" "$((BASH_SUBSHELL - level))" >> "$D/lane-order"
+    [ "$lane" != "$failing" ]
+  }
+  run_lanes > /dev/null; actual=$?
+  eq "$actual" "$rc" || exit 1
+  if [ "$expected" = serial ]; then
+    eq "$(cat "$D/lane-order")" $'opus 0\ngpt-astra 0'
+  else
+    eq "$(LC_ALL=C sort "$D/lane-order")" $'gpt-astra 1\nopus 0'
+  fi
+)
+check "JIT runs one lane at a time" lane_schedule serial none 0 audit-jit
+check "a mixed JIT selection stays serial after a failure" \
+  lane_schedule serial opus 1 audit-jmm audit-jit audit-liveness
+check "ordinary audits still wait for the background lane's result" \
+  lane_schedule parallel gpt-astra 1 audit-jmm audit-liveness
+check "the battery starts its lanes through the scheduler" \
+  grep -qx 'run_lanes || run_failed=1' "$SCRIPT"
 
 printf '%s\n' "-- batch memory scope --"
 memory_scope() (
