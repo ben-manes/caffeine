@@ -100,10 +100,14 @@ Look for these leads.
   while the cache fills (JDK 18+). Inspect the profile at compilation and check whether a later
   compilation replaced that body. The hit rate over the first 5,000 reads is a rough proxy.
   Report the workload that triggers the refusal along with its cost.
+- A site under `refused cold (hit)` that the operation reaches on a resident entry. A method that
+  mostly inserted while it was profiled keeps the cold limit on its update path, as `put` does. Its
+  body holds the other paths too, so the column names the caller and bytecode index. Check in the
+  source that a hit gets there.
 - Calls that turn virtual under `types`, the profile of an application with several caches.
 
-A write runs maintenance on the calling thread, so its calls under `refused (hit)` can belong to a
-drain. Under `types` a `map.*` row counts the probe's own `Map` call and nothing past it.
+A write runs maintenance on the calling thread, so its calls under both `hit` columns can belong to
+a drain. Under `types` a `map.*` row counts the probe's own `Map` call and nothing past it.
 
 ### What a compiled body still loads
 
@@ -203,5 +207,5 @@ baseline cost, the measured change and any prediction. For each site include the
 and generated receiver, workload, exact JDK, compiled caller evidence, effect and controls,
 correctness argument and limits. Separate measured savings, mechanisms with unresolved cost
 and rejected leads. If no finding survives, show that the sweep's `control` row allocated and that
-its bounded `put` rows list `BoundedLocalCache::put` as refused. Then revisit the highest-risk
-untested profile before closing coverage.
+its bounded `put` rows list `BoundedLocalCache::put` as refused, and `hasExpired` as refused cold.
+Then revisit the highest-risk untested profile before closing coverage.

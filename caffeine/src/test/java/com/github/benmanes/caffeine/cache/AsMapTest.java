@@ -411,6 +411,39 @@ final class AsMapTest {
         .contains(replaced).exclusively();
   }
 
+  @CheckNoStats
+  @ParameterizedTest
+  @CacheSpec(implementation = Implementation.Caffeine, population = Population.SINGLETON,
+      maximumSize = Maximum.FULL, weigher = CacheWeigher.MOCKITO)
+  void put_replace_concurrentlyRemoved(Map<Int, Int> map, CacheContext context) {
+    // The writer weighs the new value after it finds the entry and before it locks it. If the entry
+    // is removed in between then the writer must retry and insert the mapping, not lose its write
+    var weighing = new AtomicBoolean();
+    var removed = new AtomicBoolean();
+    when(context.weigher().weigh(any(), any())).thenAnswer(invocation -> {
+      weighing.set(true);
+      await().untilTrue(removed);
+      return 1;
+    });
+
+    Int key = context.firstKey();
+    Int oldValue = requireNonNull(context.original().get(key));
+    var writer = CompletableFuture.supplyAsync(
+        () -> map.put(key, context.absentValue()), executor);
+    await().untilTrue(weighing);
+    try {
+      assertThat(map.remove(key)).isEqualTo(oldValue);
+    } finally {
+      removed.set(true);
+    }
+
+    await().until(writer::isDone);
+    assertThat(writer).succeedsWithNull();
+    assertThat(map).containsExactly(key, context.absentValue());
+    assertThat(context).removalNotifications().withCause(EXPLICIT)
+        .contains(key, oldValue).exclusively();
+  }
+
   @ParameterizedTest
   @CheckMaxLogLevel(ERROR)
   @CacheSpec(population = Population.EMPTY)

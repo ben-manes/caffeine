@@ -1,6 +1,6 @@
 [versions]
 caffeine = "3.3.1"
-h2 = "2.5.252"
+h2 = "2.6.260"
 hibernate = "8.0.0.CR3"
 junit-jupiter = "6.2.0-M1"
 slf4j = "2.0.20"

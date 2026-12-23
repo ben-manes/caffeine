@@ -32,8 +32,8 @@ import com.github.benmanes.caffeine.cache.Expiry;
 import com.github.benmanes.caffeine.cache.LoadingCache;
 
 /**
- * Prints the bytes that each public operation allocates on a resident entry and the hot calls that
- * C2 did not inline into it. It counts allocations on the calling thread without timing the calls.
+ * Prints the bytes that each public operation allocates on a resident entry and the calls that C2
+ * did not inline into it. It counts allocations on the calling thread without timing the calls.
  * <p>
  * Each operation and configuration runs in its own JVM once per profile: {@code hit} only finds the
  * key, {@code miss} also missed while warming up, {@code trap} compiles the branches that the
@@ -103,7 +103,7 @@ public final class HitProbe {
     }
     workers.shutdown();
     System.out.println("operation\tconfiguration\t" + String.join("\t", PROFILES)
-        + "\tvirtual (types)\trefused (hit)\trefused (fill)");
+        + "\tvirtual (types)\trefused (hit)\trefused (fill)\trefused cold (hit)");
     for (var row : rows) {
       System.out.println(row.get());
     }
@@ -118,11 +118,12 @@ public final class HitProbe {
       row.add(output[output.length - 1]);
       trees.put(profile, trees(output));
     }
+    // Entering the methods refused for a cold reason as well would mostly add maintenance
     List<Call> hit = calls(trees.get("hit"), call -> call.matches(REFUSED));
     List<Call> types = calls(trees.get("types"), call -> call.matches(REFUSED));
     row.add(types.isEmpty() ? "?" : String.valueOf(types.stream()
         .filter(call -> call.decision.endsWith(VIRTUAL)).map(Call::method).distinct().count()));
-    row.add(refused(hit, REFUSED));
+    row.add(refused(hit, REFUSED, Call::method));
 
     // The call sites on the path of a hit, since the fill compiles the path of a miss as well
     Set<String> path = hit.stream()
@@ -131,17 +132,20 @@ public final class HitProbe {
     List<Call> fill = calls(trees.get("fill"), call -> path.contains(call.site)
         && (call.matches(REFUSED) || call.matches(REFUSED_COLD)));
     fill.removeIf(call -> !path.contains(call.site));
-    row.add(refused(fill, REFUSED_COLD));
+    row.add(refused(fill, REFUSED_COLD, Call::method));
+
+    // The call sites, since a method compiled by its inserts also has calls that a hit never makes
+    row.add(refused(hit, REFUSED_COLD, call -> call.site));
     return String.join("\t", row);
   }
 
-  /** Returns the methods that were refused for the reasons in the pattern, with the reason. */
-  private static String refused(List<Call> calls, Pattern reasons) {
+  /** Returns the names of the calls refused for the reasons in the pattern, with the reason. */
+  private static String refused(List<Call> calls, Pattern reasons, Function<Call, String> name) {
     var refused = new LinkedHashSet<String>();
     for (var call : calls) {
       var reason = reasons.matcher(call.decision);
       if (reason.find()) {
-        refused.add(call.method() + ' ' + reason.group(1));
+        refused.add(name.apply(call) + ' ' + reason.group(1));
       }
     }
     return calls.isEmpty() ? "?" : refused.isEmpty() ? "-" : String.join("; ", refused);

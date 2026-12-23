@@ -1014,8 +1014,10 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
 
 - In-flight entries uncounted by any bound; async sync-view `size()` vs `containsKey()`
   divergence; `size()` counting stale or in-flight entries.
-- Async sync-view quiet-read divergences generally, and `remove(k,v)` short-circuiting on
-  in-flight while `replace` and compute block.
+- Async sync-view quiet-read divergences generally, and its key-based removals discarding an
+  in-flight value without waiting for it. The conditional `remove(k,v)` (unless `v` is null),
+  `replace` and the computes do wait, outside the atomic remap; see
+  [async synchronous view](design-decisions.md#async-synchronous-view).
 - An async value staying readable past `expireAfterWrite` or its `Expiry`'s creation by the run
   time of the synchronous stages that callers attached to its future, and then living a full
   lifetime. The finalizer is the future's oldest dependent and runs last. Starting the lifetime
