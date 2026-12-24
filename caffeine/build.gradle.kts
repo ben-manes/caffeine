@@ -502,6 +502,12 @@ testing.suites {
   }
 }
 
+tasks.named<JavaCompile>("compileOpenjdkTestJava").configure {
+  options.apply {
+    compilerArgs.add("-Xlint:-deprecation")
+  }
+}
+
 tasks.named<Jar>("jar").configure {
   from(sourceSets.named("main").map { it.output })
   from(sourceSets.named("codeGen").map { it.output })

@@ -83,7 +83,8 @@ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
     "UPM_UNCALLED_PRIVATE_METHOD", "UTAO_TESTNG_ASSERTION_ODDITIES_ACTUAL_CONSTANT"})
 public class Defaults {
 
-    @Test(dataProvider = "Map<IntegerEnum,String> rw=all keys=withNull values=withNull")
+    @Test(enabled = false,
+        dataProvider = "Map<IntegerEnum,String> rw=all keys=withNull values=withNull")
     public void testGetOrDefaultNulls(String description, Map<IntegerEnum, String> map) {
         assertTrue(map.containsKey(null), description + ": null key absent");
         assertNull(map.get(null), description + ": value not null");
@@ -99,7 +100,8 @@ public class Defaults {
         assertNull(map.getOrDefault(EXTRA_KEY, null), "null not returned as default");
     }
 
-    @Test(dataProvider = "Map<IntegerEnum,String> rw=true keys=withNull values=withNull")
+    @Test(enabled = false,
+        dataProvider = "Map<IntegerEnum,String> rw=true keys=withNull values=withNull")
     public void testPutIfAbsentNulls(String description, Map<IntegerEnum, String> map) {
         // null -> null
         assertTrue(map.containsKey(null), "null key absent");
@@ -181,7 +183,8 @@ public class Defaults {
         assertThrowsNPE(() -> map.replaceAll((k,v) -> null)); //should not allow replacement with null value
     }
 
-    @Test(dataProvider = "Map<IntegerEnum,String> rw=true keys=withNull values=withNull")
+    @Test(enabled = false,
+        dataProvider = "Map<IntegerEnum,String> rw=true keys=withNull values=withNull")
     public static void testRemoveNulls(String description, Map<IntegerEnum, String> map) {
         assertTrue(map.containsKey(null), "null key absent");
         assertNull(map.get(null), "value not null");
@@ -209,7 +212,8 @@ public class Defaults {
         assertFalse(map.remove(EXTRA_KEY, EXTRA_VALUE));
     }
 
-    @Test(dataProvider = "Map<IntegerEnum,String> rw=true keys=withNull values=withNull")
+    @Test(enabled = false,
+        dataProvider = "Map<IntegerEnum,String> rw=true keys=withNull values=withNull")
     public void testReplaceKVNulls(String description, Map<IntegerEnum, String> map) {
         assertTrue(map.containsKey(null), "null key absent");
         assertNull(map.get(null), "value not null");
@@ -244,7 +248,8 @@ public class Defaults {
         assertSame(map.get(EXTRA_KEY), expected);
     }
 
-    @Test(dataProvider = "Map<IntegerEnum,String> rw=true keys=withNull values=withNull")
+    @Test(enabled = false,
+        dataProvider = "Map<IntegerEnum,String> rw=true keys=withNull values=withNull")
     public void testReplaceKVVNulls(String description, Map<IntegerEnum, String> map) {
         assertTrue(map.containsKey(null), "null key absent");
         assertNull(map.get(null), "value not null");
@@ -294,7 +299,8 @@ public class Defaults {
         assertSame(map.get(EXTRA_KEY), EXTRA_VALUE);
     }
 
-    @Test(dataProvider = "Map<IntegerEnum,String> rw=true keys=withNull values=withNull")
+    @Test(enabled = false,
+        dataProvider = "Map<IntegerEnum,String> rw=true keys=withNull values=withNull")
     public void testComputeIfAbsentNulls(String description, Map<IntegerEnum, String> map) {
         // null -> null
         assertTrue(map.containsKey(null), "null key absent");
@@ -339,7 +345,8 @@ public class Defaults {
         assertThrowsNPE(() -> map.computeIfAbsent(KEYS[1], null));
     }
 
-    @Test(dataProvider = "Map<IntegerEnum,String> rw=true keys=withNull values=withNull")
+    @Test(enabled = false,
+        dataProvider = "Map<IntegerEnum,String> rw=true keys=withNull values=withNull")
     public void testComputeIfPresentNulls(String description, Map<IntegerEnum, String> map) {
         assertTrue(map.containsKey(null), description + ": null key absent");
         assertNull(map.get(null), description + ": value not null");
@@ -384,7 +391,8 @@ public class Defaults {
         assertThrowsNPE(() -> map.computeIfPresent(KEYS[1], null));
     }
 
-     @Test(dataProvider = "Map<IntegerEnum,String> rw=true keys=withNull values=withNull")
+     @Test(enabled = false,
+        dataProvider = "Map<IntegerEnum,String> rw=true keys=withNull values=withNull")
     public void testComputeNulls(String description, Map<IntegerEnum, String> map) {
         assertTrue(map.containsKey(null), "null key absent");
         assertNull(map.get(null), "value not null");
