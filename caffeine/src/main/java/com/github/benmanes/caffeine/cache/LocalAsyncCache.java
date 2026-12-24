@@ -1245,7 +1245,6 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
       requireNonNull(value);
       requireNonNull(remappingFunction);
 
-      CompletableFuture<V> newValueFuture = CompletableFuture.completedFuture(value);
       boolean[] merged = { false };
       for (;;) {
         Async.getWhenSuccessful(delegate.getIfPresentQuietly(key));
@@ -1255,7 +1254,7 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
             key, (K k, @Nullable CompletableFuture<V> oldValueFuture) -> {
               if (oldValueFuture == null) {
                 merged[0] = true;
-                return newValueFuture;
+                return CompletableFuture.completedFuture(value);
               } else if (!oldValueFuture.isDone()) {
                 hints.preserveEntry();
                 return oldValueFuture;
@@ -1264,15 +1263,13 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
               merged[0] = true;
               V oldValue = Async.getIfReady(oldValueFuture);
               if (oldValue == null) {
-                return newValueFuture;
+                return CompletableFuture.completedFuture(value);
               }
               V mergedValue = delegate.statsAware(remappingFunction).apply(oldValue, value);
               if (mergedValue == null) {
                 return null;
               } else if (mergedValue == oldValue) {
                 return oldValueFuture;
-              } else if (mergedValue == value) {
-                return newValueFuture;
               }
               return CompletableFuture.completedFuture(mergedValue);
             }, delegate.expiry(), /* recordLoad= */ false, hints);
