@@ -370,6 +370,18 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
   1,000 resident keys for the updates from the start. One such saving pays for about three of the
   losses, and no application profile says which case is common. Reopen with such a profile, or once
   JDK 29 is widely deployed, and compare both cases with the default executor and contended writes.
+- **Testing for the singleton weigher, the disabled ticker or the disabled statistics counter before
+  calling it.** C2 inlines each of these calls for at most two receiver classes, and a third makes
+  it virtual in every cache that shares the compiled code. That takes a weighted and an async cache
+  beside an unweighted one, since every async cache has an `AsyncWeigher`, or a custom ticker or
+  counter beside the two built-in ones. Testing for the default instance first avoids the call. In
+  copies of `GetPutBenchmark` that had used all three classes, puts went from 55 to 57 M ops/s with
+  eight writers (a ratio of 1.00 to 1.08 at 95%) and from 20.7 to 20.9 with one (0.92 to 1.11). With
+  eight readers, a size-bounded cache went from 480 to 472 beside a custom counter (0.87 to 1.21)
+  and from 382 to 439 beside a custom ticker (1.01 to 1.23). These are medians of five paired forks
+  on JDK 25 and a 14-CPU M3 Max. The mixes are rare, and `Weigher.boundedWeigher` already keeps
+  every custom weigher behind one class. Reopen for an application that uses a custom ticker beside
+  the system one, reads caches that do not expire, and shows a measurable gain.
 
 ---
 
@@ -579,7 +591,7 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
 - Neither write-buffer consumer waiting for a producer's publication (`relaxedPoll`). The
   task is not lost: `scheduleAfterWrite` runs after `offer` returns and re-arms. Where a
   weak-memory interleaving defeats that re-arm (the IDLE strand below), the task waits in the
-  buffer for the next write, `cleanUp`, or a read that fills a stripe.
+  buffer for the next write, `cleanUp`, or a read that reports `FULL`.
 - `clear()`'s write-buffer drain loop being unbounded under `evictionLock`. It limits itself:
   every iteration applies a pending write, producers slower than the drain let the buffer empty,
   and faster ones fill it, when `afterWrite`'s inline assist blocks each of them on the lock that
@@ -587,11 +599,11 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
   90 ms. Its `AddTask`s can accumulate sample observations without `climb`, so sample counters
   have no all-history bound; no practical long-counter overflow or impact was established.
 - The write buffer's backpressure is a capacity limit, not a CAS.
-- The constructor's read-buffer and access-policy conditions not naming `expiresVariable()`.
-  Variable expiry shares the `A` classes with access expiry, and their `expiresAfterAccess()`
-  (`timerWheel == null`) answers true inside the `BoundedLocalCache` constructor because the
-  subclass assigns `timerWheel` after `super`, so a variable-expiry cache gets both. Naming
-  `expiresVariable()` would not help: it reads false at that point.
+- Reads polling the reference queues, in place of the random trigger of `Buffer.sampled()`. While
+  references are waiting, every reader contends on the queue's lock, and what a reader polls
+  needs a second queue to reach the thread that holds `evictionLock`. A prototype lost collected
+  interner keys in that handoff, evicted outside the `REFERENCE_THRESHOLD` budget, and left the
+  expired entries of an `expireAfterWrite` cache in place while its reference queues were empty.
 
 **Timing and arithmetic**
 

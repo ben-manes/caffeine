@@ -16,7 +16,6 @@
 package com.github.benmanes.caffeine.cache;
 
 import static com.github.benmanes.caffeine.cache.AsyncCacheSubject.assertThat;
-import static com.github.benmanes.caffeine.cache.BoundedBuffer.BUFFER_SIZE;
 import static com.github.benmanes.caffeine.cache.CacheContext.intern;
 import static com.github.benmanes.caffeine.cache.CacheContextSubject.assertThat;
 import static com.github.benmanes.caffeine.cache.CacheSubject.assertThat;
@@ -153,13 +152,14 @@ final class ReferenceTest {
       maximumSize = Maximum.DISABLED, weigher = CacheWeigher.DISABLED,
       stats = Stats.ENABLED, removalListener = Listener.CONSUMING)
   void getIfPresent_cleanUp(Cache<Int, Int> cache, CacheContext context) {
-    // The reads of a live entry are enough to remove the collected ones
+    // The reads of a live entry are enough to remove the collected ones. One in 64 triggers the
+    // maintenance at random, so the odds that none of the reads do are negligible
     Int key = context.firstKey();
     Int value = context.original().get(key);
     context.clear();
     retry(() -> {
       awaitFullGc();
-      for (int i = 0; i < 2 * BUFFER_SIZE; i++) {
+      for (int i = 0; i < 2_000; i++) {
         assertThat(cache.getIfPresent(key)).isSameInstanceAs(value);
       }
       assertThat(cache.estimatedSize()).isEqualTo(1);

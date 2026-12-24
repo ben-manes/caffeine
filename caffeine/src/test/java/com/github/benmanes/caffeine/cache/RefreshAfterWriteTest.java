@@ -1873,33 +1873,43 @@ final class RefreshAfterWriteTest {
 
   @CheckNoEvictions
   @ParameterizedTest
-  @SuppressWarnings("resource")
   @CacheSpec(implementation = Implementation.Caffeine,
-      loader = Loader.ASYNC_INCOMPLETE, refreshAfterWrite = Expire.ONE_MINUTE)
-  void refresh(LoadingCache<Int, Int> cache, CacheContext context) {
+      population = Population.EMPTY, refreshAfterWrite = Expire.ONE_MINUTE)
+  void refresh(CacheContext context) {
+    var reloads = new AtomicInteger();
+    var loader = new CacheLoader<Int, Int>() {
+      @Override public Int load(Int key) {
+        throw new AssertionError();
+      }
+      @Override public CompletableFuture<Int> asyncReload(
+          Int key, Int oldValue, Executor executor) {
+        reloads.incrementAndGet();
+        return new CompletableFuture<>();
+      }
+    };
+    LoadingCache<Int, Int> cache = context.isAsync()
+        ? context.buildAsync(loader).synchronous()
+        : context.build(loader);
     cache.put(context.absentKey(), context.absentValue());
-    @Var int submitted;
 
     // trigger an automatic refresh
-    submitted = context.executor().submitted();
     context.ticker().advance(Duration.ofMinutes(2));
     var value1 = cache.getIfPresent(context.absentKey());
     assertThat(value1).isEqualTo(context.absentValue());
-    assertThat(context.executor().submitted()).isEqualTo(submitted + 1);
+    assertThat(reloads.get()).isEqualTo(1);
     var automatic1 = cache.policy().refreshes().get(context.absentKey());
 
     // return in-flight future
     var future1 = cache.refresh(context.absentKey());
     assertThat(future1).isSameInstanceAs(automatic1);
-    assertThat(context.executor().submitted()).isEqualTo(submitted + 1);
+    assertThat(reloads.get()).isEqualTo(1);
     future1.complete(intern(context.absentValue().negate()));
 
     // trigger a new automatic refresh
-    submitted = context.executor().submitted();
     context.ticker().advance(Duration.ofMinutes(2));
     var value2 = cache.getIfPresent(context.absentKey());
     assertThat(value2).isEqualTo(context.absentValue().negate());
-    assertThat(context.executor().submitted()).isEqualTo(submitted + 1);
+    assertThat(reloads.get()).isEqualTo(2);
     var automatic2 = cache.policy().refreshes().get(context.absentKey());
 
     var future2 = cache.refresh(context.absentKey());

@@ -19,7 +19,7 @@ paths:
 - Write buffer tasks are never lost: an offer failure falls back to inline maintenance, and a drain
   that passes over an unpublished slot (`relaxedPoll`) is re-armed by that producer's
   `scheduleAfterWrite`, unless a weak-memory interleaving defeats the re-arm, when the task waits
-  for the next write, `cleanUp`, or a read that fills a stripe
+  for the next write, `cleanUp`, or a read that reports `FULL`
 - The drain status state machine (IDLE → REQUIRED → PROCESSING_TO_IDLE/PROCESSING_TO_REQUIRED) ensures single-threaded maintenance
 - Node state encoding: alive (in the map and policy), retired (awaiting policy removal, and still
   mapped until its removal's computation returns), dead (removed from both). A lock-free read can

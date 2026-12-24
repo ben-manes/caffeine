@@ -1152,7 +1152,7 @@ drain has already passed the task's slot, and its exit swap then settles the mac
 with the task still buffered. Retrying against the observed status routes to the processing arm,
 which converts the exit to `PROCESSING_TO_REQUIRED` — the same shape the processing arm has always
 used, and why the two arms now look alike. The end state it prevents was benign (the task is not
-lost; the next write, a `cleanUp`, or a read that fills a stripe drains it, which is the deferral
+lost; the next write, a `cleanUp`, or a read that reports `FULL` drains it, which is the deferral
 already priced for the maintenance-throw path and the `WRITE_BUFFER_MAX` cap) and reaching it
 needs the entry store's visibility to lag the drain's loads, so this is a tidiness fix, not a
 correctness one — recorded because three audit runs have now reached for this machine. `IDLE` is
@@ -1203,6 +1203,30 @@ were measured and rejected: padding `size` 128 bytes away from `table` recovered
 10.35 and 10.28 to 9.02 ns/op) at 128 bytes per cache, and keeping the count in the table's
 trailing slot recovered a third of the gain at one thread and none at eight, for a reason not
 established.
+
+**A cache that only collects references samples its reads.** Without a maximum or an expiration that
+reads extend, a weak or soft cache has no use for a recorded read, but its reads must still trigger
+maintenance so that collected entries leave when there are no writes. `Buffer.sampled()` stores
+nothing and returns `FULL` on one in 64 offers at random, the rate at which a Guava segment cleans
+up after reads. These caches used to fill a `BoundedBuffer` for that signal and discard the records.
+In a copy of `GetPutBenchmark.read_only` with weak keys, sampling took eight readers from 559 to 786
+M ops/s and one reader from 38 to 64 (medians of five paired forks, JDK 25, 14-CPU M3 Max). It also
+saves the buffer, 400 bytes per cache and 5 to 6 KB after eight readers contended for it.
+
+The wait for a cleanup has no fixed bound, but it exceeds 300 reads less than 1% of the time and
+1,000 about once in seven million. One in 256 took a single reader to 81 M ops/s and left eight
+readers where they were, but it makes the average wait four times as long. A backlog waits only
+once: a run that reaches `REFERENCE_THRESHOLD` leaves the status `REQUIRED`, so it is rescheduled or
+the next read continues it. `DiscardingBufferTest.sampled` pins the rate,
+`BoundedLocalCacheTest.readBuffer_sampled` which caches sample, and
+`ReferenceTest.getIfPresent_cleanUp` that the reads of a live entry remove the collected ones.
+
+Both modes are constants of one class, `DiscardingBuffer`. Neither has a body, as that would make it
+a subclass of its own. C2 inlines `readBuffer.offer` for at most two receiver classes, and
+`BoundedBuffer` is the other. With a separate enum for the sampled mode it was a virtual call in
+every read once a JVM had used all three: with eight readers, a cache below half full fell from 543
+to 497 M ops/s and a full one from 327 to 232, though that one varies more (JDK 25).
+`DiscardingBufferTest.oneClass` pins it.
 
 The maximums and weighted sizes (`maximum`, `weightedSize`, and the window and protected pairs) are
 padded from the fields that a hit loads, because the maintenance thread writes them for drained

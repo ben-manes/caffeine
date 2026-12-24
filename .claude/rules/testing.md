@@ -97,8 +97,8 @@ method.
 - `BoundedLocalCache` internals — `BoundedLocalCacheTest`
 - `UnboundedLocalCache` internals — `UnboundedLocalCacheTest`
 - Data structures — `FrequencySketchTest`, `TimerWheelTest`, `BoundedBufferTest`,
-  `StripedBufferTest`, `MpscGrowableArrayQueueTest`, `LinkedDequeTest`, `PacerTest`,
-  `InternerTest`, `WindowClimberTest`
+  `DiscardingBufferTest`, `StripedBufferTest`, `MpscGrowableArrayQueueTest`, `LinkedDequeTest`,
+  `PacerTest`, `InternerTest`, `WindowClimberTest`
 - Climber behavioral pins — `WindowClimberGateTest` (a deterministic three-cell subset of the
   `/climber-gate` battery, run in the standard suite) and `WindowClimberFuzzer`. Bars, the
   pitest separation, and the fuzzer's oracle contract are in `.claude/docs/testing.md`

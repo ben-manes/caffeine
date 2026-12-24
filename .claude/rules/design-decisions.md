@@ -52,6 +52,10 @@ For adjudication, also read your module's section of [ruled-out](../docs/ruled-o
   cache line that `size` dirties. A test that initializes the sketch directly must call
   `recordReads()` too. Keep `readBuffer` volatile because a plain swap is safe only while a new
   buffer's constructor writes nothing, and race detectors flag it.
+- A weak or soft cache without a maximum or read expiration uses `Buffer.sampled()`, which stores
+  nothing and requests a drain on one in 64 hits at random. Don't drop the trigger: a cache that is
+  only read could then keep its collected entries indefinitely. Keep it a constant without a body in
+  `DiscardingBuffer`, since C2 inlines `readBuffer.offer` for at most two receiver classes.
 - The maximums and weighted sizes are padded from the fields that a hit loads
   (`AddMaximum.supertypes`): 120 bytes before the class that adds them, and 120 more before its
   expiring and refreshing subclasses, whose ticker and durations would otherwise follow them.

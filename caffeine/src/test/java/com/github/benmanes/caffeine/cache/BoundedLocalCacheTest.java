@@ -3623,6 +3623,24 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
+  @CacheSpec(compute = Compute.SYNC, population = Population.EMPTY, requiresWeakOrSoft = true,
+      maximumSize = Maximum.DISABLED, weigher = CacheWeigher.DISABLED,
+      expireAfterAccess = Expire.DISABLED, expiry = CacheExpiry.DISABLED)
+  void readBuffer_sampled(BoundedLocalCache<Int, Int> cache) {
+    assertThat(cache.readBuffer).isSameInstanceAs(Buffer.sampled());
+  }
+
+  @ParameterizedTest
+  @CacheSpec(compute = Compute.SYNC, population = Population.EMPTY,
+      maximumSize = Maximum.DISABLED, weigher = CacheWeigher.DISABLED,
+      mustExpireWithAnyOf = {AFTER_ACCESS, VARIABLE}, expiryTime = Expire.ONE_MINUTE,
+      expireAfterAccess = {Expire.DISABLED, Expire.ONE_MINUTE},
+      expiry = {CacheExpiry.DISABLED, CacheExpiry.ACCESS})
+  void readBuffer_expiresAfterRead(BoundedLocalCache<Int, Int> cache) {
+    assertThat(cache.readBuffer).isInstanceOf(BoundedBuffer.class);
+  }
+
+  @ParameterizedTest
   @CacheSpec(implementation = Implementation.Caffeine, compute = Compute.SYNC,
       population = Population.EMPTY, maximumSize = Maximum.FULL,
       weigher = CacheWeigher.DISABLED, expiry = CacheExpiry.DISABLED,

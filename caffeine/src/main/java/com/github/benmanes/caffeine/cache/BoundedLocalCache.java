@@ -287,11 +287,12 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     evictionListener = builder.getEvictionListener(isAsync);
     data = new ConcurrentHashMap<>(builder.getInitialCapacity());
     writeBuffer = new MpscGrowableArrayQueue<>(WRITE_BUFFER_MIN, WRITE_BUFFER_MAX);
-    boolean tracksAccess = evicts() || collectKeys() || collectValues() || expiresAfterAccess();
-    readBuffer = (tracksAccess && !fastpath()) ? new BoundedBuffer<>() : Buffer.disabled();
-    accessPolicy = (evicts() || expiresAfterAccess())
-        ? node -> onAccess(node, Access.HIT)
-        : node -> {};
+    if (evicts() || expiresAfterRead) {
+      readBuffer = fastpath() ? Buffer.disabled() : new BoundedBuffer<>();
+    } else {
+      readBuffer = (collectKeys() || collectValues()) ? Buffer.sampled() : Buffer.disabled();
+    }
+    accessPolicy = node -> onAccess(node, Access.HIT);
 
     if (evicts()) {
       setMaximumSize(builder.getMaximum());

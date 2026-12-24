@@ -15,6 +15,7 @@
  */
 package com.github.benmanes.caffeine.cache;
 
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Consumer;
 
 /**
@@ -37,7 +38,16 @@ interface Buffer<E> {
   /** Returns a no-op implementation. */
   @SuppressWarnings("unchecked")
   static <E> Buffer<E> disabled() {
-    return (Buffer<E>) DisabledBuffer.INSTANCE;
+    return (Buffer<E>) DiscardingBuffer.DISABLED;
+  }
+
+  /**
+   * Returns an implementation that stores nothing and is randomly full, for a cache whose reads
+   * have nothing to record but still trigger its maintenance.
+   */
+  @SuppressWarnings("unchecked")
+  static <E> Buffer<E> sampled() {
+    return (Buffer<E>) DiscardingBuffer.SAMPLED;
   }
 
   /**
@@ -84,10 +94,20 @@ interface Buffer<E> {
   long writes();
 }
 
-enum DisabledBuffer implements Buffer<Object> {
-  INSTANCE;
+/** A buffer that discards every element. */
+enum DiscardingBuffer implements Buffer<Object> {
+  /** Is never full. */
+  DISABLED,
+  /** Is full for one in 64 offers, chosen at random. */
+  SAMPLED;
 
-  @Override public int offer(Object e) { return Buffer.SUCCESS; }
+  static final int SAMPLE_MASK = 63;
+
+  @Override public int offer(Object e) {
+    boolean full = (this == SAMPLED)
+        && ((ThreadLocalRandom.current().nextInt() & SAMPLE_MASK) == 0);
+    return full ? Buffer.FULL : Buffer.SUCCESS;
+  }
   @Override public void drainTo(Consumer<Object> consumer) {}
   @Override public long size() { return 0; }
   @Override public long reads() { return 0; }
