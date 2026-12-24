@@ -722,6 +722,15 @@ the victim's future, so skipping the probe avoids a cache miss when that future 
 100K-entry cache with adjacent futures stayed at 30 ns (M3 Max, JDK 25). Pinned by
 `BoundedLocalCacheTest.evictEntry_readinessProbes`.
 
+**`expires` and `expiresAfterRead` are final fields, though the generated class could answer both.**
+Every hit asks them. While one or two cache classes share the compiled read, C2 replaces the
+answers with constants, and beyond that it calls the class. A copy of `GetPutBenchmark.read_only`
+that first used caches with `expireAfterWrite` and `expireAfterAccess` read a size-bounded one at
+273 M ops/s with the calls and 311 with the fields on JDK 25, and at 302 and 341 on 27 (medians of
+five paired forks, 8 threads on a 14-CPU M3 Max). With one class there was no measurable change. The
+fields fill padding, so no generated class grew. Storing the ticker too made a lone size-bounded
+cache 2 to 9% slower.
+
 **The expiry read protocol pairs timestamp-before-value reads with value-before-timestamp
 writes.** A lock-free read must never return a value whose EXPIRED notification a concurrent
 rewrite already fired. `hasExpired` is therefore timestamp-only and every lock-free reader

@@ -258,7 +258,9 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
   final Weigher<K, V> weigher;
   final Executor executor;
 
+  final boolean expiresAfterRead;
   final boolean isWeighted;
+  final boolean expires;
   final boolean isAsync;
 
   volatile Buffer<Node<K, V>> readBuffer;
@@ -276,6 +278,8 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     this.cacheLoader = cacheLoader;
     executor = builder.getExecutor();
     isWeighted = builder.isWeighted();
+    expiresAfterRead = builder.expiresAfterAccess() || builder.expiresVariable();
+    expires = expiresAfterRead || builder.expiresAfterWrite();
     evictionLock = new ReentrantLock();
     weigher = builder.getWeigher(isAsync);
     drainBuffersTask = new PerformCleanupTask(this);
@@ -485,12 +489,12 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
 
   /** Returns if the cache expires entries by any of its policies. */
   final boolean expires() {
-    return expiresAfterAccess() || expiresAfterWrite() || expiresVariable();
+    return expires;
   }
 
   /** Returns if a read may extend when the entry expires. */
   final boolean expiresAfterRead() {
-    return expiresAfterAccess() || expiresVariable();
+    return expiresAfterRead;
   }
 
   /** Returns if the cache expires entries after a variable time threshold. */

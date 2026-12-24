@@ -353,12 +353,13 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
   small feature checks. After such a fill it saved 7 to 9 ns per hit with `expireAfterAccess` (34.4
   to 26.8 on JDK 25, 34.9 to 26.9 on 27, 28.5 to 21.3 on 29 EA) and 1.4 to 2.2 ns with a size bound.
   It gained nothing on a warm cache and was inconclusive on JDK 17. With three cache types in the
-  JVM, an experiment that stored the feature checks in fields took a size-bounded hit from 20.5 to
-  12.7 ns, but only to 16.2 together with this and the `put` split below, because the compiled read
-  grew (29 EA). Each figure is the mean of 3 or 4 paired forks with one thread on a 14-CPU M3 Max.
-  The caches had a maximum of 100,000 and were filled by five million skewed requests over a million
-  keys, or for two of the size-bounded results 400,000 and 130,000 requests. Reopen for an
-  application that shows the same refusals and a measurable gain from a source change.
+  JVM, an experiment that stored the ticker, the statistics counter and every expiration check in
+  fields took a size-bounded hit from 20.5 to 12.7 ns, but only to 16.2 together with this and the
+  `put` split below, because the compiled read grew (29 EA). Each figure is the mean of 3 or 4
+  paired forks with one thread on a 14-CPU M3 Max. The caches had a maximum of 100,000 and were
+  filled by five million skewed requests over a million keys, or for two of the size-bounded results
+  400,000 and 130,000 requests. Reopen for an application that shows the same refusals and a
+  measurable gain from a source change.
 - **Splitting the update of a live entry out of `put`.** After an insertion-heavy fill, C2 (JDK 18
   and later) leaves up to 12 methods out of line in `put`, because few of the profiled calls reached
   them. Moving the update into its own method saved 3.4 ns per update of a size-bounded cache on JDK
