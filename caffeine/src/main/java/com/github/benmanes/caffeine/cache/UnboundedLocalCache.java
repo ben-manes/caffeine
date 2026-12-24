@@ -299,8 +299,8 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
     if (!data.containsKey(key)) {
       return null;
     }
-    if ((removalListener == null) && !canRefresh && !isRecordingStats) {
-      return data.computeIfPresent(key, remappingFunction);
+    if ((removalListener == null) && !canRefresh) {
+      return data.computeIfPresent(key, statsAware(remappingFunction, /* recordLoad= */ true));
     }
 
     // ensures that the removal notification is processed after the removal has completed
@@ -336,8 +336,8 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
       @Nullable Expiry<? super K, ? super V> expiry, boolean recordLoad,
       @Nullable RemapHints hints) {
     requireNonNull(remappingFunction);
-    if ((removalListener == null) && !canRefresh && (!isRecordingStats || !recordLoad)) {
-      return data.compute(key, remappingFunction);
+    if ((removalListener == null) && !canRefresh) {
+      return data.compute(key, statsAware(remappingFunction, recordLoad));
     }
     return remap(key, statsAware(remappingFunction, recordLoad),
         hints, /* computeIfAbsent= */ true);
@@ -348,8 +348,8 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
       BiFunction<? super V, ? super V, ? extends @Nullable V> remappingFunction) {
     requireNonNull(remappingFunction);
     requireNonNull(value);
-    if ((removalListener == null) && !canRefresh && !isRecordingStats) {
-      return data.merge(key, value, remappingFunction);
+    if ((removalListener == null) && !canRefresh) {
+      return data.merge(key, value, statsAware(remappingFunction));
     }
 
     return remap(key, (K k, @Nullable V oldValue) ->

@@ -2387,8 +2387,8 @@ so it can afford the correct behavior. Adding the `finally` here would make a *f
 siblings). `compute`/`merge`/`computeIfPresent`/`replaceAll` all route through `remap`;
 `computeIfAbsent` uses `doComputeIfAbsent` (BLC) or a direct `data.computeIfAbsent` lambda (ULC).
 An unbounded cache without a loader cannot hold a refresh, so it calls `ConcurrentHashMap`
-directly for all but `replaceAll` unless a removal listener or recorded statistics needs the
-wrapping path.
+directly for all but `replaceAll` unless a removal listener or the statistics of `computeIfAbsent`
+need the wrapping path.
 
 | Verdict | `remap` (compute · merge · computeIfPresent · replaceAll) | `computeIfAbsent` |
 |---|---|---|
