@@ -79,6 +79,12 @@ number of findings or pad the output.
   8, and `currentTimeMillis` also collapses at 8. A multi-threaded measurement of an expiring or
   refreshing cache on the default ticker there measures the clock. Price it on Linux or with a
   cached-clock `Ticker`, and say which.
+- **One reader on the default executor has no steady speed.** Five forks of one build took 38 to 85
+  ns per hit on an M3 Max, so a few pairs can show any ratio. Discard the executor's tasks to time
+  the read alone, or use several readers and report process CPU to include maintenance.
+- **Sustained load throttles a laptop.** Minutes of eight busy threads took one build from 13 to 34
+  ns per hit. Run short bursts with pauses, alternate the arms, and time a fixed loop before and
+  after. Paired ratios survive throttling, absolute times do not.
 - **A false-sharing claim needs placement control.** Under G1 a class on a given classpath settles
   at a nearly fixed `address % 128`, so natural forks all land in one placement class. Rebuild the
   object until it lands on each target placement, pair the arms at the same placement, and check

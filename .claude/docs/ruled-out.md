@@ -348,8 +348,22 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
   most 0.3 ns because C2 then refused their callees. Testing `expires()` in the caller saved 1.2 ns
   there and nothing measurable on a full cache with the default executor. As a proxy for the
   profile at compilation, an unbounded cache hit on fewer than a quarter of the first 5,000 requests
-  in 2 of 24 application traces and 168 of 191 block-storage traces. Reopen for an application
-  that shows the same refusals and a measurable gain from a source change.
+  in 2 of 24 application traces and 168 of 191 block-storage traces. A later version left
+  `afterRead` whole and wrapped `hasExpired`, `setAccessTimeOnRead` and `tryExpireAfterRead` in
+  small feature checks. After such a fill it saved 7 to 9 ns per hit with `expireAfterAccess` (34.4
+  to 26.8 on JDK 25, 34.9 to 26.9 on 27, 28.5 to 21.3 on 29 EA) and 1.4 to 2.2 ns with a size bound.
+  It gained nothing on a warm cache and was inconclusive on JDK 17. With several cache types in the
+  JVM, adding it and the `put` split below to a build with field flags cost 3.5 to 5.4 ns per hit,
+  because the compiled read grew. Reopen for an application that shows the same refusals and a
+  measurable gain from a source change.
+- **Splitting the update of a live entry out of `put`.** After an insertion-heavy fill, C2 (JDK 18
+  and later) leaves up to 12 methods out of line in `put`, because few of the profiled calls reached
+  them. Moving the update into its own method saved 3.4 ns per update of a size-bounded cache on JDK
+  25 (29.9 to 26.5) and 8.4 ns on 29 EA with the default executor (63.5 to 55.1), but cost 1.2 ns
+  when the cache was mostly updated from the start (13.8 to 15.0 on JDK 25) and 1.9 ns after the
+  fill on JDK 17. JDK 21 was inconclusive. One such saving pays for about three of the losses, and
+  no application profile says which case is common. Reopen with such a profile, or once JDK 29 is
+  widely deployed, and compare both cases with the default executor and contended writes.
 
 ---
 
