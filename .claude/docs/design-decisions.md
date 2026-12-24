@@ -715,6 +715,13 @@ save the second: a future can complete, or be obtruded, between the two observat
 On writes, `expirationTimeFor` skips its readiness probe when neither expiration nor refresh
 is enabled. A refresh-only cache still needs the pending load's write-time sentinel.
 
+On eviction, `evictEntry` probes only an expired victim, where the answer decides between evicting
+the entry and keeping its load in flight. Without a removal or eviction listener, nothing else reads
+the victim's future, so skipping the probe avoids a cache miss when that future is cold. Emptying a
+1M-entry cache whose futures were scattered in memory fell from 152 to 62 ns per entry, while a
+100K-entry cache with adjacent futures stayed at 30 ns (M3 Max, JDK 25). Pinned by
+`BoundedLocalCacheTest.evictEntry_readinessProbes`.
+
 **The expiry read protocol pairs timestamp-before-value reads with value-before-timestamp
 writes.** A lock-free read must never return a value whose EXPIRED notification a concurrent
 rewrite already fired. `hasExpired` is therefore timestamp-only and every lock-free reader

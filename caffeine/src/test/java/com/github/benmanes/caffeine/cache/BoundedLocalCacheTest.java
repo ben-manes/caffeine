@@ -3678,14 +3678,7 @@ final class BoundedLocalCacheTest {
    */
   private static int readinessProbes(AsyncCache<Int, Int> cache) {
     var probes = new AtomicInteger();
-    var future = new CompletableFuture<Int>() {
-      @Override public boolean isDone() {
-        probes.incrementAndGet();
-        return super.isDone();
-      }
-    };
-    future.complete(Int.valueOf(1));
-
+    var future = probedFuture(probes);
     cache.put(Int.valueOf(1), future);
     var localCache = asBoundedLocalCache(cache);
     localCache.cleanUp();
@@ -3712,6 +3705,33 @@ final class BoundedLocalCacheTest {
     assertThat(prior).isSameInstanceAs(future);
     assertThat(probes.get()).isEqualTo(hitProbes);
     return hitProbes;
+  }
+
+  @Test
+  void evictEntry_readinessProbes() {
+    // evicting by size leaves the future alone, as only an expired victim consumes the answer
+    var probes = new AtomicInteger();
+    AsyncCache<Int, Int> cache = Caffeine.newBuilder()
+        .executor(Runnable::run).maximumSize(100).buildAsync();
+    cache.put(Int.valueOf(1), probedFuture(probes));
+    cache.synchronous().cleanUp();
+
+    probes.set(0);
+    cache.synchronous().policy().eviction().orElseThrow().setMaximum(0);
+    assertThat(probes.get()).isEqualTo(0);
+    assertThat(cache.asMap()).isEmpty();
+  }
+
+  /** Returns a completed future that counts how often its completion state is inspected. */
+  private static CompletableFuture<Int> probedFuture(AtomicInteger probes) {
+    var future = new CompletableFuture<Int>() {
+      @Override public boolean isDone() {
+        probes.incrementAndGet();
+        return super.isDone();
+      }
+    };
+    future.complete(Int.valueOf(1));
+    return future;
   }
 
   @ParameterizedTest

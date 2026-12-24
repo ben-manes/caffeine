@@ -1107,7 +1107,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
       synchronized (node) {
         ctx.value = node.getValue();
         boolean expired = hasExpired(node, now);
-        boolean computing = isComputingAsync(ctx.value);
+        boolean computing = expired && isComputingAsync(ctx.value);
         if ((key == null) || (ctx.value == null)) {
           ctx.cause = RemovalCause.COLLECTED;
         } else if (cause == RemovalCause.COLLECTED) {
