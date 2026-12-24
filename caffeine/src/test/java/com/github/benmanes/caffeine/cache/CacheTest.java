@@ -1075,7 +1075,7 @@ final class CacheTest {
         .withThrowable(RejectedExecutionException.class)
         .withLevel(ERROR)
         .exclusively())
-        .hasSize(context.isAsync() ? 2 : 1);
+        .hasSize(1);
   }
 
   @ParameterizedTest

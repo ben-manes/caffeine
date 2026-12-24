@@ -102,10 +102,11 @@ paths:
 
 ## Removal Listeners
 
-- `AsyncRemovalListener` chains `thenAccept()` and dispatches through the executor, with inline
-  fallback on rejection. It invokes the listener only for a successful, non-null value; listener
-  exceptions are logged at WARNING and swallowed, an `InterruptedException` after restoring the
-  interrupt status.
+- `AsyncRemovalListener` runs in `notifyRemoval`'s task, so it invokes the listener in place when
+  the future is done. A pending future chains `thenAccept()` and dispatches through the executor,
+  because the callback runs on the thread that completes the future, with inline fallback on
+  rejection. It invokes the listener only for a successful, non-null value; listener exceptions are
+  logged at WARNING and swallowed, an `InterruptedException` after restoring the interrupt status.
 - `LocalCache.notifyOnReplace` captures `oldFuture` in `newFuture.whenComplete(...)` to suppress
   notifications when distinct futures resolve to the same value instance (#593). A listener may
   close that value, so early notification is unsafe. This retains predecessors until their

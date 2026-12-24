@@ -89,7 +89,15 @@ final class Async {
     @SuppressWarnings({"FutureReturnValueIgnored", "PMD.AvoidInstanceofChecksInCatchClause"})
     public void onRemoval(@Nullable K key,
         @Nullable CompletableFuture<@Nullable V> future, RemovalCause cause) {
-      if (future != null) {
+      if (future == null) {
+        return;
+      } else if (future.isDone()) {
+        // notifyRemoval's task already runs on the executor and logs a failure
+        V value = getIfReady(future);
+        if (value != null) {
+          delegate.onRemoval(key, value, cause);
+        }
+      } else {
         future.thenAccept(value -> {
           if (value != null) {
             Runnable task = () -> {

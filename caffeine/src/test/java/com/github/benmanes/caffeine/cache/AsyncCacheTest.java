@@ -44,6 +44,7 @@ import static java.util.function.Function.identity;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -1802,6 +1803,31 @@ final class AsyncCacheTest {
   }
 
   /* --------------- misc --------------- */
+
+  @ParameterizedTest
+  @CheckMaxLogLevel(WARN)
+  @CacheSpec(population = Population.EMPTY,
+      executor = CacheExecutor.DIRECT, removalListener = Listener.MOCKITO)
+  void removalListener_interrupted_inFlight(AsyncCache<Int, Int> cache, CacheContext context) {
+    // The future's dependent stage would otherwise swallow the listener's failure
+    doAnswer(invocation -> { throw uncheckedThrow(new InterruptedException()); })
+        .when(context.removalListener()).onRemoval(any(), any(), any());
+    var future = new CompletableFuture<Int>();
+    cache.put(context.absentKey(), future);
+    cache.asMap().remove(context.absentKey());
+    try {
+      future.complete(context.absentValue());
+      assertThat(Thread.currentThread().isInterrupted()).isTrue();
+    } finally {
+      Thread.interrupted();
+    }
+    assertThat(logEvents()
+        .withMessage("Exception thrown by removal listener")
+        .withThrowable(InterruptedException.class)
+        .withLevel(WARN)
+        .exclusively())
+        .hasSize(1);
+  }
 
   @ParameterizedTest
   @CheckMaxLogLevel(WARN)

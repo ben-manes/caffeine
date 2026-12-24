@@ -30,6 +30,7 @@ import static org.mockito.Mockito.when;
 
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -193,14 +194,46 @@ final class AsyncTest {
   }
 
   @Test
+  void asyncRemoval_ready() {
+    Executor executor = Mockito.mock();
+    RemovalListener<Int, Int> delegate = Mockito.mock();
+    var listener = new AsyncRemovalListener<>(delegate, executor);
+    listener.onRemoval(Int.valueOf(1),
+        CompletableFuture.completedFuture(Int.valueOf(2)), RemovalCause.EXPLICIT);
+    verify(delegate).onRemoval(Int.valueOf(1), Int.valueOf(2), RemovalCause.EXPLICIT);
+    verifyNoInteractions(executor);
+  }
+
+  @ParameterizedTest @MethodSource("unsuccessful")
+  void asyncRemoval_unsuccessful(@Nullable CompletableFuture<@Nullable Integer> future) {
+    RemovalListener<Integer, Integer> delegate = Mockito.mock();
+    var listener = new AsyncRemovalListener<>(delegate, Runnable::run);
+    listener.onRemoval(1, future, RemovalCause.EXPLICIT);
+    verifyNoInteractions(delegate);
+  }
+
+  @Test
+  void asyncRemoval_pending() {
+    var future = new CompletableFuture<@Nullable Int>();
+    RemovalListener<Int, Int> delegate = Mockito.mock();
+    var listener = new AsyncRemovalListener<>(delegate, Runnable::run);
+    listener.onRemoval(Int.valueOf(1), future, RemovalCause.EXPLICIT);
+    verifyNoInteractions(delegate);
+
+    future.complete(Int.valueOf(2));
+    verify(delegate).onRemoval(Int.valueOf(1), Int.valueOf(2), RemovalCause.EXPLICIT);
+  }
+
+  @Test
   void asyncRemoval_executorRejection() {
+    var future = new CompletableFuture<@Nullable Int>();
     var invoked = new AtomicReference<RemovalCause>();
     RemovalListener<Int, Int> delegate = (key, value, cause) -> invoked.set(cause);
     var listener = new AsyncRemovalListener<>(delegate, task -> {
       throw new RejectedExecutionException();
     });
-    listener.onRemoval(Int.valueOf(1),
-        CompletableFuture.completedFuture(Int.valueOf(2)), RemovalCause.EXPLICIT);
+    listener.onRemoval(Int.valueOf(1), future, RemovalCause.EXPLICIT);
+    future.complete(Int.valueOf(2));
     assertThat(invoked.get()).isEqualTo(RemovalCause.EXPLICIT);
   }
 
