@@ -251,7 +251,7 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
   @SuppressWarnings({"FutureReturnValueIgnored", "ResultOfMethodCallIgnored"})
   default void handleCompletion(K key, CompletableFuture<? extends @Nullable V> valueFuture,
       long startTime, boolean deferred, boolean computed) {
-    boolean recordLoad = computed || deferred;
+    boolean recordLoad = deferred || (computed && cache().isRecordingStats());
     if (!recordLoad && Async.isReady(valueFuture)) {
       return;
     }

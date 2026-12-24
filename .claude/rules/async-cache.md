@@ -42,8 +42,9 @@ paths:
   generation tracking for that case.
 - Determine `handleCompletion`'s `deferred` flag **before storing the future**. Sampling only
   after insertion can miss a concurrent completion and leave weight 0 and the sentinel indefinitely.
-  When neither `computed` nor `deferred` is set, recheck readiness after storage before skipping
-  the callback. An obtrusion during the write can require cleanup without a load failure.
+  When there is no load to record (not `deferred`, and not `computed` or statistics are disabled),
+  recheck readiness after storage before skipping the callback. An obtrusion during the write can
+  require cleanup without a load failure.
   A future marked `deferred` can complete before insertion reads it, so a quiet
   `replace` rechecks the entry's sentinel. `AsyncExpiry` cannot distinguish completion from a
   genuine update. Do not defer every creation there: the synchronous `asMap()` compute family

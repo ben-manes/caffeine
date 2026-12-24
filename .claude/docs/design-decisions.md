@@ -2578,11 +2578,12 @@ read-side start broke.
 
 ## Async Put Re-registration
 
-**A direct write of a ready future can skip its completion handler.** The write already weighed
-and dated the value and has no load to record. `handleCompletion` checks readiness again after
-storage because an obtrusion during the write can require removal. An obtrusion after that check
-can still escape cleanup, as it can after a one-shot handler runs. When `computed` or `deferred`
-is set, `handleCompletion` registers the handler even if the future is now ready.
+**A ready future can skip its completion handler when it has no load to record.** The insertion
+already weighed and dated the value. That covers a direct write, and a computation in a cache
+without statistics. `handleCompletion` checks readiness again after storage because an obtrusion
+during the write can require removal. An obtrusion after that check can still escape cleanup, as it
+can after a one-shot handler runs. When `deferred` is set, or `computed` with statistics,
+`handleCompletion` registers the handler even if the future is now ready.
 
 **Reinserting an in-flight future can register two completion handlers.** `LocalAsyncCache.put`
 skips registration when the same future is already mapped (`prior == castedFuture`). If a write
