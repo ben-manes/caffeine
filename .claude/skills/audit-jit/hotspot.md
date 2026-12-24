@@ -169,7 +169,8 @@ since compact object headers are the default from 27.
 
 Retired instructions can resolve a change that a busy host hides. Take the slope between two
 operation counts under `/usr/bin/time -l` on macOS, or use JMH's `perfnorm` on Linux. Its `perfasm`,
-also for Linux, joins samples to the labelled code and needs the hsdis plugin.
+also for Linux, joins samples to the labelled code and needs the hsdis plugin. On macOS the
+optional [profiler step](SKILL.md#where-the-time-goes) can help locate hot instructions.
 
 When two edits affect one compiled path, compare the baseline, each edit alone and both
 together in balanced order. Inspect any reversal on neighboring configurations. A helper

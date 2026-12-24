@@ -19,7 +19,7 @@ For adjudication, also read your module's section of [ruled-out](../docs/ruled-o
   every wrap.
 - Each expiration policy defers its backlog after `EXPIRATION_THRESHOLD` (1000) evictions per
   cycle, the wheel at the end of the bucket in progress. Reference draining polls at most
-  `REFERENCE_THRESHOLD` (1000) per queue. Preserve `PROCESSING_TO_REQUIRED` re-arms.
+  `REFERENCE_THRESHOLD + 1` (1,001) per queue. Preserve `PROCESSING_TO_REQUIRED` re-arms.
   These caps limit eviction/reference work per lock hold, not a waiter's latency on the
   non-fair lock.
 - The wheel's expiration budget counts evictions, not cascades, and is checked only between
@@ -53,9 +53,9 @@ For adjudication, also read your module's section of [ruled-out](../docs/ruled-o
   `recordReads()` too. Keep `readBuffer` volatile because a plain swap is safe only while a new
   buffer's constructor writes nothing, and race detectors flag it.
 - A weak or soft cache without a maximum or read expiration uses `Buffer.sampled()`, which stores
-  nothing and requests a drain on one in 64 hits at random. Don't drop the trigger: a cache that is
-  only read could then keep its collected entries indefinitely. Keep it a constant without a body in
-  `DiscardingBuffer`, since C2 inlines `readBuffer.offer` for at most two receiver classes.
+  nothing and signals `FULL` on one in 64 offers at random. Without that trigger, a cache that is
+  only read could keep its collected entries indefinitely. Keep both `DiscardingBuffer` constants
+  without bodies so C2 sees only two receiver classes at `readBuffer.offer`.
 - The maximums and weighted sizes are padded from the fields that a hit loads
   (`AddMaximum.supertypes`): 120 bytes before the class that adds them, and 120 more before its
   expiring and refreshing subclasses, whose ticker and durations would otherwise follow them.

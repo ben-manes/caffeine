@@ -1836,7 +1836,7 @@ final class AsyncCacheTest {
       executorFailure = ExecutorFailure.EXPECTED, removalListener = Listener.CONSUMING)
   void removalListener_submit_error_log_inFlight(
       AsyncCache<Int, Int> cache, CacheContext context) {
-    // The removal submits a task and so does the completion, on the thread that completes the future
+    // The removal submits a task and so does the completion, on the thread completing the future
     var future = new CompletableFuture<Int>();
     cache.put(context.absentKey(), future);
     cache.asMap().remove(context.absentKey());

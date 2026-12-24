@@ -371,10 +371,10 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
   losses, and no application profile says which case is common. Reopen with such a profile, or once
   JDK 29 is widely deployed, and compare both cases with the default executor and contended writes.
 - **Testing for the singleton weigher, the disabled ticker or the disabled statistics counter before
-  calling it.** C2 inlines each of these calls for at most two receiver classes, and a third makes
-  it virtual in every cache that shares the compiled code. That takes a weighted and an async cache
-  beside an unweighted one, since every async cache has an `AsyncWeigher`, or a custom ticker or
-  counter beside the two built-in ones. Testing for the default instance first avoids the call. In
+  calling it.** When three receiver classes share a call site, C2 can leave a virtual call on the
+  hot path. The weigher experiment used an unweighted cache, a weighted cache and an async cache
+  with its `AsyncWeigher`. The other experiments added a custom ticker or counter to the two
+  built-in ones. Testing for the default instance first avoids the call. In
   copies of `GetPutBenchmark` that had used all three classes, puts went from 55 to 57 M ops/s with
   eight writers (a ratio of 1.00 to 1.08 at 95%) and from 20.7 to 20.9 with one (0.92 to 1.11). With
   eight readers, a size-bounded cache went from 480 to 472 beside a custom counter (0.87 to 1.21)
@@ -636,9 +636,9 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
   listener, insert rate, or executor that cannot keep up sustains that, and a cap sized from the
   write buffer bounds the backlog only by slowing the writers. See
   [Expiration](design-decisions.md#expiration).
-- Collected references drained at `REFERENCE_THRESHOLD` (1000) per queue per cycle, counting
-  polls rather than evictions. The cap bounds the lock *hold*, not a waiter's *wait*; the
-  lock is not fair, so a backlog still monopolizes it. That residual is not the cap failing.
+- Each maintenance cycle polls each reference queue up to `REFERENCE_THRESHOLD + 1` (1,001)
+  times, including stale references. This bounds the work per lock hold. A backlog can still
+  monopolize the non-fair lock across cycles.
 - `nanoTime` overflow at ~73 years.
 - `TimerWheel.advance` returning delta=0 within a tick. The rebased `-1 -> 0` crossing is a
   tick boundary and returns 1; see [TimerWheel](design-decisions.md#timerwheel).

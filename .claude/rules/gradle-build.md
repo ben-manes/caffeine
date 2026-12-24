@@ -65,6 +65,12 @@ because the next push retries a failed snapshot. The signing and Central secrets
 secrets, not environment-scoped; the workflows are guarded against compromised actions, and an
 unsigned bundle cannot be published, since the Portal's validation requires the `.asc` files.
 
+`run-gradle` sets `verify-signature: true` on its Temurin steps, since setup-java otherwise only
+warns when the check fails. The checksum it always verifies comes from the same API as the download
+link, while the key ships with the pinned action. The action rejects the input for other
+distributions. If Adoptium rotates its key, those steps fail until the action is updated or
+`verify-signature-public-key` names the new one.
+
 Central carries `.asc.md5` and friends for releases up to 3.2.4 that the Portal will not
 reproduce. Gradle never generated them; the OSSRH staging API synthesized them server-side.
 

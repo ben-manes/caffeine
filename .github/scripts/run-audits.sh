@@ -17,7 +17,7 @@
 # are held for reconciliation, preserving their findings and coverage limits. A held run stays
 # held until --release records that it was reconciled; audit-output.md §Batch runner says when.
 #
-# Lanes. Claude lanes run SEQUENTIALLY against each other because a Fable or Opus audit draws on
+# Lanes. Claude lanes run SEQUENTIALLY against each other because a Mythos or Opus audit draws on
 # the same quota pool as an interactive session, and a mid-run exhaustion breaks the audit rather
 # than pausing it. The Codex lane draws on a separate pool, so it normally runs in parallel.
 # Selecting audit-jit serializes all lanes in this invocation to isolate its measurements.
@@ -99,8 +99,9 @@ SKILLS_DEFAULT=(
 )
 
 # lane := <report-dir>|<engine>|<model>|<effort>
+# The CLI has no alias for Mythos, so its lane names a version. Update it when a new one ships.
 LANES_DEFAULT=(
-  "fable|claude|fable|max"
+  "mythos|claude|claude-mythos-5-2|max"
   "opus|claude|opus|max"
   "gpt-astra|codex||ultra"
 )
@@ -134,6 +135,10 @@ export CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS="${CLAUDE_CODE_PRINT_BG_WAIT_CEILING
 # context as a cache write.
 export CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL="${CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL:-1h}"
 
+# Use the whole context window. A 1M model otherwise compacts near 400K tokens, unless the user
+# saved a size for that exact version.
+export CLAUDE_CODE_AUTO_COMPACT_WINDOW="${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-1000000}"
+
 DRY_RUN=0; SMOKE=0; CONSOLIDATE_ONLY=0; NO_CONSOLIDATE=0; STATUS_ONLY=0; RELEASE=""
 LANES=("${LANES_DEFAULT[@]}"); SKILLS=("${SKILLS_DEFAULT[@]}")
 
@@ -157,7 +162,7 @@ while [ $# -gt 0 ]; do
       for w in "${want[@]}"; do
         for l in "${LANES_DEFAULT[@]}"; do [ "${l%%|*}" = "$w" ] && sel+=("$l"); done
       done
-      [ ${#sel[@]} -gt 0 ] || die "no lane matched: $arg (have: fable, opus, gpt-astra)"
+      [ ${#sel[@]} -gt 0 ] || die "no lane matched: $arg (have: ${LANES_DEFAULT[*]%%|*})"
       LANES=("${sel[@]}") ;;
     --skills)
       [ $# -ge 2 ] || die "--skills needs a value"
@@ -413,6 +418,7 @@ release_runs() {
 #
 # Weekly limits are per model and reported as "Current week (Fable): 98% used". A bucket labelled
 # with a model name gates ONLY that model -- Fable being exhausted must not stall the Opus lane.
+# Mythos has no bucket of its own and draws on the one labelled Fable.
 # A "Current week (all models):" or unlabelled "Current week:" bucket is a shared limit and gates
 # every model. Only a bucket at or above the threshold can delay a run.
 usage_probe() {
@@ -428,9 +434,10 @@ sess = max([int(m) for m in re.findall(r"Current session:\s*(\d+)%", t)] or [0])
 
 # Only a bucket that applies to this model counts. A shared bucket applies to all.
 model = os.environ.get("MODEL", "").strip().lower()
+models = [model, "fable"] if "mythos" in model else [model]
 def applies(name):
     shared = not name or name.startswith("all")
-    return shared or bool(model and (model in name or name in model))
+    return shared or any(m and (m in name or name in m) for m in models)
 limit = int(os.environ.get("LIMIT_PCT", "90"))
 
 months = {n: i for i, n in enumerate(
@@ -565,10 +572,13 @@ stream_view() {
 
 run_claude() {
   local lane=$1 skill=$2 model=$3 effort=$4 out=$5
+  # A lane's report has to come from its own model. If that model is unavailable, overloaded or
+  # flags a request, fail rather than continue on another as the caller's settings may allow.
+  local own_model='{"fallbackModel": [], "switchModelsOnFlag": false}'
   # No audit calls an MCP server. Keep the caller's connectors out of an unattended session
   # that bypasses permission prompts.
-  local -a cmd=(claude -p "/$skill"
-                 --model "$model" --effort "$effort"
+  local -a cmd=(env CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK=1 claude -p "/$skill"
+                 --model "$model" --effort "$effort" --settings "$own_model"
                  --permission-mode bypassPermissions --strict-mcp-config
                  --output-format stream-json --verbose)
   # Keep past audit outcomes out of discovery. Consolidation uses the caller's settings.
@@ -586,10 +596,15 @@ run_claude() {
 }
 
 run_codex() {
-  local lane=$1 skill=$2 model=$3 effort=$4 out=$5
-  # Keep the configured model and pin this lane's reasoning effort explicitly.
-  local -a cmd=(codex exec "\$$skill" --json
+  local lane=$1 skill=$2 model=$3 effort=$4 out=$5 destination prompt
+  # Core inheritance drops the exported path. Assign it to tool shells and to the parent
+  # in case a shell allowlist filters it out. Keep the skill's argument list empty.
+  destination=$(jq -n --arg path "$PWD/$AUDIT_REPORT_PATH" '$path') || return 1
+  prompt="Use $destination as the assigned synthesis report path.
+\$$skill"
+  local -a cmd=(codex exec "$prompt" --json
                  --dangerously-bypass-approvals-and-sandbox
+                 -c "shell_environment_policy.set.AUDIT_REPORT_PATH=$destination"
                  -c model_reasoning_effort="$effort")
   [ "$RUN_TIMEOUT" -gt 0 ] && cmd=(timeout "$RUN_TIMEOUT" "${cmd[@]}")
   "${cmd[@]}" < /dev/null > "$out" 2>&1
@@ -654,6 +669,15 @@ run_one() (
     write_manifest "$outcome"
     finalized=1
     log "$(counter) $outcome $lane/$skill ($reason)"
+    if [ -n "$attempt_out" ] && [ ! -e "$AUDIT_REPORT_PATH" ]; then
+      log "  missing report: $AUDIT_REPORT_PATH"
+      # A recent file in another lane is only a candidate, never evidence of attribution.
+      local stray
+      while IFS= read -r stray; do
+        log "  unverified candidate report: $stray (ownership and coverage not checked)"
+      done < <(find "$OUT_ROOT" -mindepth 2 -maxdepth 2 -type f -name "$skill.md" \
+        -newermt "$started" 2>/dev/null)
+    fi
   }
 
   # shellcheck disable=SC2329  # Invoked by the EXIT trap.
@@ -730,13 +754,6 @@ run_one() (
     failures=$((failures + 1))
     if [ "$failures" -ge "$retry_max" ]; then
       finish_run failed "CLI exited rc=$rc without writing a report or starting work"
-      # A recent file in another lane is only a candidate, never evidence of attribution.
-      local stray
-      while IFS= read -r stray; do
-        [ -n "$stray" ] &&
-          log "  unverified candidate report: $stray (ownership and coverage not checked)"
-      done < <(find "$OUT_ROOT" -mindepth 2 -maxdepth 2 -name "$skill.md" -newermt "$started" \
-        ! -path "$AUDIT_REPORT_PATH" 2>/dev/null)
       return 1
     fi
     log "  retry  $lane/$skill (ordinary failure rc=$rc; nothing written)"
@@ -803,20 +820,19 @@ consolidate() {
   mkdir -p "$OUT_ROOT/shared"
   log "consolidating into $target"
 
-  local n; n=$(find "$OUT_ROOT" -mindepth 2 -maxdepth 2 -name '*.md' ! -path "$OUT_ROOT/shared/*" \
-                 ! -path "$LOG_ROOT/*" | wc -l | tr -d ' ')
-  [ "$n" -gt 0 ] || { log "  no reports to consolidate"; return 1; }
-  log "  $n reports"
-
-  local rows inventory="(not written on a dry run)"
+  # A relocated report may still have symlinks at its old paths.
+  local n rows inventory="(not written on a dry run)"
   rows=$(printf 'report\taudit_status\trunner_outcome\n'
-    find "$OUT_ROOT" -mindepth 2 -maxdepth 2 -name '*.md' \
+    find "$OUT_ROOT" -mindepth 2 -maxdepth 2 -type f -name '*.md' \
         ! -path "$OUT_ROOT/shared/*" ! -path "$LOG_ROOT/*" | sort |
       while IFS= read -r source; do
         lane=$(basename "$(dirname "$source")"); skill=$(basename "$source" .md)
         printf '%s\t%s\t%s\n' "$source" "$(run_status "$lane" "$skill")" \
           "$(last_status "$lane" "$skill")"
       done)
+  n=$(printf '%s\n' "$rows" | awk 'END { print NR - 1 }')
+  [ "$n" -gt 0 ] || { log "  no reports to consolidate"; return 1; }
+  log "  $n reports"
   if [ "$DRY_RUN" = 0 ]; then
     inventory=$(mktemp "$LOG_ROOT/consolidation-sources.tsv.XXXXXX") || return 1
     printf '%s\n' "$rows" > "$inventory"
@@ -837,7 +853,8 @@ consolidate() {
   # pick a canonical filename and overwrite a source report it was asked to read.
   local prompt
   prompt=$(cat <<'PROMPT'
-Consolidate every audit report under .local/audits/<model>/*.md into the shared queue.
+Consolidate every report in the source inventory supplied by the runner into the shared queue.
+Count a report once even if an older path links to it.
 Read .claude/docs/audit-rounds.md and follow "Consolidated queue" in
 .claude/docs/audit-output.md for the layout, item fields, IDs, and status meanings.
 
@@ -936,7 +953,7 @@ banked=$(banked_count)
 log "plan: ${#LANES[@]} lanes x ${#SKILLS[@]} skills = $TOTAL_RUNS runs; $banked banked, $((TOTAL_RUNS - banked)) outstanding"
 for spec in "${LANES[@]}"; do
   IFS='|' read -r lane engine model effort <<< "$spec"
-  printf '  %-14s %-7s %-7s %s\n' "$lane" "$engine" "${model:-—}" "$effort"
+  printf '  %-14s %-7s %-18s %s\n' "$lane" "$engine" "${model:-—}" "$effort"
 done
 
 if [ "$DRY_RUN" = 1 ]; then

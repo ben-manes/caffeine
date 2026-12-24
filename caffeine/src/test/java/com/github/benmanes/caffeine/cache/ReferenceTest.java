@@ -152,8 +152,9 @@ final class ReferenceTest {
       maximumSize = Maximum.DISABLED, weigher = CacheWeigher.DISABLED,
       stats = Stats.ENABLED, removalListener = Listener.CONSUMING)
   void getIfPresent_cleanUp(Cache<Int, Int> cache, CacheContext context) {
-    // The reads of a live entry are enough to remove the collected ones. One in 64 triggers the
-    // maintenance at random, so the odds that none of the reads do are negligible
+    // The reads of a live entry are enough to remove the collected ones. A cache that records its
+    // reads is maintained when the buffer fills. Any other samples one read in 64, so the odds that
+    // none of these trigger it are negligible
     Int key = context.firstKey();
     Int value = context.original().get(key);
     context.clear();

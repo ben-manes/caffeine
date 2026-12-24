@@ -142,11 +142,26 @@ after a screening stop, and appends a `Runner observation:` line with the reason
 log; the body stays as written. A run that wrote no report keeps only its manifest row. An
 interrupt or TERM records the current run as `incomplete` and stops the battery.
 
+The Codex lane passes the absolute report path in the prompt and sets `AUDIT_REPORT_PATH`
+for tool shells. With `inherit = "core"`, an export in the runner alone does not reach those
+shells. If the expected report is missing, the runner lists recent same-name files as
+unverified candidates. Other lanes can be writing the same skill. Check the attempt log,
+session, revision, workspace, report status and terminal outcome before moving a misplaced
+report and its workstream files into the lane. Preserve screening holds.
+The consolidation inventory counts regular Markdown files in the model directories.
+Keep the report itself in the lane. A symlink at its old path preserves existing links
+without adding a second source.
+
 For Claude `audit-*` calls, the runner sets `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` to
 prevent automatic loading of previous conclusions from the project memory index.
 This also disables [subagent memory](https://code.claude.com/docs/en/sub-agents#enable-persistent-memory),
 including the auditor's operational notes. Keep reusable procedures in the checked-in
 guidance. Quota probes, consolidation, Codex and interactive sessions keep their usual settings.
+
+A Claude run never moves to another model, even when the caller's settings would switch. If its
+model is unavailable, overloaded or flags a request, that session or subagent fails, and a run
+that ends this way is held. The consolidation compares lanes as independent models, so a report
+finished by another model would count as evidence from the wrong one.
 
 The runner dispatches a pair only when it has no report, no `<skill>-*` workstream files and no
 record, and it banks one whose report says `complete` unless the manifest records another outcome.

@@ -30,9 +30,11 @@
       MC_OVERRIDABLE_METHOD_CALL_IN_CONSTRUCTOR,
       MDM_RANDOM_SEED,
       MDM_THREAD_FAIRNESS,
+      MDM_THREAD_YIELD,
       MDM_WAIT_WITHOUT_TIMEOUT,
       NAB_NEEDLESS_BOOLEAN_CONSTANT_CONVERSION,
       NOS_NON_OWNED_SYNCHRONIZATION,
+      NP_PARAMETER_MUST_BE_NONNULL_BUT_MARKED_AS_NULLABLE,
       NSE_NON_SYMMETRIC_EQUALS,
       OI_OPTIONAL_ISSUES_CHECKING_REFERENCE,
       OPM_OVERLY_PERMISSIVE_METHOD,
@@ -42,7 +44,9 @@
       PIS_POSSIBLE_INCOMPLETE_SERIALIZATION,
       PL_PARALLEL_LISTS,
       PMB_INSTANCE_BASED_THREAD_LOCAL,
+      PREDICTABLE_RANDOM,
       PRMC_POSSIBLY_REDUNDANT_METHOD_CALLS,
+      RFI_SET_ACCESSIBLE,
       RV_RETURN_VALUE_IGNORED_NO_SIDE_EFFECT,
       RV_RETURN_VALUE_IGNORED,
       SCII_SPOILED_CHILD_INTERFACE_IMPLEMENTOR,
@@ -75,21 +79,11 @@
   </Match>
   <Match>
     <Class name="com.github.benmanes.caffeine.cache.AbstractLinkedDeque"/>
-    <OR>
+    <Or>
       <Method name="contains"/>
       <Method name="remove"/>
-    </OR>
+    </Or>
     <Bug pattern="AOM_ABSTRACT_OVERRIDDEN_METHOD"/>
-  </Match>
-  <Match>
-    <Class name="com.github.benmanes.caffeine.cache.AbstractLinkedDeque$AbstractLinkedIterator"/>
-    <Method name="&lt;init&gt;"/>
-    <Bug pattern="NP_PARAMETER_MUST_BE_NONNULL_BUT_MARKED_AS_NULLABLE"/>
-  </Match>
-  <Match>
-    <Class name="com.github.benmanes.caffeine.cache.BoundedLocalCache"/>
-    <Method name="admit"/>
-    <Bug pattern="PREDICTABLE_RANDOM"/>
   </Match>
   <Match>
     <Class name="com.github.benmanes.caffeine.cache.BoundedLocalCache"/>
@@ -163,9 +157,7 @@
       <Method name="parseDuration"/>
       <Method name="parseTimeUnit"/>
     </Or>
-    <Bug pattern="
-      NP_NULL_ON_SOME_PATH,
-      NP_PARAMETER_MUST_BE_NONNULL_BUT_MARKED_AS_NULLABLE"/>
+    <Bug pattern="NP_NULL_ON_SOME_PATH"/>
   </Match>
   <Match>
     <Class name="com.github.benmanes.caffeine.cache.stats.CacheStats"/>
@@ -179,10 +171,6 @@
     <Class name="com.github.benmanes.caffeine.cache.FrequencySketch"/>
     <Method name="reset"/>
     <Bug pattern="UWF_FIELD_NOT_INITIALIZED_IN_CONSTRUCTOR"/>
-  </Match>
-  <Match>
-    <Class name="com.github.benmanes.caffeine.cache.LocalLoadingCache"/>
-    <Bug pattern="NP_PARAMETER_MUST_BE_NONNULL_BUT_MARKED_AS_NULLABLE"/>
   </Match>
   <Match>
     <Class name="com.github.benmanes.caffeine.cache.LocalLoadingCache"/>
@@ -370,19 +358,6 @@
     <Bug pattern="UUF_UNUSED_FIELD"/>
   </Match>
   <Match>
-    <OR>
-      <Class name="~com.github.benmanes.caffeine.*Test"/>
-      <Class name="~com.github.benmanes.caffeine.*Subject"/>
-      <Class name="~com.github.benmanes.caffeine.*Profiler"/>
-      <Class name="~com.github.benmanes.caffeine.*Benchmark"/>
-    </OR>
-    <Bug pattern="
-      MDM_THREAD_YIELD,
-      PREDICTABLE_RANDOM,
-      RFI_SET_ACCESSIBLE,
-      NP_PARAMETER_MUST_BE_NONNULL_BUT_MARKED_AS_NULLABLE"/>
-  </Match>
-  <Match>
     <Class name="~com.github.benmanes.caffeine.*Benchmark.*"/>
     <Bug pattern="UWF_FIELD_NOT_INITIALIZED_IN_CONSTRUCTOR"/>
   </Match>
@@ -419,10 +394,10 @@
   </Match>
   <Match>
     <Class name="com.github.benmanes.caffeine.jcache.CacheProxy"/>
-    <OR>
+    <Or>
       <Method name="copyOf"/>
       <Method name="copyValue"/>
-    </OR>
+    </Or>
     <Bug pattern="AI_ANNOTATION_ISSUES_NEEDS_NULLABLE"/>
   </Match>
   <Match>
@@ -493,11 +468,6 @@
     <Bug pattern="IMPROPER_UNICODE"/>
   </Match>
   <Match>
-    <Class name="com.github.benmanes.caffeine.jcache.event.JCacheEvictionListener"/>
-    <Method name="onRemoval"/>
-    <Bug pattern="NP_PARAMETER_MUST_BE_NONNULL_BUT_MARKED_AS_NULLABLE"/>
-  </Match>
-  <Match>
     <Class name="com.github.benmanes.caffeine.jcache.management.JCacheStatisticsMXBean"/>
     <Method name="saturatedAdd"/>
     <Bug pattern="NS_NON_SHORT_CIRCUIT"/>
@@ -519,7 +489,6 @@
     <Bug pattern="
       IMPROPER_UNICODE,
       PATH_TRAVERSAL_IN,
-      PREDICTABLE_RANDOM,
       UPM_UNCALLED_PRIVATE_METHOD,
       FII_USE_ANY_LIMIT_WITH_COUNT,
       UWF_FIELD_NOT_INITIALIZED_IN_CONSTRUCTOR"/>

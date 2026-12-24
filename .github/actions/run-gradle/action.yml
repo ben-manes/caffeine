@@ -55,6 +55,7 @@ runs:
       with:
         java-version: ${{ steps.gradle_toolchain.outputs.version }}
         distribution: temurin
+        verify-signature: true
         cache-jdk: true
     - name: Set up JDK 25 (Fray)
       id: fray_jdk
@@ -70,6 +71,7 @@ runs:
         cache-jdk: true
         java-version: ${{ inputs.java }}
         distribution: ${{ endsWith(inputs.java, '-ea') && 'oracle-openjdk' || inputs.distribution }}
+        verify-signature: ${{ inputs.distribution == 'temurin' && !endsWith(inputs.java, '-ea') }}
     - name: Prepare JDK toolchain
       id: java_toolchain
       env:
@@ -140,4 +142,5 @@ runs:
       with:
         java-version: ${{ steps.gradle_toolchain.outputs.version }}
         distribution: temurin
+        verify-signature: true
         cache-jdk: true

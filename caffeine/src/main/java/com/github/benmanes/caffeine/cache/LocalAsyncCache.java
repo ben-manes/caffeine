@@ -1412,7 +1412,7 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
 
       @Override
       public Iterator<K> iterator() {
-        return new KeyIterator();
+        return new KeyIterator<>(new EntryIterator());
       }
 
       @Override
@@ -1421,11 +1421,11 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
       }
     }
 
-    private final class KeyIterator implements Iterator<K> {
-      final EntryIterator iterator;
+    private static final class KeyIterator<K, V> implements Iterator<K> {
+      final AsMapView<K, V>.EntryIterator iterator;
 
-      KeyIterator() {
-        this.iterator = new EntryIterator();
+      KeyIterator(AsMapView<K, V>.EntryIterator iterator) {
+        this.iterator = requireNonNull(iterator);
       }
 
       @Override
@@ -1581,7 +1581,7 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
 
       @Override
       public Iterator<V> iterator() {
-        return new ValueIterator();
+        return new ValueIterator<>(new EntryIterator());
       }
 
       @Override
@@ -1590,11 +1590,11 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
       }
     }
 
-    private final class ValueIterator implements Iterator<V> {
-      final EntryIterator iterator;
+    private static final class ValueIterator<K, V> implements Iterator<V> {
+      final AsMapView<K, V>.EntryIterator iterator;
 
-      ValueIterator() {
-        this.iterator = new EntryIterator();
+      ValueIterator(AsMapView<K, V>.EntryIterator iterator) {
+        this.iterator = requireNonNull(iterator);
       }
 
       @Override

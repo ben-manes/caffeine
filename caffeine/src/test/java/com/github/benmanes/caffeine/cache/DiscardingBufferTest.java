@@ -53,8 +53,8 @@ final class DiscardingBufferTest {
       }
     }
 
-    // One in 64 is a mean of 1,000 with a standard deviation of 31
-    assertThat(full).isIn(Range.closed(500, 1_500));
+    // Eight standard deviations around the expected 1,000 distinguish one in 64 from one in 128
+    assertThat(full).isIn(Range.closed(750, 1_250));
     checkStoresNothing(buffer);
   }
 

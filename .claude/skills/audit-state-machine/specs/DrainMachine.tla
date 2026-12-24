@@ -32,7 +32,7 @@ Each action names the code it models:
                 the reschedule, which a cleaner covers.
   LkUnlock      a thread that takes the lock and neither maintains nor resets (a control).
   Readers       a read that nudges: one scheduleDrainBuffers call from whatever status it finds
-                (afterRead on a full stripe, or a read that met an expired entry).
+                (afterRead when the offer returns FULL, or a read that met an expired entry).
 
 Policy.setMaximum, the fixed expirations' setExpiresAfter and the Policy snapshots take the lock
 as a cleanUp thread does (lock, maintenance, unlock, reschedule), so a cleaner stands for them;

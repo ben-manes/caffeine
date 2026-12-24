@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: true
 env:
   DEVELOCITY_ACCESS_KEY: ${{ secrets.DEVELOCITY_ACCESS_KEY }}
-  JAVA_VERSION: 21
+  JAVA_VERSION: 25
 
 jobs:
   snyk:
@@ -21,9 +21,9 @@ jobs:
       security-events: write # Needed for uploading security scan results
     container:
       # Incompatible with Harden Runner
-      image: snyk/snyk:gradle-9-jdk24
+      image: snyk/snyk:gradle-9-jdk25
       env:
-        SNYK_INTEGRATION_VERSION: gradle-9-jdk24
+        SNYK_INTEGRATION_VERSION: gradle-9-jdk25
         SNYK_INTEGRATION_NAME: GITHUB_ACTIONS
         FORCE_COLOR: 2
     if: github.event.repository.fork == false
@@ -32,6 +32,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install GPG
+        run: apt-get update && apt-get install -y gnupg
       - name: Setup Gradle
         uses: $/.github/actions/run-gradle
         with:

@@ -260,8 +260,8 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
 
   final boolean expiresAfterRead;
   final boolean isWeighted;
-  final boolean expires;
   final boolean isAsync;
+  final boolean expires;
 
   volatile Buffer<Node<K, V>> readBuffer;
 
@@ -278,20 +278,20 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     this.cacheLoader = cacheLoader;
     executor = builder.getExecutor();
     isWeighted = builder.isWeighted();
-    expiresAfterRead = builder.expiresAfterAccess() || builder.expiresVariable();
-    expires = expiresAfterRead || builder.expiresAfterWrite();
     evictionLock = new ReentrantLock();
     weigher = builder.getWeigher(isAsync);
     drainBuffersTask = new PerformCleanupTask(this);
     nodeFactory = NodeFactory.newFactory(builder, isAsync);
     evictionListener = builder.getEvictionListener(isAsync);
     data = new ConcurrentHashMap<>(builder.getInitialCapacity());
+    expiresAfterRead = builder.expiresAfterAccess() || builder.expiresVariable();
     writeBuffer = new MpscGrowableArrayQueue<>(WRITE_BUFFER_MIN, WRITE_BUFFER_MAX);
     if (evicts() || expiresAfterRead) {
       readBuffer = fastpath() ? Buffer.disabled() : new BoundedBuffer<>();
     } else {
       readBuffer = (collectKeys() || collectValues()) ? Buffer.sampled() : Buffer.disabled();
     }
+    expires = expiresAfterRead || builder.expiresAfterWrite();
     accessPolicy = node -> onAccess(node, Access.HIT);
 
     if (evicts()) {

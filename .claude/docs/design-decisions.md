@@ -723,13 +723,19 @@ the victim's future, so skipping the probe avoids a cache miss when that future 
 `BoundedLocalCacheTest.evictEntry_readinessProbes`.
 
 **`expires` and `expiresAfterRead` are final fields, though the generated class could answer both.**
-Every hit asks them. While one or two cache classes share the compiled read, C2 replaces the
-answers with constants, and beyond that it calls the class. A copy of `GetPutBenchmark.read_only`
-that first used caches with `expireAfterWrite` and `expireAfterAccess` read a size-bounded one at
-273 M ops/s with the calls and 311 with the fields on JDK 25, and at 302 and 341 on 27 (medians of
-five paired forks, 8 threads on a 14-CPU M3 Max). With one class there was no measurable change. The
-fields fill padding, so no generated class grew. Storing the ticker too made a lone size-bounded
-cache 2 to 9% slower.
+Every hit asks both questions. C2 can fold the answers into constants for one or two cache
+classes. On JDK 29 EA, training the read evenly across three classes left virtual calls on the
+hit path. When one class accounted for 80% or 90% of the training reads, C2 inlined the feature
+checks but left a call to `getIfPresent` or its wrapper.
+
+A copy of `GetPutBenchmark.read_only` trained on three size-bounded caches, one with
+`expireAfterWrite`, one with `expireAfterAccess` and one without expiration. The expiring caches
+used a fixed ticker. On the cache without expiration, the fields raised throughput from 273 to
+311 M ops/s on JDK 25 and from 302 to 341 on JDK 27 (medians of five paired forks, 8 threads on
+a 14-CPU M3 Max). With one class this benchmark showed no measurable change, though a separate
+eight-reader test on JDK 25 took 3.8% longer per hit. The fields fit in padding, so no generated
+class grew. Storing the ticker too made a hit on a lone size-bounded cache take 2 to 9% longer (ten
+paired forks of another probe on JDK 25 and 27, one reader, 50,000 entries, maintenance disabled).
 
 **The expiry read protocol pairs timestamp-before-value reads with value-before-timestamp
 writes.** A lock-free read must never return a value whose EXPIRED notification a concurrent
@@ -918,17 +924,16 @@ must move it out of the backlog and back into a wheel bucket, and the flush must
 list shrinking under it. That concurrent-mutation surface in the codebase's most intricate
 structure is why it's deferred, not the mechanism itself.
 
-**Collected references are drained at `REFERENCE_THRESHOLD` (1000) per queue per maintenance
-cycle**, then `PROCESSING_TO_REQUIRED` re-arms the backlog like every other budget here. The
-budget counts *polls* rather than evictions, so a run of stale references cannot extend the
-hold, and each queue gets its own so both make progress. This is the expiration cap's shape
-with a different trigger: a garbage collection clears an arbitrary number of keys or values at
-once, with no user action to blame it on, and the drain then ran to exhaustion under
-`evictionLock`. Measured (M3 Max, JDK 26, 1M weak keys cleared and enqueued at once): one
-`cleanUp()` held the lock **130–190 ms**; capped it is 0.12–0.5 ms per cycle over 1000 cycles,
-and a concurrent writer completed 2.8k–81k operations during the backlog where it had completed
-~1,100. The cost is ~45% more total drain time from the extra cycles. **What the cap does not
-do is bound a concurrent operation's wait**: `rescheduleCleanUpIfIncomplete` re-submits
+**Each maintenance cycle polls at most `REFERENCE_THRESHOLD + 1` (1,001) references per queue.**
+Exhausting that budget sets `PROCESSING_TO_REQUIRED` to re-arm the backlog. Counting *polls*
+keeps stale references within the budget. Each queue gets its own so both make progress.
+A garbage collection can clear an arbitrary number of keys or values at once. The drain used
+to run to exhaustion under `evictionLock`. With 1M weak keys cleared and enqueued at once
+(M3 Max, JDK 26), one `cleanUp()` held the lock **130–190 ms**. The cap reduced the hold to
+0.12–0.5 ms per cycle over 1,000 cycles. A concurrent writer completed 2.8k–81k operations
+during the backlog, up from ~1,100. The extra cycles cost ~45% more total drain time.
+
+**The cap does not bound a concurrent operation's wait.** `rescheduleCleanUpIfIncomplete` re-submits
 immediately on the common pool and `evictionLock` is not fair, so the drainer barges back in
 and the backlog as a whole still holds the lock (a probe acquiring and releasing every 100 µs
 got in 2–92 times over the backlog, capped or not). That residual is shared with the expiration
@@ -1213,19 +1218,24 @@ In a copy of `GetPutBenchmark.read_only` with weak keys, sampling took eight rea
 M ops/s and one reader from 38 to 64 (medians of five paired forks, JDK 25, 14-CPU M3 Max). It also
 saves the buffer, 400 bytes per cache and 5 to 6 KB after eight readers contended for it.
 
-The wait for a cleanup has no fixed bound, but it exceeds 300 reads less than 1% of the time and
-1,000 about once in seven million. One in 256 took a single reader to 81 M ops/s and left eight
-readers where they were, but it makes the average wait four times as long. A backlog waits only
-once: a run that reaches `REFERENCE_THRESHOLD` leaves the status `REQUIRED`, so it is rescheduled or
-the next read continues it. `DiscardingBufferTest.sampled` pins the rate,
-`BoundedLocalCacheTest.readBuffer_sampled` which caches sample, and
-`ReferenceTest.getIfPresent_cleanUp` that the reads of a live entry remove the collected ones.
+The chance of no `FULL` signal in *n* independent offers is `(63/64)^n`, under 1% for 300 offers
+and about one in seven million for 1,000. Sampling one in 256 took a single reader to 81 M ops/s
+and left eight readers where they were, but quadrupled the mean wait for a signal.
+
+A signal lets an idle cache request maintenance. Lock contention and executor delays can postpone
+cleanup. A drain that exhausts either reference queue's budget leaves the status `REQUIRED`, so
+the next read can request another drain without waiting for a sample.
+
+`DiscardingBufferTest.sampled` checks the rate and `BoundedLocalCacheTest.readBuffer_sampled`
+checks which caches sample. `ReferenceTest.getIfPresent_cleanUp` checks that reads of a live
+entry trigger removal of the collected ones.
 
 Both modes are constants of one class, `DiscardingBuffer`. Neither has a body, as that would make it
-a subclass of its own. C2 inlines `readBuffer.offer` for at most two receiver classes, and
-`BoundedBuffer` is the other. With a separate enum for the sampled mode it was a virtual call in
-every read once a JVM had used all three: with eight readers, a cache below half full fell from 543
-to 497 M ops/s and a full one from 327 to 232, though that one varies more (JDK 25).
+a subclass of its own. This leaves C2 two receiver classes at `readBuffer.offer`, including
+`BoundedBuffer`. With a separate enum for the sampled mode, C2 left a virtual call in the
+three-class benchmark. With eight readers, a size-bounded cache that had not begun to record its
+reads fell from 543 to 497 M ops/s, and one that had, with a maximum of 65,536, from 327 to 232,
+though that one varies more (medians of five paired forks, JDK 25, 14-CPU M3 Max).
 `DiscardingBufferTest.oneClass` pins it.
 
 The maximums and weighted sizes (`maximum`, `weightedSize`, and the window and protected pairs) are
@@ -1899,7 +1909,7 @@ meanwhile loses `tryLock`; when a stale copy's empty drain precedes a burst; at 
 `WRITE_BUFFER_MAX` cap, reached only when a concurrent writer refills during the drain; and when its
 `relaxedPoll` passes over a slot a producer has not published. The buffered policy tasks, LRU and
 weight bookkeeping over CHM mappings that are *already committed and visible*, wait for that
-distant fire or any later write, read-stripe or `cleanUp`. Audit witnesses on custom executors
+distant fire or any later read, write or `cleanUp`. Audit witnesses on custom executors
 measured the transient at a few in a thousand isolated write pairs spaced within 300 µs, 0.5-3% of
 burst endings on a warm JVM, 5-8% on a cold JVM or a same-thread executor, and 0.085-0.145% of
 ten-put bursts after a `cleanUp()`; none on the default executor. If the pass over an unpublished

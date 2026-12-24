@@ -138,6 +138,47 @@ keeps the lines that both listings share. For each shared load or allocation, ch
 `size` configuration uses the result. If only the enabled feature needs it, look for a missing
 guard. Then check each sibling operation for the same work without that guard.
 
+### Where the time goes
+
+Optionally sample a loop with [Instructive](https://github.com/richardstartin/instructive)
+to rank the leads. On macOS use JDK 25 or later for the required
+[metadata](https://github.com/richardstartin/instructive/tree/v0.1.7#status-and-limitations).
+Skip this step if method tracking or compile ids are unavailable. Use hsdis outside AArch64.
+
+```bash
+jdk=<java home>; jar=<as above>; w=<workspace>
+mkdir -p "$w/cost" || exit 1
+url=https://repo1.maven.org/maven2/io/github/richardstartin/instructive-agent
+sha=58bef8abf767a1de2c668962a3b144ccade1824fc71b0f44d96c6e4f1ffb6b4a
+tmp=$(mktemp "$w/instructive.XXXXXX") || exit 1
+curl -fsSL -o "$tmp" "$url/0.1.7/instructive-agent-0.1.7.jar" || exit 1
+echo "$sha  $tmp" | shasum -a 256 -c - || exit 1
+agent="$w/instructive.jar"
+mv "$tmp" "$agent" || exit 1
+"$jdk/bin/javac" -cp "$agent" -d "$w/probe" .claude/skills/audit-jit/Samples.java || exit 1
+out="$w/cost/getIfPresent-size"
+"$jdk/bin/java" -XX:+UnlockDiagnosticVMOptions -XX:+DebugNonSafepoints \
+  '-XX:CompileCommand=print,HitProbe::*' \
+  '-XX:CompileCommand=print,com.github.benmanes.caffeine.cache.*::*' \
+  --enable-native-access=ALL-UNNAMED -javaagent:"$agent" \
+  -cp "$jar:$w/probe:$agent" \
+  Samples "$out.tsv" 2 HitProbe cell getIfPresent size hit 10 > "$out.dump" || exit 1
+.claude/skills/audit-jit/survivors.py "$out.dump" --samples "$out.tsv"
+```
+
+[Samples](Samples.java) starts sampling after two seconds and stops when the main class returns.
+The last argument extends the `HitProbe` loop by ten seconds. The delay alone cannot establish
+that C2 finished. Check which compilations ran during the window.
+
+- Compare the CPU sample count and compiled fraction with the number of instruction samples
+  exported and how many matched printed C2 instructions in the same JVM. Percentages use all
+  exported samples, including those without a printed C2 body. The listing shows compilations
+  and source lines with at least 1%. Inlined lines overlap. Inspect the code before attributing
+  `unlabelled` samples to a particular mechanism.
+- The macOS CPU timer covers the process. Threads may be sampled unevenly. `HitProbe` runs
+  maintenance on the calling thread, which changes the workload. A small share under sparse
+  coverage leaves a lead open. Measure any savings separately without the profiler.
+
 ### Cover the rest
 
 - Cover what the sweep leaves out for the operations in scope: misses, inserts, bulk and iteration

@@ -85,8 +85,8 @@ public final class HitProbe {
 
   /** Sweeps the operations and configurations that contain a match for the optional patterns. */
   public static void main(String[] args) throws Exception {
-    if ((args.length == 4) && args[0].equals("cell")) {
-      measure(args[1], args[2], args[3]);
+    if ((args.length >= 4) && args[0].equals("cell")) {
+      measure(args[1], args[2], args[3], (args.length > 4) ? Integer.parseInt(args[4]) : 0);
       return;
     }
     var operation = Pattern.compile((args.length > 0) ? args[0] : "");
@@ -253,7 +253,7 @@ public final class HitProbe {
 
   /** Warms the operation under the profile and prints the bytes per call on resident entries. */
   @SuppressWarnings("deprecation")
-  private static void measure(String name, String config, String profile) {
+  private static void measure(String name, String config, String profile, int seconds) {
     if (profile.equals("fill")) {
       fill(new Target(name, config, FILL));
     }
@@ -293,6 +293,12 @@ public final class HitProbe {
     }
     long allocated = threads.getThreadAllocatedBytes(self) - before;
     System.out.printf(Locale.ROOT, "%n%.1f%n", allocated / ((double) ROUNDS * KEYS));
+
+    // Continue for a profiler to sample
+    long end = System.nanoTime() + Duration.ofSeconds(seconds).toNanos();
+    while ((System.nanoTime() - end) < 0) {
+      loop(target.operation, target.lookups);
+    }
   }
 
   /** Runs the operation on an empty cache until it holds every key, so it is compiled on misses. */
