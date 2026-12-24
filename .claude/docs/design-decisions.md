@@ -1527,6 +1527,14 @@ prescreen; otherwise a surviving subset can incorrectly compare equal. Preserve 
 frequency counters. This prevents iteration from polluting the eviction policy.
 Expired entries are skipped during iteration.
 
+**View iterators keep the next key and value, not an entry.** An entry held in a field, whether
+between `hasNext()` and `next()` or to remember its key for `remove()`, escapes, so C2 allocates one
+per element. Key and value traversals of an async cache's synchronous view therefore use `nextKey()`
+and `nextValue()`: on JDK 25, reading the key from `next()` still allocated the entry when that call
+was not inlined. Iterating the keys when the cache is unbounded fell from 48 to 0 bytes and from 13
+to 6 ns per element (M3 Max, JDK 25). Once a JVM has run every cache type through the loop, the
+allocation still falls but the time barely does.
+
 **Under `weakKeys()` the key and entry spliterators still claim `DISTINCT`, and must.** The
 `weakKeys()` javadoc names `IdentityHashMap` as the model for its semantics, and the JDK's own
 identity-keyed map advertises `DISTINCT` on exactly those two spliterators while omitting it on

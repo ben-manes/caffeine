@@ -971,7 +971,7 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
   static final class ValueIterator<K, V> implements Iterator<V> {
     final UnboundedLocalCache<K, V> cache;
     final Iterator<Entry<K, V>> iterator;
-    @Nullable Entry<K, V> entry;
+    @Nullable K removalKey;
 
     ValueIterator(UnboundedLocalCache<K, V> cache) {
       this.iterator = cache.data.entrySet().iterator();
@@ -985,18 +985,19 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
 
     @Override
     public V next() {
-      entry = iterator.next();
+      Entry<K, V> entry = iterator.next();
+      removalKey = entry.getKey();
       return entry.getValue();
     }
 
     @Override
     @SuppressWarnings("ResultOfMethodCallIgnored")
     public void remove() {
-      if (entry == null) {
+      if (removalKey == null) {
         throw new IllegalStateException();
       }
-      cache.remove(entry.getKey());
-      entry = null;
+      cache.remove(removalKey);
+      removalKey = null;
     }
   }
 
@@ -1163,7 +1164,7 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
   static final class EntryIterator<K, V> implements Iterator<Entry<K, V>> {
     final UnboundedLocalCache<K, V> cache;
     final Iterator<Entry<K, V>> iterator;
-    @Nullable Entry<K, V> entry;
+    @Nullable K removalKey;
 
     EntryIterator(UnboundedLocalCache<K, V> cache) {
       this.iterator = cache.data.entrySet().iterator();
@@ -1177,18 +1178,19 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
 
     @Override
     public Entry<K, V> next() {
-      entry = iterator.next();
-      return new WriteThroughEntry<>(cache, entry.getKey(), entry.getValue());
+      Entry<K, V> entry = iterator.next();
+      removalKey = entry.getKey();
+      return new WriteThroughEntry<>(cache, removalKey, entry.getValue());
     }
 
     @Override
     @SuppressWarnings("ResultOfMethodCallIgnored")
     public void remove() {
-      if (entry == null) {
+      if (removalKey == null) {
         throw new IllegalStateException();
       }
-      cache.remove(entry.getKey());
-      entry = null;
+      cache.remove(removalKey);
+      removalKey = null;
     }
   }
 

@@ -1415,7 +1415,7 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
 
       @Override
       public Iterator<K> iterator() {
-        return new KeyIterator<>(new EntryIterator());
+        return new KeyIterator();
       }
 
       @Override
@@ -1424,11 +1424,11 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
       }
     }
 
-    private static final class KeyIterator<K, V> implements Iterator<K> {
-      private final Iterator<Entry<K, V>> iterator;
+    private final class KeyIterator implements Iterator<K> {
+      final EntryIterator iterator;
 
-      KeyIterator(Iterator<Entry<K, V>> iterator) {
-        this.iterator = requireNonNull(iterator);
+      KeyIterator() {
+        this.iterator = new EntryIterator();
       }
 
       @Override
@@ -1438,7 +1438,7 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
 
       @Override
       public K next() {
-        return iterator.next().getKey();
+        return iterator.nextKey();
       }
 
       @Override
@@ -1584,7 +1584,7 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
 
       @Override
       public Iterator<V> iterator() {
-        return new ValueIterator<>(new EntryIterator());
+        return new ValueIterator();
       }
 
       @Override
@@ -1593,11 +1593,11 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
       }
     }
 
-    private static final class ValueIterator<K, V> implements Iterator<V> {
-      private final Iterator<Entry<K, V>> iterator;
+    private final class ValueIterator implements Iterator<V> {
+      final EntryIterator iterator;
 
-      ValueIterator(Iterator<Entry<K, V>> iterator) {
-        this.iterator = requireNonNull(iterator);
+      ValueIterator() {
+        this.iterator = new EntryIterator();
       }
 
       @Override
@@ -1607,7 +1607,7 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
 
       @Override
       public V next() {
-        return iterator.next().getValue();
+        return iterator.nextValue();
       }
 
       @Override
@@ -1762,7 +1762,8 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
 
     private final class EntryIterator implements Iterator<Entry<K, V>> {
       final Iterator<Entry<K, CompletableFuture<V>>> iterator;
-      @Nullable Entry<K, V> cursor;
+      @Nullable K key;
+      @Nullable V value;
       @Nullable K removalKey;
 
       EntryIterator() {
@@ -1771,14 +1772,39 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
 
       @Override
       public boolean hasNext() {
-        while ((cursor == null) && iterator.hasNext()) {
+        while ((value == null) && iterator.hasNext()) {
           Entry<K, CompletableFuture<V>> entry = iterator.next();
-          V value = Async.getIfReady(entry.getValue());
+          value = Async.getIfReady(entry.getValue());
           if (value != null) {
-            cursor = new WriteThroughEntry<>(AsMapView.this, entry.getKey(), value);
+            key = entry.getKey();
           }
         }
-        return (cursor != null);
+        return (value != null);
+      }
+
+      /** Invalidates the current position so that the iterator may compute the next position. */
+      void advance() {
+        value = null;
+        key = null;
+      }
+
+      K nextKey() {
+        if (!hasNext()) {
+          throw new NoSuchElementException();
+        }
+        removalKey = key;
+        advance();
+        return requireNonNull(removalKey);
+      }
+
+      V nextValue() {
+        if (!hasNext()) {
+          throw new NoSuchElementException();
+        }
+        removalKey = key;
+        V val = value;
+        advance();
+        return requireNonNull(val);
       }
 
       @Override
@@ -1786,10 +1812,10 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
         if (!hasNext()) {
           throw new NoSuchElementException();
         }
-        K key = requireNonNull(cursor).getKey();
-        Entry<K, V> entry = cursor;
+        var entry = new WriteThroughEntry<>(
+            AsMapView.this, requireNonNull(key), requireNonNull(value));
         removalKey = key;
-        cursor = null;
+        advance();
         return entry;
       }
 
