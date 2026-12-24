@@ -72,6 +72,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -1827,6 +1828,24 @@ final class AsyncCacheTest {
         .withLevel(WARN)
         .exclusively())
         .hasSize(1);
+  }
+
+  @ParameterizedTest
+  @CheckMaxLogLevel(ERROR)
+  @CacheSpec(population = Population.EMPTY, executor = CacheExecutor.REJECTING,
+      executorFailure = ExecutorFailure.EXPECTED, removalListener = Listener.CONSUMING)
+  void removalListener_submit_error_log_inFlight(
+      AsyncCache<Int, Int> cache, CacheContext context) {
+    // The removal submits a task and so does the completion, on the thread that completes the future
+    var future = new CompletableFuture<Int>();
+    cache.put(context.absentKey(), future);
+    cache.asMap().remove(context.absentKey());
+    future.complete(context.absentValue());
+    assertThat(logEvents()
+        .withMessage("Exception thrown when submitting removal listener")
+        .withThrowable(RejectedExecutionException.class)
+        .withLevel(ERROR))
+        .hasSize(2);
   }
 
   @ParameterizedTest

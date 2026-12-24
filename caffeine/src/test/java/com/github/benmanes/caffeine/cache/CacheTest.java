@@ -1068,7 +1068,7 @@ final class CacheTest {
   @CacheSpec(implementation = Implementation.Caffeine, population = Population.SINGLETON,
       executor = CacheExecutor.REJECTING, executorFailure = ExecutorFailure.EXPECTED,
       removalListener = Listener.CONSUMING)
-  void removalListener_submit_error_log(Cache<Int, Int> cache, CacheContext context) {
+  void removalListener_submit_error_log(Cache<Int, Int> cache) {
     cache.invalidateAll();
     assertThat(logEvents()
         .withMessage("Exception thrown when submitting removal listener")

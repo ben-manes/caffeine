@@ -28,6 +28,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import java.util.ArrayDeque;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
@@ -214,13 +215,15 @@ final class AsyncTest {
 
   @Test
   void asyncRemoval_pending() {
+    var tasks = new ArrayDeque<Runnable>();
     var future = new CompletableFuture<@Nullable Int>();
     RemovalListener<Int, Int> delegate = Mockito.mock();
-    var listener = new AsyncRemovalListener<>(delegate, Runnable::run);
+    var listener = new AsyncRemovalListener<>(delegate, tasks::add);
     listener.onRemoval(Int.valueOf(1), future, RemovalCause.EXPLICIT);
+    future.complete(Int.valueOf(2));
     verifyNoInteractions(delegate);
 
-    future.complete(Int.valueOf(2));
+    tasks.removeFirst().run();
     verify(delegate).onRemoval(Int.valueOf(1), Int.valueOf(2), RemovalCause.EXPLICIT);
   }
 

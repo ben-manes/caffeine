@@ -70,8 +70,10 @@ final class Async {
   }
 
   /**
-   * A removal listener that asynchronously forwards the value stored in a {@link CompletableFuture}
-   * if successful to the user-supplied removal listener.
+   * A removal listener that forwards the value stored in a {@link CompletableFuture} if successful
+   * to the user-supplied removal listener. This must be called within the task submitted by
+   * {@link LocalCache#notifyRemoval}, which logs a failure, as the value is forwarded in place if
+   * the future is done.
    */
   static final class AsyncRemovalListener<K, V>
       implements RemovalListener<K, CompletableFuture<@Nullable V>>, Serializable {
@@ -92,7 +94,6 @@ final class Async {
       if (future == null) {
         return;
       } else if (future.isDone()) {
-        // notifyRemoval's task already runs on the executor and logs a failure
         V value = getIfReady(future);
         if (value != null) {
           delegate.onRemoval(key, value, cause);
