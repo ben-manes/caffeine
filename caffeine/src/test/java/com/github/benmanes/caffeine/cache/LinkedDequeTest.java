@@ -29,6 +29,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.ConcurrentModificationException;
 import java.util.Deque;
 import java.util.List;
 import java.util.NoSuchElementException;
@@ -821,6 +822,17 @@ final class LinkedDequeTest {
       remaining++;
     }
     assertThat(remaining).isEqualTo(SIZE - 1);
+    assertThat(deque).hasSize(SIZE - 1);
+  }
+
+  @ParameterizedTest @MethodSource("full")
+  void iterator_concurrentModification(LinkedDeque<LinkedValue> deque) {
+    var iterator = deque.iterator();
+    var first = iterator.next();
+    assertThat(deque.removeFirst()).isSameInstanceAs(first);
+
+    assertThrows(ConcurrentModificationException.class, iterator::hasNext);
+    assertThrows(ConcurrentModificationException.class, iterator::remove);
     assertThat(deque).hasSize(SIZE - 1);
   }
 

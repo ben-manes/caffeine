@@ -205,10 +205,16 @@ pitest {
   // BoundedLocalCache / UnboundedLocalCache are intentionally excluded because the
   // @CacheSpec parameterized test suite makes PIT's main process OOM during coverage
   // collection regardless of heap size.
-  targetClasses = setOf(fqcn("AbstractLinkedDeque"), fqcn("Async"), fqcn("BoundedBuffer"),
-    fqcn("Caffeine"), fqcn("CaffeineSpec"), fqcn("FrequencySketch"), fqcn("Interner"),
-    fqcn("MpscGrowableArrayQueue"), fqcn("Pacer"), fqcn("Scheduler"),
-    fqcn("StripedBuffer"), fqcn("TimerWheel"), fqcn("WindowClimber") + "*")
+  // PIT matches binary names. Include nested classes and the other implementations in each file.
+  targetClasses = setOf(
+    fqcn("AbstractLinkedDeque*"), fqcn("Async"), fqcn("Async\$*"),
+    fqcn("BaseMpscLinkedArrayQueue*"), fqcn("BBHeader*"), fqcn("BoundedBuffer*"),
+    fqcn("Caffeine"), fqcn("CaffeineSpec"), fqcn("DisabledFuture"), fqcn("DisabledScheduler"),
+    fqcn("ExecutorServiceScheduler"), fqcn("FrequencySketch"), fqcn("GuardedScheduler"),
+    fqcn("Interned"), fqcn("Interner"), fqcn("MpscChunkedArrayQueue*"),
+    fqcn("MpscGrowableArrayQueue"), fqcn("Pacer"), fqcn("Scheduler"), fqcn("StripedBuffer"),
+    fqcn("StrongInterner"), fqcn("SystemScheduler"), fqcn("TimerWheel*"), fqcn("WeakInterner"),
+    fqcn("WindowClimber*"))
   targetTests = setOf(fqcn("AsyncTest"), fqcn("BoundedBufferTest"),
     fqcn("CaffeineSpecTest"), fqcn("CaffeineTest"), fqcn("FrequencySketchTest"),
     fqcn("InternerTest"), fqcn("LinkedDequeTest"), fqcn("MpscGrowableArrayQueueTest"),
@@ -357,7 +363,6 @@ testing.suites {
       implementation(libs.jazzer)
       implementation(libs.mockito)
       implementation(testFixtures(project()))
-      runtimeOnly.bundle(libs.bundles.slf4j.nop)
     }
     targets.configureEach {
       testTask.configure {
@@ -368,6 +373,7 @@ testing.suites {
             isEnabled = false
           }
         }
+        systemProperty("slf4jtest.capture.level", "OFF")
         environment("JAZZER_FUZZ", "1")
         // Jazzer prefers this to each fuzz test's maxDuration, e.g. -PfuzzDuration=1h
         val fuzzDuration = providers.gradleProperty("fuzzDuration")
@@ -442,7 +448,7 @@ testing.suites {
     dependencies {
       implementation(project())
       implementation(libs.lincheck)
-      runtimeOnly.bundle(libs.bundles.slf4j.nop)
+      implementation(testFixtures(project()))
     }
     targets.configureEach {
       testTask.configure {

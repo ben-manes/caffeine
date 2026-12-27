@@ -197,6 +197,20 @@ final class FrequencySketchTest {
   }
 
   @Test
+  void increment_partiallySaturated() {
+    // Key zero uses the low nibble in each of the four even slots of the first block
+    for (int slot = 0; slot < 8; slot += 2) {
+      var sketch = makeSketch(512);
+      for (int i = 0; i < 15; i++) {
+        assertThat(sketch.incrementAt(slot, 0)).isTrue();
+      }
+      sketch.increment(0);
+      assertThat(sketch.frequency(0)).isEqualTo(1);
+      assertThat(sketch.size).isEqualTo(1);
+    }
+  }
+
+  @Test
   void increment_distinct() {
     var sketch = makeSketch(512);
     sketch.increment(item);

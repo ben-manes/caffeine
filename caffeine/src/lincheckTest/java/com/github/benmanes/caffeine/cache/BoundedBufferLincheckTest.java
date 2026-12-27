@@ -35,6 +35,33 @@ import org.junit.jupiter.api.Test;
  */
 final class BoundedBufferLincheckTest {
 
+  /** Each successful offer must have claimed its own slot. */
+  @Test
+  void ringBuffer_racingOffers() {
+    Lincheck.runConcurrentTest(LincheckOptions.modelChecking().invocationsPerIteration, () -> {
+      var ring = new BoundedBuffer.RingBuffer<>(0);
+      int[] result = {FULL, FULL};
+      var first = new Thread(() -> result[0] = ring.offer(1));
+      var second = new Thread(() -> result[1] = ring.offer(2));
+      try {
+        first.start();
+        second.start();
+        first.join();
+        second.join();
+      } catch (InterruptedException e) {
+        throw new AssertionError(e);
+      }
+
+      var drained = new ArrayList<Integer>();
+      ring.drainTo(drained::add);
+      assertEquals(0, drained.indexOf(0));
+      for (int i = 0; i < result.length; i++) {
+        assertEquals(drained.contains(i + 1) ? SUCCESS : FAILED, result[i]);
+      }
+      assertEquals(ring.writes(), drained.size());
+    });
+  }
+
   @Test
   void concurrent_offer() {
     Lincheck.runConcurrentTest(stress().invocationsPerIteration, () -> {

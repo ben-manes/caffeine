@@ -440,6 +440,34 @@ final class CaffeinatedGuavaTest {
   }
 
   @Test
+  void refresh_canceledReload_allowsRetry() {
+    var first = SettableFuture.<Integer>create();
+    var second = SettableFuture.<Integer>create();
+    var reloads = ImmutableList.of(first, second).iterator();
+    LoadingCache<Integer, Integer> cache = CaffeinatedGuava.build(
+        Caffeine.newBuilder().executor(MoreExecutors.directExecutor()),
+        new CacheLoader<>() {
+          @Override public Integer load(Integer key) {
+            throw new UnsupportedOperationException();
+          }
+          @Override public ListenableFuture<Integer> reload(Integer key, Integer oldValue) {
+            return reloads.next();
+          }
+        });
+    cache.put(1, 2);
+
+    cache.refresh(1);
+    assertTrue(first.cancel(false));
+    assertThat(cache.getIfPresent(1)).isEqualTo(2);
+
+    cache.refresh(1);
+    assertFalse(reloads.hasNext());
+    assertThat(cache.getIfPresent(1)).isEqualTo(2);
+    second.set(3);
+    assertThat(cache.getIfPresent(1)).isEqualTo(3);
+  }
+
+  @Test
   void reload_interrupted() {
     LoadingCache<Integer, Integer> cache = CaffeinatedGuava.build(
         Caffeine.newBuilder().executor(MoreExecutors.directExecutor()),

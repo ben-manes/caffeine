@@ -19,6 +19,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.slf4j.event.Level.TRACE;
 
+import java.lang.ref.Reference;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
@@ -209,7 +210,11 @@ final class UnboundedLocalCacheTest {
     var reference = notifyingCache(tasks);
 
     assertThat(tasks).hasSize(1);
-    GcFinalization.awaitClear(reference);
+    try {
+      GcFinalization.awaitClear(reference);
+    } finally {
+      Reference.reachabilityFence(tasks);
+    }
   }
 
   private static WeakReference<UnboundedLocalCache<Integer, Integer>> notifyingCache(

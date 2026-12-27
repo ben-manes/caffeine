@@ -58,7 +58,7 @@ final class MpscGrowableArrayQueueTest {
   @Test
   void constructor_maxCapacity_tooSmall() {
     assertThrows(IllegalArgumentException.class, () ->
-        new MpscGrowableArrayQueue<Integer>(/* initialCapacity= */ 4, /* maxCapacity= */ 1));
+        new MpscGrowableArrayQueue<Integer>(/* initialCapacity= */ 2, /* maxCapacity= */ 2));
   }
 
   @Test
@@ -71,6 +71,9 @@ final class MpscGrowableArrayQueueTest {
   void constructor() {
     var queue = new MpscGrowableArrayQueue<Integer>(/* initialCapacity= */ 4, /* maxCapacity= */ 8);
     assertThat(queue.capacity()).isEqualTo(8);
+
+    // Rounding the initial capacity to the maximum is valid
+    assertThat(new MpscGrowableArrayQueue<>(3, 4).capacity()).isEqualTo(4);
   }
 
   /* --------------- Size --------------- */
@@ -101,6 +104,25 @@ final class MpscGrowableArrayQueueTest {
     var queue = makePopulated(POPULATED_SIZE);
     assertThat(queue.offer(1)).isTrue();
     assertThat(queue).hasSize(POPULATED_SIZE + 1);
+  }
+
+  @Test
+  void offer_growAfterDrain() {
+    var queue = new MpscGrowableArrayQueue<Integer>(4, 8);
+    for (int i = 0; i < 3; i++) {
+      assertThat(queue.offer(i)).isTrue();
+      assertThat(queue.poll()).isEqualTo(i);
+    }
+
+    // The first resize now sees a nonzero consumer index
+    for (int i = 0; i < queue.capacity(); i++) {
+      assertThat(queue.offer(i)).isTrue();
+    }
+    assertThat(queue.offer(-1)).isFalse();
+    for (int i = 0; i < queue.capacity(); i++) {
+      assertThat(queue.relaxedPoll()).isEqualTo(i);
+    }
+    assertThat(queue.relaxedPoll()).isNull();
   }
 
   @Test
@@ -177,6 +199,14 @@ final class MpscGrowableArrayQueueTest {
     }
     assertThat(queue.relaxedPoll()).isNull();
     assertThat(queue).isEmpty();
+
+    // The first drain crossed several arrays. Revisit every slot in the final array
+    // while empty, before a producer can overwrite a stale element.
+    for (int i = 0; i < FULL_SIZE; i++) {
+      assertThat(queue.offer(i)).isTrue();
+      assertThat(queue.relaxedPoll()).isEqualTo(i);
+      assertThat(queue.relaxedPoll()).isNull();
+    }
   }
 
   /* --------------- Peek --------------- */
@@ -240,6 +270,9 @@ final class MpscGrowableArrayQueueTest {
     var queue = makePopulated(POPULATED_SIZE);
     assertThat(queue.currentConsumerIndex()).isEqualTo(0);
     assertThat(queue.currentProducerIndex()).isEqualTo(POPULATED_SIZE);
+    assertThat(queue.isEmpty()).isFalse();
+    assertThat(queue.poll()).isEqualTo(0);
+    assertThat(queue.currentConsumerIndex()).isEqualTo(1);
   }
 
   @Test
@@ -409,6 +442,7 @@ final class MpscGrowableArrayQueueTest {
     var producerA = executor.submit(() ->
         assertThrows(OutOfMemoryError.class, () -> queue.offer(99)));
     awaitUninterruptibly(resizing);
+    int sizeDuringResize = queue.size();
 
     // Producer B: offers while A holds producerIndex odd and must make progress after A throws
     var producerB = executor.submit(() -> assertThat(queue.offer(100)).isTrue());
@@ -418,6 +452,7 @@ final class MpscGrowableArrayQueueTest {
 
     producerA.get(10, TimeUnit.SECONDS);
     producerB.get(10, TimeUnit.SECONDS);
+    assertThat(sizeDuringResize).isEqualTo(3);
 
     assertThat(queue).hasSize(4);
     for (int i = 0; i < 4; i++) {

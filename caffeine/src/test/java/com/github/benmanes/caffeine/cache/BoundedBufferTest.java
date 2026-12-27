@@ -77,6 +77,7 @@ final class BoundedBufferTest {
     long[] read = new long[1];
     buffer.drainTo(e -> read[0]++);
     assertThat(read[0]).isEqualTo(BoundedBuffer.BUFFER_SIZE);
+    assertThat(buffer.offer(true)).isEqualTo(SUCCESS);
   }
 
   @Test
@@ -120,15 +121,16 @@ final class BoundedBufferTest {
     buffer.readCounter = Long.MAX_VALUE;
 
     assertThat(buffer.offer(true)).isEqualTo(SUCCESS);
+    assertThat(buffer.offer(false)).isEqualTo(SUCCESS);
     var data = new ArrayList<>();
     buffer.drainTo(data::add);
 
     for (var e : buffer.buffer) {
       assertThat(e).isNull();
     }
-    assertThat(data).containsExactly(true);
-    assertThat(buffer.readCounter).isEqualTo(Long.MIN_VALUE);
-    assertThat(buffer.writeCounter).isEqualTo(Long.MIN_VALUE);
+    assertThat(data).containsExactly(true, false).inOrder();
+    assertThat(buffer.readCounter).isEqualTo(Long.MIN_VALUE + 1);
+    assertThat(buffer.writeCounter).isEqualTo(Long.MIN_VALUE + 1);
   }
 
   @Test

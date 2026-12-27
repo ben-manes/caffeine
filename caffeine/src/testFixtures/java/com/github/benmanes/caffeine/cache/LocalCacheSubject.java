@@ -172,10 +172,11 @@ public final class LocalCacheSubject extends Subject {
 
     check("writeBuffer").withMessage("writeBuffer not empty after drain")
         .that(bounded.writeBuffer.isEmpty()).isTrue();
+    // A queued maintenance task can start as soon as we observe IDLE
     if (bounded.drainStatusOpaque() != IDLE) {
-      await().pollInSameThread().until(() -> bounded.drainStatusOpaque() == IDLE);
+      await().pollInSameThread().untilAsserted(() ->
+          check("drainStatus").that(bounded.drainStatusOpaque()).isEqualTo(IDLE));
     }
-    check("drainStatus").that(bounded.drainStatusOpaque()).isEqualTo(IDLE);
   }
 
   private static <K, V> void checkReadBuffer(BoundedLocalCache<K, V> bounded) {

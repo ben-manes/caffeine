@@ -30,8 +30,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.jspecify.annotations.Nullable;
@@ -54,9 +56,9 @@ import com.google.errorprone.annotations.Var;
  * Besides the structural invariants and the callback failures that {@link CacheFuzzer} checks, a
  * reload's outcome must not replace a mapping written after the reload began, a failed reload must
  * leave the mapping in place unless it is evicted, completing a future that a write superseded
- * must leave its successor in place, a bulk result must hold only requested keys and no null
- * values, and once the clock passes every deadline, maintenance must leave nothing behind but the
- * loads still in flight.
+ * must leave its successor in place, and a bulk result must hold only requested keys and no null
+ * values. Once the clock passes every deadline, maintenance must leave only loads in flight.
+ * Once all loads settle, every bulk call must have completed, even if its keys were invalidated.
  */
 final class LoadingCacheFuzzer {
   private static final long MAX_DURATION = TimeUnit.MINUTES.toNanos(5);
@@ -74,6 +76,7 @@ final class LoadingCacheFuzzer {
   /** An input's cache, the tasks and futures it waits on, and the checks over its run. */
   private static final class Harness {
     final List<BulkLoad> bulkLoads = new ArrayList<>();
+    final AtomicInteger pendingBulkCalls = new AtomicInteger();
     /** The keys evicted while the last task ran or the last future completed. */
     final Set<Object> evicted = new HashSet<>();
     final List<Pending> pending = new ArrayList<>();
@@ -84,6 +87,7 @@ final class LoadingCacheFuzzer {
     final LocalCache<?, ?> local;
     final FuzzedDataProvider data;
     final FailurePlan plan;
+    final FuzzKeys keySpace;
     final AtomicLong ticker;
     final boolean expires;
 
@@ -98,6 +102,7 @@ final class LoadingCacheFuzzer {
       this.data = data;
       ticker = new AtomicLong(data.consumeLong(0, Long.MAX_VALUE));
       plan = new FailurePlan(data);
+      keySpace = data.pickValue(FuzzKeys.values());
 
       var builder = Caffeine.newBuilder().ticker(ticker::get).executor(this::enqueue);
 
@@ -196,7 +201,7 @@ final class LoadingCacheFuzzer {
     /** Executes a single fuzzed operation against the cache. */
     @SuppressWarnings({"CheckReturnValue", "FutureReturnValueIgnored"})
     void perform(Operation op) {
-      int key = data.consumeInt(0, KEYS - 1);
+      int key = keySpace.key(data.consumeInt(0, KEYS - 1));
       try {
         switch (op) {
           case GET:
@@ -258,7 +263,6 @@ final class LoadingCacheFuzzer {
     }
 
     /** Executes a bulk operation or a write through a map view. */
-    @SuppressWarnings({"CheckReturnValue", "FutureReturnValueIgnored"})
     void performBulkOrView(Operation op, int key) {
       switch (op) {
         case GET_ALL: {
@@ -266,13 +270,13 @@ final class LoadingCacheFuzzer {
           if (asyncCache == null) {
             checkBulkResult(keys, requireNonNull(cache).getAll(keys));
           } else {
-            asyncCache.getAll(keys).thenAccept(result -> checkBulkResult(keys, result));
+            trackBulkResult(keys, asyncCache.getAll(keys));
           }
           break;
         }
         case REFRESH_ALL: {
           var keys = keys();
-          synchronous().refreshAll(keys).thenAccept(result -> checkBulkResult(keys, result));
+          trackBulkResult(keys, synchronous().refreshAll(keys));
           break;
         }
         case MAP_COMPUTE:
@@ -489,6 +493,10 @@ final class LoadingCacheFuzzer {
         completeBulk(bulkLoads.remove(last), Outcome.VALUE);
         drainTasks();
       }
+      if (pendingBulkCalls.get() != 0) {
+        throw new AssertionError("Bulk calls still waiting after all loads settled: "
+            + pendingBulkCalls);
+      }
       if (asyncCache == null) {
         plan.disarmed(() -> CacheSubject.assertThat(requireNonNull(cache)).isValid());
       } else {
@@ -544,10 +552,21 @@ final class LoadingCacheFuzzer {
       var keys = new LinkedHashSet<Integer>();
       for (int key = 0; key < KEYS; key++) {
         if ((mask & (1 << key)) != 0) {
-          keys.add(key);
+          keys.add(keySpace.key(key));
         }
       }
       return keys;
+    }
+
+    /** Tracks the caller's future even if the cache no longer holds any of its mappings. */
+    void trackBulkResult(Set<Integer> keys, CompletionStage<Map<Integer, Integer>> future) {
+      pendingBulkCalls.incrementAndGet();
+      future.whenComplete((result, error) -> {
+        pendingBulkCalls.decrementAndGet();
+        if (result != null) {
+          checkBulkResult(keys, result);
+        }
+      });
     }
 
     /** Records a bulk result that holds a key not requested or a null value. */
@@ -610,7 +629,7 @@ final class LoadingCacheFuzzer {
           }
         }
         if (data.consumeBoolean()) {
-          results.put(data.consumeInt(0, KEYS - 1), nextValue());
+          results.put(keySpace.key(data.consumeInt(0, KEYS - 1)), nextValue());
         }
       }
       return results;

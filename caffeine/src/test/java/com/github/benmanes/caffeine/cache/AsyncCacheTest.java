@@ -18,6 +18,7 @@ package com.github.benmanes.caffeine.cache;
 import static com.github.benmanes.caffeine.cache.AsyncCacheSubject.assertThat;
 import static com.github.benmanes.caffeine.cache.CacheContext.intern;
 import static com.github.benmanes.caffeine.cache.CacheContextSubject.assertThat;
+import static com.github.benmanes.caffeine.cache.RemovalCause.EXPLICIT;
 import static com.github.benmanes.caffeine.cache.RemovalCause.REPLACED;
 import static com.github.benmanes.caffeine.testing.Awaits.await;
 import static com.github.benmanes.caffeine.testing.CollectionSubject.assertThat;
@@ -103,6 +104,7 @@ import com.github.benmanes.caffeine.cache.CacheSpec.Population;
 import com.github.benmanes.caffeine.cache.CacheSpec.ReferenceType;
 import com.github.benmanes.caffeine.cache.CacheSpec.Stats;
 import com.github.benmanes.caffeine.cache.LocalAsyncCache.AsyncBulkCompleter.NullMapCompletionException;
+import com.github.benmanes.caffeine.cache.RemovalListeners.ConsumingRemovalListener;
 import com.github.benmanes.caffeine.testing.ExpectedError;
 import com.github.benmanes.caffeine.testing.Int;
 import com.google.common.collect.ImmutableSet;
@@ -933,6 +935,68 @@ final class AsyncCacheTest {
         .hasSize(1);
   }
 
+  @ParameterizedTest
+  @CacheSpec(population = Population.EMPTY, loader = Loader.DISABLED, stats = Stats.DISABLED,
+      maximumSize = Maximum.FULL, weigher = CacheWeigher.VALUE, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.DISABLED, expiry = CacheExpiry.DISABLED)
+  void getAllBifunction_omittedKey_replacedDuringCompletion(
+      AsyncCache<Int, Int> cache, CacheContext context) {
+    var loading = new CompletableFuture<Map<Int, Int>>();
+    var batch = cache.getAll(Int.listOf(1, 2, 3), (keys, executor) -> loading);
+    var key = Int.valueOf(2);
+    var waiter = cache.getAll(List.of(key), (keys, executor) -> { throw new AssertionError(); });
+    var proxy = requireNonNull(cache.asMap().get(key));
+    var replacement = Int.futureOf(7);
+
+    // Completing the omitted key runs the dependent before the bulk load removes its proxy
+    var write = proxy.thenRun(() -> cache.put(key, replacement));
+    assertThat(waiter).isNotDone();
+    var loaded = Int.mapOf(1, 2, 3, 5);
+    loading.complete(loaded);
+
+    assertThat(write).isDone();
+    assertThat(write).succeedsWithNull();
+    assertThat(proxy).succeedsWithNull();
+    assertThat(batch).isDone();
+    assertThat(batch).succeedsWith(loaded);
+    assertThat(waiter).isDone();
+    assertThat(waiter).succeedsWith(Map.of());
+    assertThat(cache.asMap().get(key)).isSameInstanceAs(replacement);
+    context.cleanUp();
+    assertThat(context).hasWeightedSize(14);
+  }
+
+  @ParameterizedTest
+  @CheckMaxLogLevel(WARN)
+  @CacheSpec(population = Population.EMPTY, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED, loader = Loader.DISABLED, stats = Stats.ENABLED,
+      weigher = CacheWeigher.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.DISABLED, expiry = CacheExpiry.DISABLED)
+  void getAllBifunction_failure_releasesWaiters(AsyncCache<Int, Int> cache, CacheContext context) {
+    var key = context.absentKey();
+    var other = Iterables.get(context.absentKeys(), 1);
+    var loading = new CompletableFuture<Map<Int, Int>>();
+    var owner = cache.getAll(List.of(key, other), (keys, executor) -> loading);
+    var waiter = cache.getAll(List.of(key), (keys, executor) -> { throw new AssertionError(); });
+    var pending = requireNonNull(cache.asMap().get(other));
+    assertThat(waiter).isNotDone();
+
+    // Replacing the key detaches its proxy, but the second caller is still waiting on it
+    var replacement = context.absentValue().toFuture();
+    cache.put(key, replacement);
+    var failure = new IllegalStateException();
+    loading.completeExceptionally(failure);
+
+    for (var future : List.of(owner, waiter, pending)) {
+      assertThat(future).isDone();
+      assertThat(future).failsWith(CompletionException.class)
+          .hasCauseThat().isSameInstanceAs(failure);
+    }
+    assertThat(cache.asMap().get(key)).isSameInstanceAs(replacement);
+    assertThat(cache.asMap()).doesNotContainKey(other);
+  }
+
   @CacheSpec
   @ParameterizedTest
   @CheckMaxLogLevel(WARN)
@@ -1391,6 +1455,27 @@ final class AsyncCacheTest {
 
   @ParameterizedTest
   @CheckMaxLogLevel(WARN)
+  @CacheSpec(population = Population.EMPTY, loader = Loader.DISABLED, stats = Stats.ENABLED,
+      maximumSize = Maximum.FULL, weigher = CacheWeigher.MOCKITO, expiry = CacheExpiry.DISABLED,
+      removalListener = Listener.DISABLED, evictionListener = Listener.DISABLED,
+      expireAfterAccess = Expire.DISABLED, expireAfterWrite = Expire.DISABLED)
+  void getAll_weigherFails_laterSuccessPreservesFailure(
+      AsyncCache<Int, Int> cache, CacheContext context) {
+    var error = new IllegalStateException();
+    when(context.weigher().weigh(any(), any())).thenReturn(1).thenThrow(error).thenReturn(1);
+
+    var loading = new CompletableFuture<Map<Int, Int>>();
+    var result = cache.getAll(Int.listOf(1, 2, 3), (keys, executor) -> loading);
+    loading.complete(Int.mapOf(1, 10, 2, 20, 3, 30));
+
+    assertThat(result).isDone();
+    assertThat(result).failsWith(CompletionException.class).hasCauseThat().isSameInstanceAs(error);
+    assertThat(cache).hasSize(2);
+    assertThat(context).stats().misses(3).success(0).failures(1);
+  }
+
+  @ParameterizedTest
+  @CheckMaxLogLevel(WARN)
   @CacheSpec(population = Population.EMPTY, stats = Stats.ENABLED,
       maximumSize = Maximum.UNREACHABLE, weigher = CacheWeigher.MOCKITO)
   void getAll_weigherFails_preservesConcurrentReplacement(
@@ -1752,6 +1837,40 @@ final class AsyncCacheTest {
   }
 
   @ParameterizedTest
+  @CacheSpec(population = Population.EMPTY, loader = Loader.DISABLED, stats = Stats.DISABLED,
+      removalListener = Listener.CONSUMING, evictionListener = Listener.DISABLED,
+      weigher = CacheWeigher.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.DISABLED, expiry = CacheExpiry.DISABLED)
+  void put_pendingReplacements_notifyByIdentity(AsyncCache<Int, Int> cache, CacheContext context) {
+    var listener = (ConsumingRemovalListener<Int, Int>) context.removalListener();
+    var key = context.absentKey();
+    var original = context.absentValue();
+    var replacement = new Int(original);
+    var first = new CompletableFuture<Int>();
+    var middle = new CompletableFuture<Int>();
+    var last = new CompletableFuture<Int>();
+    cache.put(key, first);
+    cache.put(key, middle);
+    cache.put(key, last);
+
+    // The middle future decides which replacement changed the value by identity
+    first.complete(original);
+    last.complete(replacement);
+    assertThat(listener.removed()).isEmpty();
+    middle.complete(original);
+
+    assertThat(context).removalNotifications().withCause(REPLACED)
+        .contains(key, original).exclusively();
+    assertThat(Iterables.getOnlyElement(listener.removed()).value()).isSameInstanceAs(original);
+    context.clearRemovalNotifications();
+
+    assertThat(cache.asMap().remove(key)).isSameInstanceAs(last);
+    assertThat(context).removalNotifications().withCause(EXPLICIT)
+        .contains(key, replacement).exclusively();
+    assertThat(Iterables.getOnlyElement(listener.removed()).value()).isSameInstanceAs(replacement);
+  }
+
+  @ParameterizedTest
   @CacheSpec(population = { Population.SINGLETON, Population.PARTIAL, Population.FULL })
   void put_replace_nullValue(AsyncCache<Int, Int> cache, CacheContext context) {
     var removed = new HashMap<Int, Int>();
@@ -1833,14 +1952,27 @@ final class AsyncCacheTest {
   @ParameterizedTest
   @CheckMaxLogLevel(ERROR)
   @CacheSpec(population = Population.EMPTY, executor = CacheExecutor.REJECTING,
-      executorFailure = ExecutorFailure.EXPECTED, removalListener = Listener.CONSUMING)
+      executorFailure = ExecutorFailure.EXPECTED, removalListener = Listener.MOCKITO)
   void removalListener_submit_error_log_inFlight(
       AsyncCache<Int, Int> cache, CacheContext context) {
     // The removal submits a task and so does the completion, on the thread completing the future
+    // The fallback runs on the completing thread and must guard the listener too
+    doAnswer(invocation -> { throw uncheckedThrow(new InterruptedException()); })
+        .when(context.removalListener()).onRemoval(any(), any(), any());
     var future = new CompletableFuture<Int>();
     cache.put(context.absentKey(), future);
     cache.asMap().remove(context.absentKey());
-    future.complete(context.absentValue());
+    try {
+      future.complete(context.absentValue());
+      assertThat(Thread.currentThread().isInterrupted()).isTrue();
+    } finally {
+      Thread.interrupted();
+    }
+    assertThat(logEvents()
+        .withMessage("Exception thrown by removal listener")
+        .withThrowable(InterruptedException.class)
+        .withLevel(WARN))
+        .hasSize(1);
     assertThat(logEvents()
         .withMessage("Exception thrown when submitting removal listener")
         .withThrowable(RejectedExecutionException.class)

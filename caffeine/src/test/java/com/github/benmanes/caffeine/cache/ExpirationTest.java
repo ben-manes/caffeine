@@ -463,7 +463,9 @@ final class ExpirationTest {
   @CacheSpec(population = Population.EMPTY, scheduler = CacheScheduler.MOCKITO,
       executor = CacheExecutor.DIRECT, mustExpireWithAnyOf = VARIABLE,
       expiry = CacheExpiry.CREATE, expiryTime = Expire.ONE_MINUTE,
-      maximumSize = Maximum.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG)
+      maximumSize = Maximum.DISABLED, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      startTime = {StartTime.RANDOM, StartTime.ONE_MINUTE_FROM_MAX,
+          StartTime.ONE_MINUTE_BEFORE_ZERO})
   @SuppressWarnings("CheckReturnValue")
   void schedule_spentBudget_overdueBucket(Cache<Int, Int> cache, CacheContext context) {
     when(context.scheduler().schedule(any(), any(), anyLong(), any()))

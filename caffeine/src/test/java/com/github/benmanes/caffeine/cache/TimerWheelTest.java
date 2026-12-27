@@ -125,6 +125,30 @@ final class TimerWheelTest {
   }
 
   @Test
+  void advance_oneDeadlinePerTickAcrossCascades() {
+    long tick = SPANS[0];
+    for (int level = 1; level < SPANS.length; level++) {
+      BoundedLocalCache<Int, Int> cache = Mockito.mock();
+      when(cache.evictEntry(any(), any(), anyLong())).thenReturn(true);
+      var timerWheel = new TimerWheel<Int, Int>();
+      long boundary = SPANS[level];
+      var timers = List.of(new Timer(boundary - tick), new Timer(boundary),
+          new Timer(boundary + tick));
+      timers.forEach(timerWheel::schedule);
+
+      timerWheel.advance(cache, boundary - 2 * tick, EXPIRATION_THRESHOLD);
+      verifyNoInteractions(cache);
+      for (var timer : timers) {
+        long now = timer.getVariableTime();
+        assertThat(timerWheel.advance(cache, now, EXPIRATION_THRESHOLD))
+            .isEqualTo(EXPIRATION_THRESHOLD - 1);
+        verify(cache).evictEntry(timer, RemovalCause.EXPIRED, now);
+      }
+      assertThat(timerWheel).isEmpty();
+    }
+  }
+
+  @Test
   void findBucket_expired() {
     var timerWheel = new TimerWheel<Int, Int>();
     long clock = ThreadLocalRandom.current().nextLong();
@@ -980,10 +1004,10 @@ final class TimerWheelTest {
     }
 
     @Override public Int getKey() { return longToInt(variableTime); }
-    @Override public Object getKeyReference() { return null; }
-    @Override public Object getKeyReferenceOrNull() { return null; }
+    @Override public Object getKeyReference() { throw new UnsupportedOperationException(); }
+    @Override public Object getKeyReferenceOrNull() { throw new UnsupportedOperationException(); }
     @Override public Int getValue() { return requireNonNull(getKey()).negate(); }
-    @Override public Object getValueReference() { return null; }
+    @Override public Object getValueReference() { throw new UnsupportedOperationException(); }
     @Override public void setValue(Int value, ReferenceQueue<Int> referenceQueue) {}
     @Override public boolean containsValue(@NonNull Object value) { return false; }
     @Override public boolean isAlive() { return true; }

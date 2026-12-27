@@ -26,6 +26,21 @@ any gap between executing a path and checking its effects.
    - Keys/values with adversarial hashCode/equals
 
 2. For each edge case, trace the code path. Does the code handle it correctly?
+   Follow the outcome to every observer. For each one, identify the assertion that
+   would fail if only that observer saw the wrong result. Include fixture checks
+   and Lincheck validators where they run.
+
+   - When callers share a load, retain the futures they received. After a failure,
+     check that each settled with the right cause, even if a write detached it
+     from the cache. Check completion before joining so a stranded waiter fails fast.
+   - When a newer operation takes over, complete or cancel the old one after the
+     successor registers. Check both the successor's identity and its eventual effect.
+   - When several views expose the same operation, exercise it through each distinct
+     implementation. Entries from an iterator and a spliterator can have the same
+     type and contents but route `setValue` through different maps.
+   - For publication guarantees, check what the reader sees after observing a new
+     mapping. The value alone cannot tell you whether an earlier independent write
+     became visible to that reader.
 
 3. Identify combinatorially hard behavioral dimensions:
    - Operation A on expired entry during concurrent operation B
@@ -39,6 +54,10 @@ any gap between executing a path and checking its effects.
 
 4. For each candidate gap, provide a minimal test case with the specific
    cache configuration and thread interleaving needed to reach the code path.
+   Where feasible, break just the proposed guarantee in a private tree. Show which
+   existing tests still pass, that the proposed test fails for the intended reason,
+   and that it passes on the original code. Report the scope of the comparison.
+   A gap in one suite may already be covered in another.
 
 Priority ordering:
 - Paths involving the catch-commit-rethrow pattern (doComputeIfAbsent, remap)

@@ -121,7 +121,7 @@ shards. GitHub runs 20 jobs at a time, so a long job that starts late is the run
 ### Truth subjects
 
 ```java
-import static com.github.benmanes.caffeine.testing.CacheSubject.assertThat;
+import static com.github.benmanes.caffeine.cache.CacheSubject.assertThat;
 
 assertThat(cache).isEmpty();
 assertThat(cache).hasSize(5);
@@ -144,6 +144,12 @@ token remains. `LoadingCacheFuzzer` uses it, since pending work is the state it 
 also fail if an unbounded cache without a loader has allocated its refresh map, even an empty one:
 the writes it sends straight to `ConcurrentHashMap` skip the refresh discard, which is safe only
 while it can hold no refresh.
+
+`AbstractLincheckCacheTest` calls `assertThat(cache).isValid()` from `@Validate` after each
+execution in both model checking and stress mode. A linearizable history can still leave the
+deques or weights inconsistent. The check drains maintenance, so check for stranded work
+before cleanup. The model checker excludes `CacheSubject.isValid` from instrumentation to
+avoid a snapshot restoration failure in Lincheck 4.0. The assertions still run.
 
 ### Removal listener verification
 
@@ -589,15 +595,16 @@ fix is to delete the now-dead branch, not to test it.)
   out completes (value, null, failure, cancellation, or never; a bulk result is a subset of the
   requested keys, maybe with one not requested), so a single thread replays orders of completion
   that real threads rarely produce. It also writes through the map views, the synchronous one
-  while refreshes are in flight and the async one's futures directly. Beyond `CacheFuzzer`'s
-  checks it holds five: a reload's outcome changes the mapping only when the mapping is still the
-  one it began from (it may then install its value or, for null, remove it); a failed reload
-  leaves the mapping unless it was evicted; completing a future that a write superseded leaves the
-  successor in place; a bulk result holds only requested keys and no nulls; and after the clock
-  passes every deadline, maintenance leaves only loads in flight. Settling every pending future
-  at the end and then running the strict `isValid()` catches proxies left in flight. Mappings
-  are read raw, since a reload can install a value that has already expired. Ablations each
-  failed within seconds: a commit guard
+  while refreshes are in flight and the async one's futures directly. In addition to `CacheFuzzer`'s
+  checks, it verifies that a reload changes only the mapping it began from, installing its value
+  or removing the mapping for null. A failed reload leaves the mapping unless it was evicted.
+  Completing a superseded future leaves its successor in place. A bulk result holds only requested
+  keys and no nulls. After the clock passes every deadline, maintenance leaves only loads in flight.
+  Once all loads settle, every future returned by `getAll` or `refreshAll` must be done, including
+  failures and cancellations. The strict `isValid()` catches unfinished proxies still in the cache.
+  Counting unfinished calls catches callers waiting on proxies removed by `invalidateAll`.
+  Mappings are read raw, since a reload can install a value that has already expired. Ablations
+  each failed within seconds: a commit guard
   reduced to `node.isAlive()` (a reload's null removed a newer value), a failed reload that
   removes its entry, the #373 mechanism (a refresh holding the write time ten years ahead until it
   completes; 23 seconds from an empty corpus), a bulk load that returns unrequested keys to the
@@ -612,6 +619,10 @@ fix is to delete the now-dead branch, not to test it.)
   each input. Without that, a five-minute JDK 26 run retained about 24 KB per input and ended
   with its 4 GB heap full, and the faster JDK 27 job ran out of memory. Read the heap after GC
   (`-Pjfr`, `jdk.GCHeapSummary`) before suspecting the cache of a fuzz job's memory growth
+- `fuzzTest` disables log capture with `slf4jtest.capture.level=OFF`. The test fixtures bring in
+  `slf4j-test`, and `CacheValidationInterceptor` clears its events only after Jazzer's fuzz loop
+  returns. Adding `slf4j-nop` leaves two providers on the classpath and makes capture depend on
+  which one SLF4J discovers first
 - On JDK 27, Jazzer 0.30.0 instruments nothing: the pulse lines carry no `cov:`, the corpus stays
   at `1/1b`, and it warns "Is the code instrumented for coverage?". The latest-JDK fuzz jobs are
   then random mutation of inputs up to 4 KB, at two to five times the guided rate
@@ -631,11 +642,14 @@ fix is to delete the now-dead branch, not to test it.)
   TimerWheel, FrequencySketch, Pacer, BoundedBuffer, StripedBuffer, MpscGrowableArrayQueue,
   AbstractLinkedDeque, Interner, Async, Scheduler, Caffeine (builder), CaffeineSpec (parser),
   WindowClimber
-- `BoundedLocalCache` and `UnboundedLocalCache` are NOT in scope — the `@CacheSpec`
-  parameterized test suite makes PIT's main process OOM during coverage collection,
-  regardless of heap size (`mainProcessJvmArgs` doesn't effectively bump the forked JVM).
-  Line coverage on those classes is already 100% via JaCoCo, and concurrency bugs aren't
-  caught by mutation testing anyway
+- PIT matches binary class names. Include nested classes and any sibling classes that
+  implement the behavior under test. For example, `Async$*` selects the nested adapters
+  without pulling in `AsyncCache`, and `BaseMpscLinkedArrayQueue` implements the write
+  queue's `offer` and `relaxedPoll`. Check the class names in the mutation report when
+  changing the targets.
+- Keep `targetTests` limited to the focused unit tests. Collecting coverage for the full
+  `@CacheSpec` matrix exhausted PIT's heap, so `BoundedLocalCache` and `UnboundedLocalCache`
+  remain outside the PIT run. A `NO_COVERAGE` result applies only to the selected tests.
 - `./gradlew :guava:pitest` runs it on the whole adapter package, which is at 120/120 killed
   (100% test strength) — a confirmation that the translation logic is asserted rather than
   merely executed, so re-running it can only show a regression
@@ -655,4 +669,6 @@ fix is to delete the now-dead branch, not to test it.)
   suite owns outright (`CaffeineConfiguration`, `Expirable`, `EntryProcessorEntry`,
   `TypesafeConfigurator`), where the absent TCK does not distort the result
 - Runtime: ~30-60 minutes. Use for ad-hoc runs, not CI
-- Concurrency bugs aren't caught by mutation testing — rely on Fray/LinCheck/JCStress for that
+- For concurrency, change one ordering guarantee in a private tree and check that a focused
+  Fray, Lincheck or JCStress test fails. For example, weakening either generated value
+  accessor to opaque breaks `PublicationLincheckTest.compute_publishesPriorWrite`.

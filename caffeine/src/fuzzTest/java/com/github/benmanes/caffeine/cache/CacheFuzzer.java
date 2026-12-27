@@ -58,12 +58,13 @@ final class CacheFuzzer {
     var plan = new FailurePlan(data);
     var cache = buildCache(data, ticker, plan);
     var errors = new ErrorTracker();
+    var keySpace = data.pickValue(FuzzKeys.values());
 
     int operations = data.consumeInt(0, 300);
     for (int i = 0; i < operations; i++) {
       var op = OPERATIONS[data.consumeInt(0, OPERATIONS.length - 1)];
       int failures = plan.failures();
-      execute(op, data, cache, ticker, plan, errors);
+      execute(op, data, cache, ticker, plan, errors, keySpace);
       if (plan.failures() != failures) {
         checkValid(cache, plan);
       }
@@ -150,9 +151,9 @@ final class CacheFuzzer {
   /** Executes a single fuzzed operation against the cache. */
   @SuppressWarnings("FutureReturnValueIgnored")
   private static void execute(Operation op, FuzzedDataProvider data,
-      Cache<Integer, Integer> cache, AtomicLong ticker, FailurePlan plan, ErrorTracker errors) {
-    // Small key space (0-15) maximizes collisions and interesting interactions
-    int key = data.consumeInt(0, 15);
+      Cache<Integer, Integer> cache, AtomicLong ticker, FailurePlan plan, ErrorTracker errors,
+      FuzzKeys keySpace) {
+    int key = keySpace.key(data.consumeInt(0, 15));
     try {
       switch (op) {
         case GET_IF_PRESENT: {
@@ -246,7 +247,7 @@ final class CacheFuzzer {
           break;
         }
         default:
-          executeView(op, key, data, cache, plan);
+          executeView(op, key, data, cache, plan, keySpace);
           break;
       }
     } catch (RuntimeException e) {
@@ -259,7 +260,7 @@ final class CacheFuzzer {
 
   /** Executes an operation on the bulk methods, or on the map view's other writes and iterators. */
   private static void executeView(Operation op, int key, FuzzedDataProvider data,
-      Cache<Integer, Integer> cache, FailurePlan plan) {
+      Cache<Integer, Integer> cache, FailurePlan plan, FuzzKeys keySpace) {
     switch (op) {
       case COMPUTE_IF_ABSENT: {
         int value = data.consumeInt();
@@ -298,7 +299,7 @@ final class CacheFuzzer {
         break;
       }
       case GET_ALL: {
-        var keys = keys(data);
+        var keys = keys(data, keySpace);
         var result = cache.getAll(keys, keysToLoad -> {
           plan.call(CacheCallback.MAPPING_FUNCTION);
           var loaded = new HashMap<Integer, Integer>();
@@ -308,7 +309,7 @@ final class CacheFuzzer {
             }
           }
           if (data.consumeBoolean()) {
-            loaded.put(data.consumeInt(0, 15), data.consumeInt());
+            loaded.put(keySpace.key(data.consumeInt(0, 15)), data.consumeInt());
           }
           return loaded;
         });
@@ -320,14 +321,14 @@ final class CacheFuzzer {
       }
       case PUT_ALL: {
         var map = new HashMap<Integer, Integer>();
-        for (Integer k : keys(data)) {
+        for (Integer k : keys(data, keySpace)) {
           map.put(k, data.consumeInt());
         }
         cache.putAll(map);
         break;
       }
       case INVALIDATE_KEYS: {
-        var keys = keys(data);
+        var keys = keys(data, keySpace);
         cache.invalidateAll(keys);
         for (Integer k : keys) {
           assertWithMessage("key %s should be absent after invalidateAll(%s)", k, keys)
@@ -446,11 +447,11 @@ final class CacheFuzzer {
   }
 
   /** Returns the nonempty set of keys that the input selects. */
-  private static Set<Integer> keys(FuzzedDataProvider data) {
+  private static Set<Integer> keys(FuzzedDataProvider data, FuzzKeys keySpace) {
     var keys = new LinkedHashSet<Integer>();
     int count = data.consumeInt(1, 4);
     for (int i = 0; i < count; i++) {
-      keys.add(data.consumeInt(0, 15));
+      keys.add(keySpace.key(data.consumeInt(0, 15)));
     }
     return keys;
   }

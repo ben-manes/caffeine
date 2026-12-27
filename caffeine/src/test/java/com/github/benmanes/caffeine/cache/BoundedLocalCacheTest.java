@@ -413,6 +413,33 @@ final class BoundedLocalCacheTest {
   /* --------------- Maintenance --------------- */
 
   @Test
+  void notifyRemoval_allowGc() {
+    var tasks = new ArrayList<Runnable>();
+    var listener = RemovalListeners.<Integer, Object>consuming();
+    var other = notifyingCache(tasks, listener);
+
+    // Keep the executor backlog live until the unrelated entry has been collected
+    assertThat(listener.removed()).isEmpty();
+    GcFinalization.awaitClear(other);
+    tasks.forEach(Runnable::run);
+    assertThat(listener.removed()).containsExactly(new RemovalNotification<>(1, "first", EXPLICIT));
+  }
+
+  private static WeakReference<Object> notifyingCache(
+      List<Runnable> tasks, RemovalListener<Integer, Object> listener) {
+    var cache = Caffeine.newBuilder()
+        .maximumSize(10)
+        .executor(tasks::add)
+        .removalListener(listener)
+        .build();
+    var other = new Object();
+    cache.put(1, "first");
+    cache.put(2, other);
+    cache.invalidate(1);
+    return new WeakReference<>(other);
+  }
+
+  @Test
   @SuppressFBWarnings("DLS_DEAD_LOCAL_STORE_OF_NULL")
   @SuppressWarnings({"PMD.UnusedAssignment", "UnusedAssignment"})
   void cleanupTask_allowGc() {
@@ -1129,6 +1156,39 @@ final class BoundedLocalCacheTest {
     cache.cleanUp();
     cache.cleanUp();
     assertThat(cache.accessOrderWindowDeque()).isEmpty();
+  }
+
+  @Test
+  void put_reinsertBeforeUpdateDrains() {
+    // The listener runs after the new weight is visible but before the update task is queued.
+    // Removing that node subtracts 3 even though the policy has only accounted for 2.
+    var self = new AtomicReference<Cache<Integer, Integer>>();
+    var cache = Caffeine.newBuilder()
+        .maximumWeight(16)
+        .weigher((Integer key, Integer value) -> value)
+        .executor(Runnable::run)
+        .removalListener((key, value, cause) -> {
+          if (cause == REPLACED) {
+            var target = requireNonNull(self.get());
+            target.invalidate(requireNonNull(key));
+            target.cleanUp();
+            target.put(key, 5);
+            target.cleanUp();
+          }
+        }).build();
+    self.set(cache);
+    cache.put(1, 2);
+    cache.put(1, 3);
+    cache.cleanUp();
+
+    assertThat(cache.asMap()).containsExactly(1, 5);
+    assertThat(cache.policy().eviction().orElseThrow().weightedSize().orElseThrow()).isEqualTo(5);
+    for (int i = 2; i <= 32; i++) {
+      cache.put(i, 1);
+    }
+    cache.cleanUp();
+    assertThat(cache.asMap().values().stream().mapToInt(Integer::intValue).sum()).isAtMost(16);
+    assertThat(cache).isValid();
   }
 
   @Test

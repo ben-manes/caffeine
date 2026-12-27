@@ -53,6 +53,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -483,6 +484,47 @@ final class RefreshAfterWriteTest {
     assertThat(cache).containsEntry(context.firstKey(), originalValue);
     assertThat(expireAfterWrite.ageOf(context.firstKey(), TimeUnit.NANOSECONDS)).hasValue(0L);
     assertThat(context).removalNotifications().isEmpty();
+  }
+
+  @CheckNoEvictions
+  @ParameterizedTest
+  @CacheSpec(implementation = Implementation.Caffeine, population = Population.SINGLETON,
+      refreshAfterWrite = Expire.ONE_MINUTE, loader = Loader.ASYNC_INCOMPLETE,
+      removalListener = Listener.DISABLED, evictionListener = Listener.DISABLED,
+      stats = Stats.ENABLED, weigher = CacheWeigher.DISABLED, expiry = CacheExpiry.DISABLED,
+      expireAfterAccess = Expire.DISABLED, expireAfterWrite = Expire.DISABLED)
+  void refresh_staleCancellation_preservesSuccessor(
+      LoadingCache<Int, Int> cache, CacheContext context) {
+    var key = context.firstKey();
+    checkStaleCancellation(cache, context, cache.refresh(key));
+  }
+
+  @CheckNoEvictions
+  @ParameterizedTest
+  @CacheSpec(implementation = Implementation.Caffeine, population = Population.SINGLETON,
+      refreshAfterWrite = Expire.ONE_MINUTE, loader = Loader.ASYNC_INCOMPLETE,
+      removalListener = Listener.DISABLED, evictionListener = Listener.DISABLED,
+      stats = Stats.ENABLED, weigher = CacheWeigher.DISABLED, expiry = CacheExpiry.DISABLED,
+      expireAfterAccess = Expire.DISABLED, expireAfterWrite = Expire.DISABLED)
+  void refreshIfNeeded_staleCancellation_preservesSuccessor(
+      LoadingCache<Int, Int> cache, CacheContext context) {
+    var key = context.firstKey();
+    context.ticker().advance(Duration.ofMinutes(2));
+    assertThat(cache.get(key)).isEqualTo(context.original().get(key));
+    checkStaleCancellation(cache, context, requireNonNull(cache.policy().refreshes().get(key)));
+  }
+
+  private static void checkStaleCancellation(LoadingCache<Int, Int> cache,
+      CacheContext context, Future<Int> stale) {
+    var key = context.firstKey();
+    cache.put(key, context.absentValue());
+    var successor = cache.refresh(key);
+    assertThat(successor).isNotDone();
+    assertThat(stale.cancel(false)).isTrue();
+    assertThat(cache.policy().refreshes().get(key)).isSameInstanceAs(successor);
+
+    successor.complete(context.absentKey());
+    assertThat(cache).containsEntry(key, context.absentKey());
   }
 
   @CheckNoEvictions

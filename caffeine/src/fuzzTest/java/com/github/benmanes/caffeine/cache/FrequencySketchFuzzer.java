@@ -15,6 +15,7 @@
  */
 package com.github.benmanes.caffeine.cache;
 
+import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
 import static java.util.Objects.requireNonNull;
 
@@ -98,29 +99,30 @@ final class FrequencySketchFuzzer {
   private static boolean increment(FuzzedDataProvider data,
       FrequencySketch sketch, Map<Integer, Integer> counts, boolean hasReset) {
     int item = data.consumeInt();
-    int sizeBefore = sketch.size;
-    int freqBefore = sketch.frequency(item);
-
-    sketch.increment(item);
-    int freqAfter = sketch.frequency(item);
-    assertWithMessage("frequency(%s) out of bounds", item)
-        .that(freqAfter).isIn(FREQUENCY_RANGE);
-
-    // Track in reference model
+    boolean reset = incrementAndCheck(sketch, item);
     int count = requireNonNull(counts.merge(item, 1, Integer::sum));
-
-    // A reset halves the size, while a saturated increment leaves it unchanged
-    boolean resetOccurred = (sketch.size < sizeBefore);
-    if (!resetOccurred) {
-      // No reset: frequency must not decrease
-      assertWithMessage("frequency(%s) decreased without reset (before=%s, after=%s)",
-          item, freqBefore, freqAfter).that(freqAfter).isAtLeast(freqBefore);
-      if (!hasReset) {
-        checkLowerBound(sketch, item, count);
-      }
-      return hasReset;
+    if (!hasReset && !reset) {
+      checkLowerBound(sketch, item, count);
     }
-    return true;
+    return hasReset || reset;
+  }
+
+  /** Checks the counters and sample clock, returning whether this increment aged the sketch. */
+  private static boolean incrementAndCheck(FrequencySketch sketch, int item) {
+    // The minimum is saturated only when none of the four counters can advance
+    int frequency = sketch.frequency(item);
+    int expectedSize = sketch.size + ((frequency < 15) ? 1 : 0);
+    int expectedFrequency = Math.min(15, frequency + 1);
+    boolean reset = (expectedSize == sketch.sampleSize);
+    sketch.increment(item);
+    if (reset) {
+      assertThat(sketch.size).isAtMost(expectedSize / 2);
+      assertThat(sketch.frequency(item)).isEqualTo(expectedFrequency >>> 1);
+    } else {
+      assertThat(sketch.size).isEqualTo(expectedSize);
+      assertThat(sketch.frequency(item)).isEqualTo(expectedFrequency);
+    }
+    return reset;
   }
 
   /** Increments distinct items until the sketch ages its counters, which it must do in time. */
@@ -129,9 +131,12 @@ final class FrequencySketchFuzzer {
     int sampleSize = sketch.sampleSize;
     for (int i = 0; i < (2 * sampleSize); i++) {
       int sizeBefore = sketch.size;
-      sketch.increment(start + i);
-      if (sketch.size < sizeBefore) {
-        assertWithMessage("sketch.size after a reset").that(sketch.size).isLessThan(sampleSize);
+      if (sizeBefore < (sampleSize - 1)) {
+        sketch.increment(start + i);
+        if (sketch.size < sizeBefore) {
+          throw new AssertionError("premature reset at size " + sizeBefore);
+        }
+      } else if (incrementAndCheck(sketch, start + i)) {
         return true;
       }
     }

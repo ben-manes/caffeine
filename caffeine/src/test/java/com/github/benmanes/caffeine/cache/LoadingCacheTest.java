@@ -1888,6 +1888,103 @@ final class LoadingCacheTest {
     assertThat(context).stats().success(2);
   }
 
+  @CheckNoEvictions
+  @ParameterizedTest
+  @CacheSpec(implementation = Implementation.Caffeine, population = Population.SINGLETON,
+      compute = Compute.SYNC, loader = Loader.ASYNC_INCOMPLETE, executor = CacheExecutor.DIRECT,
+      weigher = CacheWeigher.DISABLED, removalListener = Listener.CONSUMING,
+      expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED)
+  void refresh_discard_compute_null(LoadingCache<Int, Int> cache, CacheContext context) {
+    var key = context.firstKey();
+    var original = requireNonNull(context.original().get(key));
+    var future = cache.refresh(key);
+    assertThat(cache.asMap().compute(key, (k, v) -> {
+      assertThat(v).isSameInstanceAs(original);
+      return null;
+    })).isNull();
+    assertThat(cache.policy().refreshes()).isEmpty();
+    future.complete(key);
+
+    assertThat(cache).doesNotContainKey(key);
+    assertThat(context).removalNotifications().withCause(EXPLICIT)
+        .contains(entry(key, original), entry(key, key)).exclusively();
+  }
+
+  @CheckNoEvictions
+  @ParameterizedTest
+  @CacheSpec(implementation = Implementation.Caffeine, population = Population.SINGLETON,
+      compute = Compute.SYNC, loader = Loader.ASYNC_INCOMPLETE, executor = CacheExecutor.DIRECT,
+      weigher = CacheWeigher.DISABLED, removalListener = Listener.CONSUMING,
+      expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.DISABLED,
+      expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED)
+  void refresh_discard_compute_throws(LoadingCache<Int, Int> cache, CacheContext context) {
+    var key = context.firstKey();
+    var future = cache.refresh(key);
+    var failure = new IllegalStateException();
+    var thrown = assertThrows(IllegalStateException.class, () ->
+        cache.asMap().compute(key, (k, v) -> { throw failure; }));
+    assertThat(thrown).isSameInstanceAs(failure);
+    assertThat(cache.policy().refreshes()).isEmpty();
+    future.complete(key);
+
+    assertThat(cache).containsExactlyEntriesIn(context.original());
+    assertThat(context).removalNotifications().withCause(REPLACED).contains(key, key).exclusively();
+  }
+
+  @ParameterizedTest
+  @CacheSpec(implementation = Implementation.Caffeine, population = Population.SINGLETON,
+      compute = Compute.SYNC, loader = Loader.ASYNC_INCOMPLETE, executor = CacheExecutor.DIRECT,
+      weigher = CacheWeigher.DISABLED, removalListener = Listener.CONSUMING,
+      expiry = CacheExpiry.DISABLED, expireAfterAccess = Expire.ONE_MINUTE,
+      expireAfterWrite = Expire.DISABLED, refreshAfterWrite = Expire.DISABLED)
+  void refresh_discard_putIfAbsent_expired(LoadingCache<Int, Int> cache, CacheContext context) {
+    var key = context.firstKey();
+    var original = requireNonNull(context.original().get(key));
+    var future = cache.refresh(key);
+    context.ticker().advance(Duration.ofMinutes(2));
+
+    // The same value in a new lifetime must not let the old refresh commit
+    assertThat(cache.asMap().putIfAbsent(key, original)).isNull();
+    assertThat(cache.policy().refreshes()).isEmpty();
+    assertThat(context).removalNotifications().withCause(EXPIRED)
+        .contains(key, original).exclusively();
+    future.complete(key);
+
+    assertThat(cache.getIfPresent(key)).isSameInstanceAs(original);
+    assertThat(context).removalNotifications().withCause(REPLACED).contains(key, key);
+    assertThat(context).removalNotifications().hasSize(2);
+  }
+
+  @CheckNoEvictions
+  @ParameterizedTest
+  @CacheSpec(implementation = Implementation.Caffeine, population = Population.SINGLETON,
+      compute = Compute.SYNC, loader = Loader.ASYNC_INCOMPLETE, executor = CacheExecutor.DIRECT,
+      maximumSize = Maximum.TEN, weigher = CacheWeigher.MOCKITO,
+      removalListener = Listener.CONSUMING, expiry = CacheExpiry.DISABLED,
+      expireAfterAccess = Expire.DISABLED, expireAfterWrite = Expire.DISABLED,
+      refreshAfterWrite = Expire.DISABLED)
+  void refresh_put_weigherThrows_keepsRefresh(LoadingCache<Int, Int> cache, CacheContext context) {
+    var key = context.firstKey();
+    var original = requireNonNull(context.original().get(key));
+    when(context.weigher().weigh(key, context.absentValue()))
+        .thenThrow(IllegalStateException.class);
+    when(context.weigher().weigh(key, key)).thenReturn(7);
+
+    var future = cache.refresh(key);
+    assertThrows(IllegalStateException.class, () -> cache.put(key, context.absentValue()));
+    assertThat(cache.policy().refreshes().get(key)).isSameInstanceAs(future);
+    assertThat(cache).containsEntry(key, original);
+    assertThat(context).hasWeightedSize(1);
+    assertThat(context).removalNotifications().isEmpty();
+
+    future.complete(key);
+    assertThat(cache).containsEntry(key, key);
+    assertThat(context).hasWeightedSize(7);
+    assertThat(context).removalNotifications().withCause(REPLACED)
+        .contains(key, original).exclusively();
+  }
+
   /* --------------- refreshAll --------------- */
 
   @ParameterizedTest

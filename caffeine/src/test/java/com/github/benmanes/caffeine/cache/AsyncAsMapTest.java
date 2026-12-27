@@ -3771,6 +3771,36 @@ final class AsyncAsMapTest {
     assertThrows(NoSuchElementException.class, () -> cache.asMap().entrySet().iterator().next());
   }
 
+  @ParameterizedTest
+  @CacheSpec(population = Population.SINGLETON, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED, stats = Stats.ENABLED, weigher = CacheWeigher.DISABLED,
+      expireAfterAccess = Expire.DISABLED, expireAfterWrite = Expire.DISABLED,
+      refreshAfterWrite = Expire.DISABLED, expiry = CacheExpiry.DISABLED)
+  void entrySpliterator_tryAdvance_setValue(AsyncCache<Int, Int> cache, CacheContext context) {
+    var future = new CompletableFuture<Int>();
+    var entries = cache.asMap().entrySet().spliterator();
+    assertThat(entries.tryAdvance(entry -> entry.setValue(future))).isTrue();
+    assertThat(cache.asMap().get(context.firstKey())).isSameInstanceAs(future);
+
+    future.cancel(false);
+    assertThat(cache.asMap()).doesNotContainKey(context.firstKey());
+  }
+
+  @ParameterizedTest
+  @CacheSpec(population = Population.SINGLETON, removalListener = Listener.DISABLED,
+      evictionListener = Listener.DISABLED, stats = Stats.ENABLED, weigher = CacheWeigher.DISABLED,
+      expireAfterAccess = Expire.DISABLED, expireAfterWrite = Expire.DISABLED,
+      refreshAfterWrite = Expire.DISABLED, expiry = CacheExpiry.DISABLED)
+  void entrySpliterator_forEachRemaining_setValue(
+      AsyncCache<Int, Int> cache, CacheContext context) {
+    var future = new CompletableFuture<Int>();
+    cache.asMap().entrySet().spliterator().forEachRemaining(entry -> entry.setValue(future));
+    assertThat(cache.asMap().get(context.firstKey())).isSameInstanceAs(future);
+
+    future.cancel(false);
+    assertThat(cache.asMap()).doesNotContainKey(context.firstKey());
+  }
+
   @CacheSpec
   @CheckNoStats
   @ParameterizedTest

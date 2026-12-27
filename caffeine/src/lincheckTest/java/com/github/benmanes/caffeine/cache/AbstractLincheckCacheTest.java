@@ -15,14 +15,18 @@
  */
 package com.github.benmanes.caffeine.cache;
 
+import static com.github.benmanes.caffeine.cache.CacheSubject.assertThat;
 import static java.util.Objects.requireNonNullElse;
+import static org.jetbrains.lincheck.datastructures.ManagedStrategyGuaranteeKt.forClasses;
 
 import java.util.Map;
 
 import org.jetbrains.lincheck.Lincheck;
+import org.jetbrains.lincheck.LincheckSettings.TestingStrategy.ModelChecking;
 import org.jetbrains.lincheck.datastructures.IntGen;
 import org.jetbrains.lincheck.datastructures.Operation;
 import org.jetbrains.lincheck.datastructures.Param;
+import org.jetbrains.lincheck.datastructures.Validate;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
@@ -47,12 +51,23 @@ abstract class AbstractLincheckCacheTest {
 
   @Test
   void modelCheckingTest() {
-    Lincheck.runConcurrentTest(LincheckOptions.modelChecking().settings(), getClass());
+    var settings = LincheckOptions.modelChecking().settings();
+    // Instrumenting the Truth checks breaks snapshot restoration in Lincheck 4.0
+    ((ModelChecking) settings.getStrategy()).addGuarantee(
+        forClasses(CacheSubject.class.getName()).methods("isValid").ignore());
+    Lincheck.runConcurrentTest(settings, getClass());
   }
 
   @Test
   void stressTest() {
     Lincheck.runConcurrentTest(LincheckOptions.stress().settings(), getClass());
+  }
+
+  /** Checks the settled cache after each execution, including any sequential suffix. */
+  @Validate
+  public final void validate() {
+    // Keep this method final so javac does not copy @Validate onto a subclass bridge
+    assertThat(cache).isValid();
   }
 
   /* --------------- Cache --------------- */
