@@ -373,16 +373,16 @@ bookkeeping, not a usage. Manual `LoadingCache.refresh` / async `tryComputeRefre
 are unchanged (explicit per-call API action, no read-stream amplification); revisit only with a
 measured skew. Pinned by `BoundedLocalCacheTest.refreshCompletion_doesNotRecordAccess`.
 
-A committed refresh completion always takes the material branch, so `remap`'s immaterial one is
-quiet-capable but unreached in production (a rejected one returns at the `preserveTimestamps`
-exit, before the dispatch). `refreshIfNeeded` requires `refreshAfterWrite`, which
-makes `exceedsWriteTimeTolerance`'s refresh disjunct true at every completion: either the
-configured duration is within the 1s tolerance, or the refresh fired because the entry aged past a
-duration longer than the tolerance. The `quietly` guard on that branch is not defense-in-depth, it
-is the same contract `replace` implements for the async completions, whose callers do not require
-`refreshAfterWrite` and do settle immaterially. Don't delete it as dead code; it is pinned through
-the `compute(..., hints)` seam by `BoundedLocalCacheTest.remap_quietly_doesNotRecordAccess` and its
-loud twin.
+A committed refresh completion takes the material branch when `updateWriteTimeAndCheckReorder`
+needs an expiration reorder (`expiresAfterWrite` or `expiresVariable`), `quietly && accessReordered`
+when `setAccessTime` moves an access-expiring entry past tolerance, or `weightedDifference != 0`
+(a rejected completion returns at `preserveTimestamps` before the dispatch). `refreshAfterWrite`
+alone still updates `writeTime` via `updateWriteTimeAndCheckReorder` without setting `reorder`, so
+same-weight refresh completions with neither write/variable expiry nor a quiet access-time shift
+settle on the immaterial branch (where the `quietly` guard skips `afterRead`, matching `replace`
+for async completions). Do not delete the `quietly` guard on that immaterial branch as dead code;
+it is exercised by `refreshAfterWrite`-only caches and pinned through the `compute(..., hints)` seam
+by `BoundedLocalCacheTest.remap_quietly_doesNotRecordAccess` and its loud twin.
 
 **In-place reloads record a climber miss.** `computeIfAbsent`, `compute`, `put`, and `putIfAbsent`
 reuse a node when its entry has expired or its value was collected. Their `UpdateTask` uses

@@ -7316,6 +7316,131 @@ final class BoundedLocalCacheTest {
   }
 
   @ParameterizedTest
+  @CacheSpec(population = Population.EMPTY, implementation = Implementation.Caffeine,
+      compute = Compute.SYNC, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      maximumSize = Maximum.DISABLED, weigher = CacheWeigher.DISABLED,
+      expireAfterAccess = Expire.DISABLED, expireAfterWrite = Expire.DISABLED,
+      refreshAfterWrite = Expire.ONE_MINUTE, expiry = CacheExpiry.DISABLED, loader = Loader.IDENTITY)
+  void expireTolerance_refreshAfterWrite_skipsWriteBuffer(
+      BoundedLocalCache<Int, Int> cache, CacheContext context) {
+    assertThat(cache.put(context.absentKey(), context.absentValue())).isNull();
+    var node = requireNonNull(cache.data.get(cache.nodeFactory.newLookupKey(context.absentKey())));
+    long initialWriteTime = node.getWriteTime();
+    assertThat(cache.writeBuffer.producerIndex).isEqualTo(2);
+
+    // Beyond write-time tolerance, refreshAfterWrite updates writeTime without scheduling an
+    // UpdateTask because there is no write-order expiration queue or timer wheel to reorder.
+    context.ticker().advance(Duration.ofSeconds(2));
+    assertThat(cache.put(context.absentKey(), context.absentKey()))
+        .isEqualTo(context.absentValue());
+    assertThat(node.getWriteTime()).isEqualTo(toWriteTime(context.ticker().read()));
+    assertThat(node.getWriteTime()).isNotEqualTo(initialWriteTime);
+    assertThat(cache.writeBuffer.producerIndex).isEqualTo(2);
+  }
+
+  @ParameterizedTest
+  @CacheSpec(population = Population.FULL, implementation = Implementation.Caffeine,
+      compute = Compute.SYNC, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      maximumSize = Maximum.FULL, weigher = CacheWeigher.DISABLED,
+      expireAfterAccess = Expire.DISABLED, expireAfterWrite = Expire.DISABLED,
+      refreshAfterWrite = Expire.ONE_MINUTE, expiry = CacheExpiry.DISABLED, loader = Loader.IDENTITY,
+      stats = Stats.DISABLED, removalListener = Listener.DISABLED, evictionListener = Listener.DISABLED)
+  void expireTolerance_refreshAfterWrite_bounded_recordsReadWithoutWriteBuffer(
+      BoundedLocalCache<Int, Int> cache, CacheContext context) {
+    cache.cleanUp();
+    assertThat(cache.readBuffer).isInstanceOf(BoundedBuffer.class);
+    var node = requireNonNull(cache.data.get(cache.nodeFactory.newLookupKey(context.firstKey())));
+    long writeProducer = cache.writeBuffer.producerIndex;
+    long readWrites = cache.readBuffer.writes();
+
+    context.ticker().advance(Duration.ofSeconds(2));
+    assertThat(cache.put(context.firstKey(), context.absentValue()))
+        .isEqualTo(context.original().get(context.firstKey()));
+    assertThat(node.getWriteTime()).isEqualTo(toWriteTime(context.ticker().read()));
+    assertThat(cache.writeBuffer.producerIndex).isEqualTo(writeProducer);
+    assertThat(cache.readBuffer.writes()).isEqualTo(readWrites + 1);
+  }
+
+  @ParameterizedTest
+  @CacheSpec(population = Population.EMPTY, implementation = Implementation.Caffeine,
+      compute = Compute.SYNC, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      maximumSize = Maximum.DISABLED, weigher = CacheWeigher.DISABLED,
+      expireAfterAccess = Expire.DISABLED, expireAfterWrite = Expire.DISABLED,
+      refreshAfterWrite = Expire.ONE_MINUTE, expiry = CacheExpiry.DISABLED, loader = Loader.IDENTITY)
+  void ageOf_refreshAfterWrite_putResetsWriteTime(
+      BoundedLocalCache<Int, Int> cache, CacheContext context,
+      FixedRefresh<Int, Int> refreshAfterWrite) {
+    assertThat(cache.put(context.absentKey(), context.absentValue())).isNull();
+    context.ticker().advance(Duration.ofSeconds(10));
+    assertThat(refreshAfterWrite.ageOf(context.absentKey())).hasValue(Duration.ofSeconds(10));
+
+    assertThat(cache.put(context.absentKey(), context.absentKey()))
+        .isEqualTo(context.absentValue());
+    assertThat(refreshAfterWrite.ageOf(context.absentKey())).hasValue(Duration.ZERO);
+  }
+
+  @ParameterizedTest
+  @CacheSpec(population = Population.EMPTY, implementation = Implementation.Caffeine,
+      compute = Compute.SYNC, keys = ReferenceType.STRONG, values = ReferenceType.WEAK,
+      maximumSize = Maximum.DISABLED, weigher = CacheWeigher.DISABLED,
+      expireAfterAccess = Expire.DISABLED, expireAfterWrite = Expire.ONE_MINUTE,
+      refreshAfterWrite = Expire.DISABLED, expiry = CacheExpiry.DISABLED)
+  void remap_collected_reordersWriteOrderWithinTolerance(
+      BoundedLocalCache<Int, Int> cache, CacheContext context) {
+    var keys = context.absentKeys().iterator();
+    Int first = keys.next();
+    Int second = keys.next();
+    var firstVal = Int.valueOf(101);
+    var secondVal = Int.valueOf(102);
+    var reloaded = Int.valueOf(103);
+
+    assertThat(cache.put(first, firstVal)).isNull();
+    context.ticker().advance(Duration.ofMillis(500));
+    assertThat(cache.put(second, secondVal)).isNull();
+    cache.cleanUp();
+
+    var node = requireNonNull(cache.data.get(cache.nodeFactory.newLookupKey(first)));
+    ((References.WeakValueReference<?>) node.getValueReference()).clear();
+
+    // Reloading a collected entry resets its writeTime even within tolerance and must reorder it
+    // after second in writeOrderDeque so second expires before first.
+    context.ticker().advance(Duration.ofMillis(100));
+    assertThat(cache.compute(first, (k, v) -> reloaded)).isSameInstanceAs(reloaded);
+    cache.cleanUp();
+
+    assertThat(Iterables.transform(cache.writeOrderDeque(), Node::getKey))
+        .containsExactly(second, first).inOrder();
+  }
+
+  @ParameterizedTest
+  @CacheSpec(population = Population.EMPTY, implementation = Implementation.Caffeine,
+      compute = Compute.SYNC, keys = ReferenceType.STRONG, values = ReferenceType.STRONG,
+      maximumSize = Maximum.DISABLED, weigher = CacheWeigher.DISABLED,
+      expireAfterAccess = Expire.ONE_MINUTE, expireAfterWrite = Expire.DISABLED,
+      refreshAfterWrite = Expire.ONE_MINUTE, expiry = CacheExpiry.DISABLED, loader = Loader.IDENTITY)
+  void remap_quietly_expireAfterAccess_refreshAfterWrite_reordersAccessOrder(
+      BoundedLocalCache<Int, Int> cache, CacheContext context) {
+    var keys = context.absentKeys().iterator();
+    Int first = keys.next();
+    Int second = keys.next();
+
+    assertThat(cache.put(first, first)).isNull();
+    context.ticker().advance(Duration.ofMillis(500));
+    assertThat(cache.put(second, second)).isNull();
+    cache.cleanUp();
+
+    context.ticker().advance(Duration.ofSeconds(5));
+    var hints = new LocalCache.RemapHints();
+    hints.quietly = true;
+    assertThat(cache.compute(first, (k, v) -> first, cache.expiry(), /* recordLoad= */ false, hints))
+        .isEqualTo(first);
+    cache.cleanUp();
+
+    assertThat(Iterables.transform(cache.accessOrderWindowDeque(), Node::getKey))
+        .containsExactly(second, first).inOrder();
+  }
+
+  @ParameterizedTest
   @CacheSpec(population = Population.FULL,
       expiry = CacheExpiry.MOCKITO, expiryTime = Expire.ONE_MINUTE)
   void putIfAbsent_expireAfterRead(BoundedLocalCache<Int, Int> cache, CacheContext context) {

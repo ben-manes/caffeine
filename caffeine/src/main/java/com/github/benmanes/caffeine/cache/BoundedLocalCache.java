@@ -1593,16 +1593,19 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     }
   }
 
-  void setAccessTime(Node<K, V> node, long now) {
+  @CanIgnoreReturnValue
+  boolean setAccessTime(Node<K, V> node, long now) {
     if (!expiresAfterAccess()) {
-      return;
+      return false;
     }
     long tolerance = EXPIRE_TOLERANCE;
     long accessTime = node.getAccessTime();
     if ((expiresAfterAccessNanosAcquire() <= tolerance)
         || (Math.abs(now - accessTime) > tolerance)) {
       node.setAccessTime(now);
+      return true;
     }
+    return false;
   }
 
   /**
@@ -1644,18 +1647,34 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     return expiresVariable() && ((node.getVariableTime() - now) > MAXIMUM_EXPIRY);
   }
 
-  /** Returns if the entry's write time would exceed the minimum expiration reorder threshold. */
-  boolean exceedsWriteTimeTolerance(Node<K, V> node, long varTime, long now) {
-    long variableTime = node.getVariableTime();
-    long writeTime = node.getWriteTime();
+  /**
+   * Updates the entry's write timestamp if needed and returns whether its expiration queue or
+   * timer-wheel position must be reordered.
+   */
+  boolean updateWriteTimeAndCheckReorder(
+      Node<K, V> node, long varTime, long now, boolean forceWriteTime) {
+    if (!expiresAfterWrite() && !refreshAfterWrite() && !expiresVariable()) {
+      return false;
+    }
     long tolerance = EXPIRE_TOLERANCE;
-    return
-        (expiresAfterWrite()
-            && ((expiresAfterWriteNanosAcquire() <= tolerance)
-                || (Math.abs(now - writeTime) > tolerance)))
-        || (refreshAfterWrite()
-            && ((refreshAfterWriteNanos() <= tolerance) || (Math.abs(now - writeTime) > tolerance)))
-        || (expiresVariable() && (Math.abs(varTime - variableTime) > tolerance));
+    @Var boolean reorder = false;
+    if (expiresAfterWrite() || refreshAfterWrite()) {
+      long writeTime = node.getWriteTime();
+      long age = Math.abs(now - writeTime);
+      boolean expireWriteExceeded = expiresAfterWrite()
+          && ((expiresAfterWriteNanosAcquire() <= tolerance) || (age > tolerance));
+      boolean refreshWriteExceeded = refreshAfterWrite()
+          && ((refreshAfterWriteNanos() <= tolerance) || (age > tolerance));
+      boolean updatedWriteTime = forceWriteTime || expireWriteExceeded || refreshWriteExceeded;
+      if (updatedWriteTime) {
+        node.setWriteTime(toWriteTime(now));
+        reorder = expiresAfterWrite();
+      }
+    }
+    if (!reorder && expiresVariable()) {
+      reorder = Math.abs(varTime - node.getVariableTime()) > tolerance;
+    }
+    return reorder;
   }
 
   /** Returns the expiration time for a duration. */
@@ -2646,12 +2665,14 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
 
         long expirationTime = expirationTimeFor(mayUpdate ? value : oldValue, now);
         if (mayUpdate) {
-          exceedsTolerance = exceedsWriteTimeTolerance(prior, varTime, expirationTime);
-          prior.setValue(value, valueReferenceQueue());
-          prior.setWeight(newWeight);
-          if (expired || (oldValue == null) || exceedsTolerance) {
-            setWriteTime(prior, expirationTime);
+          if (newWeight != oldWeight) {
+            prior.setWeight(newWeight);
           }
+          if (value != oldValue) {
+            prior.setValue(value, valueReferenceQueue());
+          }
+          exceedsTolerance = updateWriteTimeAndCheckReorder(
+              prior, varTime, expirationTime, expired || (oldValue == null));
 
           discardRefresh(lookupKey);
         }
@@ -2804,14 +2825,16 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
         }
 
         long varTime = expireAfterUpdate(n, key, value, expiry(), ctx.now);
-        n.setValue(value, valueReferenceQueue());
-        n.setWeight(weight);
+        if (weight != ctx.oldWeight) {
+          n.setWeight(weight);
+        }
+        if (value != ctx.oldValue) {
+          n.setValue(value, valueReferenceQueue());
+        }
 
         long expirationTime = expirationTimeFor(value, ctx.now);
-        ctx.exceedsTolerance = exceedsWriteTimeTolerance(n, varTime, expirationTime);
-        if (ctx.exceedsTolerance) {
-          setWriteTime(n, expirationTime);
-        }
+        ctx.exceedsTolerance = updateWriteTimeAndCheckReorder(
+            n, varTime, expirationTime, /* forceWriteTime= */ false);
         setAccessTime(n, expirationTime);
         setVariableTime(n, varTime);
         discardRefresh(k);
@@ -2869,15 +2892,19 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
         long varTime = (quietly && !isExpirationDeferred(n, ctx.now))
             ? n.getVariableTime()
             : expireAfterUpdate(n, key, newValue, expiry(), ctx.now);
-        n.setValue(newValue, valueReferenceQueue());
-        n.setWeight(weight);
+        if (weight != ctx.oldWeight) {
+          n.setWeight(weight);
+        }
+        if (newValue != ctx.oldValue) {
+          n.setValue(newValue, valueReferenceQueue());
+        }
 
         long expirationTime = expirationTimeFor(newValue, ctx.now);
-        ctx.exceedsTolerance = exceedsWriteTimeTolerance(n, varTime, expirationTime);
-        if (ctx.exceedsTolerance) {
-          setWriteTime(n, expirationTime);
+        ctx.exceedsTolerance = updateWriteTimeAndCheckReorder(
+            n, varTime, expirationTime, /* forceWriteTime= */ false);
+        if (setAccessTime(n, expirationTime) && quietly) {
+          ctx.exceedsTolerance = true;
         }
-        setAccessTime(n, expirationTime);
         setVariableTime(n, varTime);
 
         if (shouldDiscardRefresh) {
@@ -3221,17 +3248,19 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
             varTime = expireAfterCreate(key, ctx.newValue, expiry, ctx.now);
           }
 
+          if (ctx.newWeight != ctx.oldWeight) {
+            n.setWeight(ctx.newWeight);
+          }
           if (ctx.newValue != ctx.oldValue) {
             n.setValue(ctx.newValue, valueReferenceQueue());
           }
-          n.setWeight(ctx.newWeight);
 
           long expirationTime = expirationTimeFor(ctx.newValue, ctx.now);
-          ctx.exceedsTolerance = exceedsWriteTimeTolerance(n, varTime, expirationTime);
-          if (((ctx.cause != null) && ctx.cause.wasEvicted()) || ctx.exceedsTolerance) {
-            setWriteTime(n, expirationTime);
+          ctx.exceedsTolerance =
+              updateWriteTimeAndCheckReorder(n, varTime, expirationTime, wasEvicted);
+          if (setAccessTime(n, expirationTime) && (ctx.hints != null) && ctx.hints.quietly) {
+            ctx.exceedsTolerance = true;
           }
-          setAccessTime(n, expirationTime);
           setVariableTime(n, varTime);
           discardRefresh(kr);
           return n;
