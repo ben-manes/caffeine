@@ -112,19 +112,15 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
   /** Computes a value after the initial lookup missed. */
   private CompletableFuture<V> doGet(K key, BiFunction<? super K, ? super Executor,
       ? extends CompletableFuture<? extends V>> mappingFunction, boolean recordStats) {
-    var deferred = new boolean[1];
+    var load = new LoadContext<V>();
     long startTime = cache().statsTicker().read();
-    @SuppressWarnings({"rawtypes", "unchecked"})
-    @Nullable CompletableFuture<? extends V>[] result = new CompletableFuture[1];
     CompletableFuture<V> future = cache().computeIfAbsent(key, k -> {
       @SuppressWarnings("unchecked")
       var castedResult = (CompletableFuture<V>) mappingFunction.apply(key, cache().executor());
-      deferred[0] = !Async.isReady(castedResult);
-      result[0] = castedResult;
-      return requireNonNull(castedResult);
+      return requireNonNull(load.record(/* prior= */ null, castedResult));
     }, recordStats, /* recordLoad= */ false);
-    if (result[0] != null) {
-      handleCompletion(key, result[0], startTime, deferred[0], /* computed= */ true);
+    if (load.future != null) {
+      handleCompletion(key, load.future, startTime, load.deferred, /* computed= */ true);
     }
     return requireNonNull(future);
   }
@@ -319,6 +315,21 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
     } catch (Throwable t) {
       logger.log(Level.WARNING, "Exception thrown during asynchronous load", t);
       cache().remove(key, valueFuture);
+    }
+  }
+
+  /** The new mapping, if any, and whether its weight and expiration were deferred. */
+  final class LoadContext<V> {
+    @Nullable CompletableFuture<V> future;
+    boolean deferred;
+
+    /** Returns the computed future and records it for completion if it replaced the prior one. */
+    @CanIgnoreReturnValue
+    @Nullable CompletableFuture<V> record(@Nullable CompletableFuture<V> prior,
+        @Nullable CompletableFuture<V> computed) {
+      future = (computed == prior) ? null : computed;
+      deferred = !Async.isReady(computed);
+      return computed;
     }
   }
 
@@ -568,19 +579,14 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
     /** Computes a value after the initial lookup missed. */
     private CompletableFuture<V> doComputeIfAbsent(K key,
         Function<? super K, ? extends @Nullable CompletableFuture<V>> mappingFunction) {
-      var deferred = new boolean[1];
-      @SuppressWarnings({"rawtypes", "unchecked"})
-      @Nullable CompletableFuture<V>[] result = new CompletableFuture[1];
+      var load = new LoadContext<V>();
       long startTime = asyncCache.cache().statsTicker().read();
-      Function<K, @Nullable CompletableFuture<V>> function = k -> {
-        result[0] = mappingFunction.apply(k);
-        deferred[0] = !Async.isReady(result[0]);
-        return result[0];
-      };
-      CompletableFuture<V> future = asyncCache.cache().computeIfAbsent(
-          key, function, /* recordStats= */ true, /* recordLoad= */ false);
-      if (result[0] != null) {
-        asyncCache.handleCompletion(key, result[0], startTime, deferred[0], /* computed= */ true);
+      CompletableFuture<V> future = asyncCache.cache().computeIfAbsent(key,
+          k -> load.record(/* prior= */ null, mappingFunction.apply(k)),
+          /* recordStats= */ true, /* recordLoad= */ false);
+      if (load.future != null) {
+        asyncCache.handleCompletion(
+            key, load.future, startTime, load.deferred, /* computed= */ true);
       }
       return castNonNull(future);
     }
@@ -596,20 +602,15 @@ interface LocalAsyncCache<K, V> extends AsyncCache<K, V> {
             ? extends @Nullable CompletableFuture<V>> remappingFunction) {
       requireNonNull(remappingFunction);
 
-      var deferred = new boolean[1];
-      @SuppressWarnings({"rawtypes", "unchecked"})
-      @Nullable CompletableFuture<V>[] prior = new CompletableFuture[1];
+      var load = new LoadContext<V>();
       long startTime = asyncCache.cache().statsTicker().read();
-      CompletableFuture<V> result = asyncCache.cache().compute(
-          key, (K k, @Nullable CompletableFuture<V> oldValue) -> {
-            var computed = remappingFunction.apply(k, oldValue);
-            deferred[0] = !Async.isReady(computed);
-            prior[0] = oldValue;
-            return computed;
-          }, asyncCache.cache().expiry(), /* recordLoad= */ false);
+      CompletableFuture<V> result = asyncCache.cache().compute(key,
+          (k, oldValue) -> load.record(oldValue, remappingFunction.apply(k, oldValue)),
+          asyncCache.cache().expiry(), /* recordLoad= */ false);
 
-      if ((result != null) && (result != prior[0])) {
-        asyncCache.handleCompletion(key, result, startTime, deferred[0], /* computed= */ true);
+      if (load.future != null) {
+        asyncCache.handleCompletion(
+            key, load.future, startTime, load.deferred, /* computed= */ true);
       }
       return result;
     }

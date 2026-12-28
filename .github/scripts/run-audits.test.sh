@@ -9,6 +9,7 @@
 set -u
 D=$(mktemp -d); trap 'rm -rf "$D"' EXIT
 SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/run-audits.sh"
+CHECKPOINTS="${SCRIPT%/*}/audit-checkpoints.py"
 # Extract the functions under test, not the script's main section (brace-aware: the one-liners
 # end on their own line, so a /^}/ range would swallow whatever follows).
 python3 - "$SCRIPT" > "$D/hq.sh" <<'EXTRACT'
@@ -18,7 +19,8 @@ import re, sys
 # a bare ')' for a function whose body is a subshell.
 src = open(sys.argv[1]).read().split('\n')
 want = {'json_of', 'field_of', 'hit_quota', 'refused_cyber', 'killed_background', 'report_status',
-        'session_of', 'resume_cmd', 'engine_completed', 'die', 'ts', 'log', 'report_path',
+        'session_of', 'resume_cmd', 'engine_completed', 'engine_status', 'die', 'ts', 'log', 'report_path',
+        'show_status', 'outstanding_list',
         'last_status', 'workstream_artifacts', 'run_status', 'report_ok', 'record_report_exit',
         'banked_count', 'counter', 'release_runs', 'run_one', 'run_lane', 'run_lanes', 'consolidate',
         'run_claude', 'run_codex', 'stream_view', 'usage_probe', 'wait_for_quota'}
@@ -133,6 +135,7 @@ rs "legacy status is unclassified" $'# Audit\nStatus: complete' unclassified
 rs "quoted marker is unclassified" $'# Audit\n> Audit status: complete' unclassified
 rs "code example is unclassified" $'# Audit\n```\nAudit status: complete\n```' unclassified
 rs "section example is unclassified" $'# Audit\n## Example\nAudit status: complete' unclassified
+rs "indented fence ends metadata" $'Audit status: complete\n  ~~~\nAudit status: blocked' complete
 rs "duplicate markers are unclassified" $'Audit status: complete\nAudit status: incomplete' unclassified
 rs "invalid marker is unclassified" $'Audit status: done' unclassified
 
@@ -206,6 +209,10 @@ for c in claude codex; do
   chmod +x "$R/bin/$c"
 done
 PATH="$R/bin:$PATH"; cd "$R" || exit 1
+git init -q || exit 1
+git -c user.name=Test -c user.email=test@example.org -c core.hooksPath=/dev/null \
+  commit -qm baseline --allow-empty --no-gpg-sign || exit 1
+REVISION=$(git rev-parse HEAD)
 OUT_ROOT=.local/audits; LOG_ROOT="$OUT_ROOT/logs"; MANIFEST="$LOG_ROOT/manifest.tsv"
 LANES_DEFAULT=("opus|claude|opus|max" "gpt-astra|codex||ultra"); LANES=("${LANES_DEFAULT[@]}")
 SKILLS=(audit-jmm audit-liveness); TOTAL_RUNS=4; DRY_RUN=0
@@ -254,6 +261,21 @@ WORK='{"type":"assistant","message":{"content":[{"type":"text","text":"tracing"}
 DONE='{"type":"result","subtype":"success","is_error":false}'
 JMM="$OUT_ROOT/opus/audit-jmm.md"
 
+checkpoint() {
+  printf 'Audit: audit-jmm\nAudit status: %s\nDate: 2026-12-28\nCommit: %s\nScope: %s\n\n## Observations\n%s\n' \
+    "$2" "${3:-$REVISION}" "$1" "evidence from $1" > "$AUDIT_WORKSPACE/checkpoints/$1.md"
+}
+
+complete_stages() {
+  checkpoint review-evaluator complete
+  checkpoint review-source complete
+  checkpoint verification-tests complete
+}
+write_report() {
+  printf 'Audit: %s\nAudit status: %s\nDate: 2026-12-28\nCommit: %s\n\n## Coverage\nFixture\n' \
+    "${4:-audit-jmm}" "$1" "${2:-$REVISION}" > "$3"
+}
+
 printf '%s\n' "-- lane scheduling --"
 lane_schedule() (
   local expected=$1 failing=$2 rc=$3 level=$BASH_SUBSHELL actual
@@ -300,7 +322,7 @@ STUB
   done
   run_claude opus review-change opus max "$D/review" || exit 1
   eq "$(cat "$D/review")" 0 || exit 1
-  AUDIT_REPORT_PATH="$OUT_ROOT/gpt-astra/audit-jmm.md" \
+  AUDIT_WORKSPACE="$PWD/working area" AUDIT_REPORT_PATH="$OUT_ROOT/gpt-astra/audit-jmm.md" \
     run_codex gpt-astra audit-jmm "" ultra "$D/codex" || exit 1
   eq "$(cat "$D/codex")" 0
 )
@@ -313,17 +335,22 @@ codex_report() (
   fresh
   codex() (
     # A shell with core inheritance loses the runner's exported variable.
-    local prompt=$2 arg path=""
+    local prompt=$2 arg path="" workspace=""
     unset AUDIT_REPORT_PATH
     for arg in "$@"; do
       case "$arg" in
         shell_environment_policy.set.AUDIT_REPORT_PATH=*)
           path=$(jq -er . <<< "${arg#*=}") || return 1 ;;
+        shell_environment_policy.set.AUDIT_WORKSPACE=*)
+          workspace=$(jq -er . <<< "${arg#*=}") || return 1 ;;
       esac
     done
     [ "$path" = "$expected_path" ] && [[ $prompt == *"$expected_path"* ]] &&
       [ "${prompt##*$'\n'}" = "\$audit-jmm" ] || return 1
-    printf 'Audit status: %s\n' "$marker" > "$path"
+    [ "${AUDIT_WORKSPACE:-}" = "$workspace" ] && [[ $prompt == *"$workspace"* ]] || return 1
+    [[ " $* " == *" --no-read-memories "* ]] && [[ " $* " == *" memories.generate_memories=false "* ]] || return 1
+    complete_stages || return 1
+    write_report "$marker" "$REVISION" "$path"
     printf '%s\n' '{"type":"turn.completed"}'
   )
   run_one gpt-astra codex "" ultra audit-jmm > "$D/run.log" 2>&1; rc=$?
@@ -331,7 +358,7 @@ codex_report() (
     "$expected_rc/$expected/$expected"
 )
 check "Codex receives the lane path with core inheritance" codex_report complete complete 0
-check "a blocked Codex report wins over a completed turn" codex_report blocked blocked 1
+check "a blocked Codex report wins over a completed turn" codex_report blocked blocked 3
 
 misplaced_report() (
   fresh
@@ -409,14 +436,126 @@ check "the rewrite keeps the body" grep -qx A "$JMM"
 check "the rewrite keeps the file mode" test -n "$(find "$JMM" -perm 0640)"
 fresh
 run_claude() { printf '%s\n%s\n%s\n' "$INIT" "$WORK" "$DONE" > "$5"
-               printf 'Audit: audit-jmm\nAudit status: complete\n' > "$AUDIT_REPORT_PATH"; }
+               complete_stages
+               write_report complete "$REVISION" "$AUDIT_REPORT_PATH"; }
 run_one opus claude opus max audit-jmm > "$D/run.log"; rc=$?
 check "a complete report banks" eq "$rc/$(run_status opus audit-jmm)" 0/complete
+annotated_headers() (
+  fresh
+  run_claude() {
+    printf '%s\n%s\n%s\n' "$INIT" "$WORK" "$DONE" > "$5"
+    complete_stages
+    write_report complete "$REVISION (branch v3.dev)" "$AUDIT_REPORT_PATH"
+    write_report complete "$REVISION" "${AUDIT_REPORT_PATH%.md}-groupA.md" audit-jmm-groupA
+  }
+  run_one opus claude opus max audit-jmm > "$D/run.log"
+  eq "$(last_status opus audit-jmm)" complete
+)
+check "a group's own name and a note after the commit still bank" annotated_headers
+revision_at_dispatch() (
+  fresh
+  local current=before-wait
+  wait_for_quota() { current=$REVISION; }
+  git() { [ "$*" = "rev-parse HEAD" ] && echo "$current"; }
+  run_one opus claude opus max audit-jmm > "$D/run.log"
+  eq "$(last_status opus audit-jmm)" complete
+)
+check "the audit revision is captured after waiting for quota" revision_at_dispatch
 fresh
 printf 'Status: done\n' > "$JMM"
 run_claude() { echo launched >> "$D/calls"; }
 run_one opus claude opus max audit-jmm > "$D/run.log"; rc=$?
 check "a report present at dispatch holds the run" eq "$rc/$(cat "$D/calls")" 1/
+
+printf '%s\n' "-- workstream evidence and lane health --"
+partial_run() (
+  local scenario=$1 expected=$2 recovery="$OUT_ROOT/opus/audit-jmm-recovered.md"
+  fresh
+  run_claude() {
+    printf '%s\n%s\n' "$INIT" "$DONE" > "$5"
+    [ -n "${AUDIT_WORKSPACE:-}" ] || return 1
+    complete_stages
+    [ "$scenario" = missing ] || write_report complete "$REVISION" "$AUDIT_REPORT_PATH"
+    case "$scenario" in
+      blocked) checkpoint review-source blocked ;;
+      incomplete) checkpoint verification-tests in-progress ;;
+      empty) sed '/^## /,$d' "$AUDIT_WORKSPACE/checkpoints/review-source.md" > "$D/header"
+             cp "$D/header" "$AUDIT_WORKSPACE/checkpoints/review-source.md" ;;
+      fenced) sed '/^Scope:/,$d' "$AUDIT_WORKSPACE/checkpoints/review-source.md" > "$D/note"
+              printf 'Scope: headers\n  ~~~\nAudit status: blocked\n  ~~~\n## Observations\nDone\n' >> "$D/note"
+              cp "$D/note" "$AUDIT_WORKSPACE/checkpoints/review-source.md"
+              checkpoint verification-tests in-progress ;;
+      wrong) checkpoint verification-tests complete deadbeef ;;
+      wrong-parent) write_report complete deadbeef "$AUDIT_REPORT_PATH" ;;
+      wrong-skill) write_report complete "$REVISION" "${AUDIT_REPORT_PATH%.md}-groupA.md" \
+                     audit-liveness ;;
+      group) write_report blocked "$REVISION" "${AUDIT_REPORT_PATH%.md}-groupA.md" ;;
+      collision) checkpoint review-evaluator blocked; echo existing > "$recovery" ;;
+      failed) printf '%s\n' '{"type":"result","subtype":"error","is_error":true}' >> "$5" ;;
+      missing) echo fixture > "$AUDIT_WORKSPACE/patches/control.patch" ;;
+      absent) rm "$AUDIT_WORKSPACE/checkpoints/verification-tests.md" ;;
+      signal) sh -c 'kill -TERM "$PPID"' ;;
+    esac
+  }
+  run_one opus claude opus max audit-jmm > "$D/run.log" 2>&1
+  eq "$(last_status opus audit-jmm)" "$expected" || exit 1
+  if [ "$scenario" = collision ]; then
+    eq "$(cat "$recovery")/$(awk -F'\t' 'END {print $10}' "$MANIFEST")" existing/
+    exit $?
+  fi
+  eq "$(report_status "$recovery")" "$expected" &&
+    grep -Fq 'evidence from review-evaluator' "$recovery" || exit 1
+  case "$scenario" in
+    blocked)
+      eq "$(awk -F'\t' 'END {print $10}' "$MANIFEST")" "" &&
+        grep -q 'parent=complete.*report=complete.*review=1/2.*verification=1/1' "$D/run.log" ;;
+    wrong) ! grep -q 'evidence from verification-tests' "$recovery" ;;
+    failed) show_status | grep -q 'opus/audit-jmm (incomplete, session .*parent=failed' ;;
+    missing) [ ! -e "$JMM" ] && grep -q 'control.patch' "$recovery" ;;
+    absent) grep -q 'verification=missing' "$D/run.log" ;;
+    empty) grep -q 'review=1/2' "$D/run.log" ;;
+    fenced) grep -q 'review=2/2' "$D/run.log" ;;
+    incomplete) grep -q 'verification=0/1' "$D/run.log" ;;
+  esac
+)
+check "blocked reviewer outranks parent and report success" partial_run blocked blocked
+check "unfinished verification prevents banking" partial_run incomplete incomplete
+check "a complete header without evidence cannot count as review" partial_run empty incomplete
+check "quoted examples do not block a checkpoint" partial_run fenced incomplete
+check "missing verification prevents banking" partial_run absent incomplete
+check "another revision cannot supply evidence" partial_run wrong incomplete
+check "a complete synthesis must match the assigned revision" partial_run wrong-parent incomplete
+check "another skill's report cannot supply evidence" partial_run wrong-skill incomplete
+check "a blocked group report stops the parent" partial_run group blocked
+check "a recovery collision preserves a blocked reviewer" partial_run collision blocked
+check "the status view distinguishes parent failure" partial_run failed incomplete
+check "a missing synthesis preserves checkpoints and patch links" partial_run missing incomplete
+check "a signal preserves written checkpoints" partial_run signal incomplete
+
+lane_after_blocks() (
+  fresh
+  SKILLS=(audit-adversarial audit-jit audit-liveness audit-jmm)
+  printf 'a\tb\topus\taudit-jit\tblocked\n' >> "$MANIFEST"
+  run_claude() {
+    echo "$2" >> "$D/calls"
+    if [ "$2" = audit-jmm ]; then
+      complete_stages
+      write_report complete "$REVISION" "$AUDIT_REPORT_PATH"
+      printf '%s\n' "$DONE" > "$5"
+    else
+      printf '%s\n' '{"type":"result","is_error":true,"error":{"code":"cyber_policy"}}' > "$5"
+    fi
+  }
+  run_lane "opus|claude|opus|max" > "$D/run.log" 2>&1; rc=$?
+  eq "$rc" 1 && eq "$(cat "$D/calls")" $'audit-adversarial\naudit-liveness\naudit-jmm' &&
+    eq "$(run_status opus audit-adversarial)" blocked &&
+    eq "$(run_status opus audit-liveness)" blocked &&
+    eq "$(run_status opus audit-jmm)" complete || exit 1
+  : > "$D/calls"
+  run_lane "opus|claude|opus|max" > "$D/run.log" 2>&1; rc=$?
+  eq "$rc" 1 && eq "$(cat "$D/calls")" ""
+)
+check "a lane holds blocked runs and completes later independent work" lane_after_blocks
 
 printf '%s\n' "-- an interrupt or TERM stops the battery --"
 for SIG in INT TERM; do
@@ -433,6 +572,7 @@ done
 printf '%s\n' "-- another skill's report is not a workstream file --"
 fresh
 printf 'Audit status: complete\n' > "$OUT_ROOT/opus/audit-adversarial-input.md"
+: > "$OUT_ROOT/opus/audit-adversarial-input-recovered.md"
 check "a sibling skill's report is skipped" eq "$(workstream_artifacts opus audit-adversarial)" ""
 check "a sibling skill's report holds nothing" eq "$(run_status opus audit-adversarial)" missing
 : > "$OUT_ROOT/opus/audit-adversarial-group1.md"
@@ -440,6 +580,20 @@ check "a workstream file is found" \
   eq "$(workstream_artifacts opus audit-adversarial)" "$OUT_ROOT/opus/audit-adversarial-group1.md"
 check "a workstream file with no record holds" \
   eq "$(run_status opus audit-adversarial)" unclassified
+
+printf '%s\n' "-- setup and consolidation --"
+startup() ( rm -rf "$R/.github"; mkdir -p "$R/.github/scripts"
+            [ "$1" = missing ] || cp "$CHECKPOINTS" "$R/.github/scripts"
+            "$BASH" "$SCRIPT" --dry-run --skills audit-jmm > "$D/run.log" 2>&1; eq "$?" "$2" )
+check "a missing checkpoint script stops the battery at startup" startup missing 1
+check "an installed checkpoint script lets it start" startup present 0
+supplement_scope() (
+  fresh; printf 'Audit status: complete\n' > "$JMM"
+  claude() { printf '%s\n' "$*"; }
+  consolidate explicit > /dev/null 2>&1
+  grep -q -e '-recovered.md report quotes' "$LOG_ROOT"/consolidate.log.*
+)
+check "consolidation is told that a supplement repeats its run" supplement_scope
 
 printf '%s\n' "-- release --"
 fresh

@@ -101,9 +101,9 @@ public final class EventDispatcher<K, V> {
   @SuppressWarnings("ThreadLocalSetWithNull")
   public void endComputation() {
     var barrier = gate.get();
-    gate.set(null);
     try {
       if (barrier != null) {
+        gate.set(null);
         barrier.complete(null);
       }
     } finally {

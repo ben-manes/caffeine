@@ -1,6 +1,6 @@
 ---
 name: audit-adversarial
-description: Adversarial review of Caffeine subsystems in parallel, with independent source analysis before design adjudication
+description: Parallel correctness reviews of Caffeine subsystems, with independent source analysis before design adjudication
 argument-hint: "[subsystem or file to focus on, default: all source files]"
 context: fork
 disable-model-invocation: true
@@ -20,9 +20,9 @@ and `examples/*/src/main/java/`. The adapters hold the same quality bar as the
 core. The examples are sketches: report one failing at what it shows, not
 hardening it leaves to the user (`ruled-out.md` §examples).
 
-Before inventory, start the Step 7 report at `AUDIT_REPORT_PATH` if non-empty, following
+Before inventory, start the Step 7 report and set up the workspace under
 [Run status and checkpoints](../../docs/audit-output.md#run-status-and-checkpoints).
-Otherwise use the assigned path or `.local/audits/<model>/audit-adversarial.md`.
+Use `AUDIT_REPORT_PATH` and `AUDIT_WORKSPACE` when assigned.
 Give each reviewer and evaluator a separate checkpoint and its update instructions
 inline. Update the report after each result and before waiting for agents.
 
@@ -36,7 +36,7 @@ libraries they compose. For a focused review, group only the requested files.
 Start the report's coverage table with one row per subsystem. Record its file
 list or link to the inventory. Check that every in-scope file has an owner.
 
-## Step 2: Launch parallel hostile reviewers
+## Step 2: Launch parallel reviewers
 
 Assign one independent reviewer to each subsystem. Run up to six reviewers
 concurrently, subject to available capacity. Queue the remaining subsystems
@@ -47,10 +47,11 @@ Omit design rationale, `.claude/docs/` and other reviewers' conclusions from
 the briefs. Project instructions and path-specific rules may still load.
 
 Assign [private workspaces](../../docs/audit-output.md#proposed-changes) before dispatch.
-Each agent gets this prompt (adapted to their subsystem):
+Include the [functional contract questions](../../agents/auditor.md#functional-contracts)
+inline when adapting this prompt to each subsystem.
 
 ```
-You are a senior Java concurrency expert performing a hostile code review.
+You are a senior Java concurrency expert reviewing our caching library for correctness.
 Treat no behavior as intentional until the code justifies it. Be precise:
 cite methods, trace code paths, construct failing scenarios.
 
@@ -64,7 +65,7 @@ Rules:
 - Read the shared checkout without editing it. Use your assigned workspace
   under .local/ for private builds, tests and proposed patches for triage.
 - With every review, list files inspected, methods traced, interleavings
-  attempted and attack surfaces checked. Pursue gaps even if you found issues.
+  attempted and areas checked. Pursue gaps even if you found issues.
 - Every finding must include: exact location, concrete evidence, a
   falsifiable scenario, and confidence (high/medium).
 - Only report issues provable with code evidence
@@ -73,13 +74,13 @@ Rules:
 - Read the actual source code before making claims
 - Look for what's MISSING, not just what's wrong
 
-Attack surfaces:
+Areas to check:
 1. Memory model violations — insufficient access modes, missing happens-before
 2. State corruption interleavings — weight divergence, deque corruption, stuck drain status
 3. Resource leaks under failure — OOME/SOE leaving unrecoverable state
 4. Silent data loss — values dropped without notification
 5. Specification violations — ConcurrentMap contract, Javadoc promises
-6. Denial of service — O(n) operations on O(1) paths
+6. Unexpected cost — O(n) operations on O(1) paths
 7. Sentinel value collisions — can valid input equal an internal sentinel?
 8. Validation gaps — inputs accepted at parse time but rejected later
 9. API surprises — public methods returning nonsensical values
@@ -105,7 +106,7 @@ evaluators until slots open. Give each evaluator only its reviewer's report,
 without source code or design docs.
 
 ```
-You are a hostile evaluator reviewing another auditor's report of a Java
+You are a skeptical evaluator reviewing another auditor's report of a Java
 cache library. Your job is to find what the auditor MISSED.
 Base challenges on the report. Separately note any automatic design guidance
 and when it appeared. Leave design adjudication to the orchestrator.
@@ -116,6 +117,7 @@ and when it appeared. Leave design adjudication to the orchestrator.
    missed? Consider paths beyond the reported candidates.
 3. For each finding, check whether the evidence is concrete or hand-wavy.
    Flag findings that assert a bug without a specific interleaving.
+4. Which observer could see a wrong outcome even if every reported check passed?
 
 Output: prioritized list of challenges for the reviewer to address.
 ```
@@ -176,13 +178,9 @@ only when every file is covered and every row is finished. Otherwise name
 the gaps, preserve partial results and update the status line in place to
 `incomplete` or `blocked` as applicable.
 
-Format:
-```
-Audit: audit-adversarial
-Audit status: in-progress
-Date: <ISO-8601>
-Commit: <audited revision>
+After the [report header](../../docs/audit-output.md#run-status-and-checkpoints), use this body.
 
+```
 # Adversarial Review: Caffeine Source Code
 
 [N] of [T] subsystems reviewed, covering [M] of [F] source files (~K lines).

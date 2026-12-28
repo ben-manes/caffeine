@@ -138,6 +138,36 @@ keeps the lines that both listings share. For each shared load or allocation, ch
 `size` configuration uses the result. If only the enabled feature needs it, look for a missing
 guard. Then check each sibling operation for the same work without that guard.
 
+### What happens inside maintenance
+
+The allocation and inlining screens miss range checks and branches inside inlined methods.
+For size-bounded caches, follow a hit through the read buffer and an insertion through admission.
+Use [PolicyProbe](PolicyProbe.java) to inspect each relevant profile in a fresh JVM. Include
+`timer` when variable expiration is in scope.
+
+```bash
+jdk=<java home>; jar=<as above>; w=<workspace>; mkdir -p "$w/policy"
+pkg=com.github.benmanes.caffeine.cache
+"$jdk/bin/javac" --release 11 -cp "$jar" -d "$w/policy" .claude/skills/audit-jit/PolicyProbe.java
+for profile in hot mixed scan timer; do
+  "$jdk/bin/java" -XX:+UnlockDiagnosticVMOptions -XX:+DebugNonSafepoints \
+    "-XX:CompileCommand=print,$pkg.*::*" -cp "$jar:$w/policy" \
+    "$pkg.PolicyProbe" "$profile" > "$w/policy/$profile.dump" || exit 1
+done
+```
+
+- Compare `hot` (32 keys) with `mixed` (half from those keys, half from the full cache).
+  Both should drain hits. The sketch count should settle in the first and keep advancing and
+  aging in the second. A short repeating trace can saturate all its counters during warmup.
+- `scan` inserts fresh keys into a full cache. `timer` adds deadlines across the wheel levels
+  with a fixed ticker. It exercises bucket selection and unlinking. To study cascades or
+  due-bucket scans, advance the ticker across the relevant boundaries.
+- Inspect the [inner loops and their callers](hotspot.md#loops-and-intrinsics) in the dumps.
+  Keep the counters on stderr separate from the disassembly on stdout. Record a surviving
+  check, branch or reload and how often the caller reaches it, or the evidence that it
+  disappeared. The probe uses a direct executor for visibility. Repeat credible leads with
+  ordinary scheduling and measure how much policy work ran per request.
+
 ### Where the time goes
 
 Optionally sample a loop with [Instructive](https://github.com/richardstartin/instructive)
@@ -224,9 +254,10 @@ move a refusal to its callees or to a caller that is now `already compiled into 
 The arm can then match the baseline for the wrong reason. Price a `fill` lead only in an arm
 that refuses no more than `hit` does.
 
-Keep the baseline and candidate identical apart from the proposed edit. Show the compiler
-difference by comparing the `survivors.py` listings of both arms. A difference outside the edited
-site means that the edit moved other inlining, which the timing would price instead. Verify the
+Keep the baseline and candidate identical apart from the proposed edit. Compare the
+`survivors.py` listings and the instructions for the proposed mechanism. Identical listings
+can hide changes to ordinary loads, range checks and conditional branches. Inspect differences
+outside the edited site for changes in inlining that the timing would also price. Verify the
 actual JMH fork VM and configuration in every result. Alternate baseline and candidate order across
 fresh fork pairs. With one fork per invocation, each pair requires two invocations. Keep diagnostic
 and timing results distinct. Use the linked measurement protocol for fresh confirmation and report

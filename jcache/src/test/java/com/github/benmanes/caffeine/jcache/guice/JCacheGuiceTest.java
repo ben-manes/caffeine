@@ -50,6 +50,7 @@ import jakarta.inject.Inject;
 final class JCacheGuiceTest {
 
   @Test
+  @SuppressWarnings("PMD.CloseResource")
   void factory() {
     runTest(injector -> {
       var cacheManager = injector.getInstance(CacheManager.class);

@@ -207,7 +207,7 @@ pitest {
   // collection regardless of heap size.
   // PIT matches binary names. Include nested classes and the other implementations in each file.
   targetClasses = setOf(
-    fqcn("AbstractLinkedDeque*"), fqcn("Async"), fqcn("Async\$*"),
+    fqcn("AbstractLinkedDeque*"), fqcn("Async"), fqcn("Async$*"),
     fqcn("BaseMpscLinkedArrayQueue*"), fqcn("BBHeader*"), fqcn("BoundedBuffer*"),
     fqcn("Caffeine"), fqcn("CaffeineSpec"), fqcn("DisabledFuture"), fqcn("DisabledScheduler"),
     fqcn("ExecutorServiceScheduler"), fqcn("FrequencySketch"), fqcn("GuardedScheduler"),

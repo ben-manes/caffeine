@@ -172,9 +172,11 @@ When to read which doc:
 - **Skills** (`/audit-*`): snapshot-style analysis of Caffeine's public API contracts,
   concurrency and lifecycle correctness, cache accounting, expiration, performance, adapter
   compatibility, and build/CI correctness, enumerated in the Audit Selection Guide below. Each
-  skill defines its questions and verification methods. Scope is repository-wide: the auditor
-  agent's module map covers core, guava, jcache, simulator, examples, and build/CI (`ruled-out.md`
-  narrows the simulator's and the examples' scope); pass a module or path argument to focus a run
+  skill defines its questions and verification methods. For Java correctness, ask what the
+  [functional contract](agents/auditor.md#functional-contracts) promises each observer
+  and which assertion would detect a violation. The default scope spans the repository
+  (core, guava, jcache, simulator, examples and build/CI). `ruled-out.md` narrows the
+  scope for the simulator and examples. Pass a module or path argument to focus a run.
 - **Skills** (`/audit-adversarial`): independent subsystem reviews followed by challenges and design adjudication
 - **Skills** (`/audit-temporal-walk`): heavyweight history-mining audit. Walks every commit oldest-first, forward-tracking issues across the project's full history. Catches bugs snapshot-style audits cannot — half-fixes invisible from current state, latent+trigger pairs across multi-commit interactions. Manually-invoked CLI tool (`walker.py` + `verify.py`), hours-long, rare-run (every several months or before a major release). Ships focused variants over the same engine — diff-shape lenses (deletion/sibling/intent), a fix-commit walk, a test-coverage-regression walk, and a forward-tracked invariant ledger — orchestrated as a battery by `run.py`; invoking the skill presents the variant menu so they aren't forgotten
 - **Skills** (`/audit-jcache-conformance`): JSR-107 1.1.1 spec-conformance verification for the jcache adapter.
@@ -204,7 +206,7 @@ When to read which doc:
 | HotSpot optimization opportunities in compiled code | `/audit-jit` (opt-in, [serial lanes](docs/audit-rounds.md)) |
 | Provably redundant work or state, including clarity-only cleanups | `/audit-redundancy` |
 | Serialization proxy completeness and safety | `/audit-serialization` |
-| Behavior under extreme/adversarial API inputs | `/audit-adversarial-input` |
+| Behavior under extreme or unusual API inputs | `/audit-adversarial-input` |
 | Progress and termination guarantees | `/audit-liveness` |
 | Test coverage gaps and missing edge cases | `/audit-coverage-gaps` |
 | Tests that cannot fail on the behavior they claim | `/audit-test-efficacy` |
@@ -221,9 +223,12 @@ When to read which doc:
 `.claude/docs/audit-rounds.md`. Read it when starting or triaging a round.
 
 **Audit output.** All `/audit-*` runs leave the shared source tree and index unchanged.
-Write reports to `.local/audits/<model>/<skill-name>.md` and keep proposed fixes, tests and
-guidance as [patches for triage](docs/audit-output.md#proposed-changes). Run builds and
-experiments in private trees under `.local/`. Apply selected patches only after triage.
+Follow [Run status and checkpoints](docs/audit-output.md#run-status-and-checkpoints) from
+the start. The orchestrator uses `AUDIT_REPORT_PATH` and `AUDIT_WORKSPACE` when assigned,
+defaulting to `.local/audits/<model>/<skill-name>.md` and a fresh private workspace under
+`.local/`. Children use their own assigned paths. Run builds and experiments in private
+trees. Keep proposed fixes, tests and guidance as [patches for triage](docs/audit-output.md#proposed-changes).
+Apply selected patches only after triage.
 
 ### Eviction Quality (a workflow, not audits)
 

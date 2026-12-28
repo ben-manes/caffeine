@@ -113,6 +113,13 @@ for each configuration. See [Shipilev on megamorphic calls][megamorphic].
 
 ### Escape analysis, scalar replacement and locks
 
+Check the state captured by a callback as well as the callback itself. A one-element array
+that carries a result out of a map computation can survive along with the lambda that
+captures it. Try collecting multiple results in one typed object, or keep the result on the
+function that produces it. Compare allocated bytes on an actual miss, a hit, and a race
+where the preliminary lookup misses but the map never invokes the function. Preserve which
+thread owns completion and which work must happen inside the atomic operation.
+
 C2's analysis is flow-insensitive ([status][sra]). An object that one compiled path publishes to a
 map, an executor or a call that was not inlined is allocated on all of them. Build an adapter,
 context or future on the path that needs it. An identity hash and a loop-carried reference also keep
@@ -122,8 +129,13 @@ and the identity of futures exposed to callers.
 
 ### Loads and barriers
 
-C2 never merges two volatile, acquire or opaque loads of a field, and rereads plain and final fields
-after one. It removes such a load, with its fence, if nothing uses the value. A test is a use while
+C2 can reload even a final field after an acquire or a call. Trace the base register of an
+array or lock across the loop, the callback and the unlock. Try keeping the stable reference
+in a local. Check for a spill and reload, or a longer live range that costs another register.
+Keep the individual slot and counter accesses and their memory orders intact.
+
+In the paths studied, C2 kept separate volatile, acquire and opaque observations of a field.
+It can remove a load and its fence if nothing uses the value. A test is a use while
 its other side is a trap, so a check that always goes one way keeps every load under it, even where
 the configuration gives it nothing to guard. This held on JDK 21 to 29 (AArch64).
 
@@ -133,6 +145,23 @@ completion between two reads. Never reuse a snapshot across those observations w
 safe.
 
 ### Loops and intrinsics
+
+Start with the work for one element, even in a method that has already been unrolled. Follow
+the actual compiled caller. An inlined lookup can repeat that work for both candidate and victim.
+
+- Trace each array index to its range check and trap. Prove the range on paper, then check
+  whether C2 knows it too. For a power-of-two array, try masking the final index by the
+  array's length minus one. A mask on an intermediate value or a constant of the same value
+  may leave the checks in place. First prove that the mask preserves every legal index and
+  cannot hide an invalid input. Check the cost of the added dependency on the length.
+- For parallel arrays, check whether a fixed bound is visible through a static final array's
+  length. Keep time arithmetic wide until only low bits select a bucket. Compare the loop
+  with explicit unrolling in the real caller, including its compiled size and warmup.
+- Check branches with predictable and interleaved outcomes in separate JVMs. In a saturating
+  counter, try computing a zero or one delta. Follow its use through the caller's accounting.
+  A conditional store or a branch on the combined result can keep the original control flow.
+  Look for conditional selects or sets in the compiled code. Price stores of unchanged values
+  on saturated inputs, and verify partial saturation and the exact aging boundary.
 
 In a sketch reset, buffer drain or bulk copy, separate predicates and scalar tails from the
 main loop. Check for range checks, invariant motion, unrolling, vector packs and reductions.
@@ -146,6 +175,19 @@ See [Emanuel Peter on HotSpot vectorization][simd].
 For short-lived caches or a slow ramp to steady state, inspect interpreter and C1 time,
 compilation queues, code-cache occupancy and transitions to C2. Price startup separately.
 An inlining win in a warmed loop can increase compilation cost and native code size.
+
+Read the C1 decision in an ordinary tiered run first. Check the compilation level and
+distinguish an on-stack replacement from the entry used by later calls. A run capped at
+`-XX:TieredStopAtLevel=1` or `3` can change the decision itself. On JDK 25, 27 and 29 EA
+(AArch64), [HotSpot's tier settings][c1-tiers] gave `C1InlineStackLimit` 5 in the ordinary VM
+and 10 in both capped VMs. Check `-XX:+PrintFlagsFinal` in each fork. For a diagnostic
+comparison, repeat with the original stack limit and keep the capped timings separate.
+
+For `callee uses too much stack`, read the callee's `Code` attribute with `javap -v -p`.
+The [C1 inliner][c1-inliner] checks `max_stack + max_locals - parameter_slots` for a
+nonrecursive call. Include the receiver and count a `long` or `double` as two parameter
+slots. A helper can fit the bytecode budget and still fail this check. Measure the first
+fixed number of operations in fresh JVMs before attributing a startup gain to the edit.
 
 From JDK 28 an AOT cache holds C2 code ([JEP 544][aot]), where a static final is a load. Each
 `VarHandle` accessor of a node is then a call (`linkToStatic`, `member_name not constant`) until JIT
@@ -206,6 +248,8 @@ the site refuses WebFetch. The compiler's issues are under
 `component = hotspot AND Subcomponent = compiler`.
 
 [immature]: https://bugs.openjdk.org/browse/JDK-8325681
+[c1-tiers]: https://github.com/openjdk/jdk/blob/jdk-27%2B35/src/hotspot/share/compiler/compilerDefinitions.cpp#L341-L347
+[c1-inliner]: https://github.com/openjdk/jdk/blob/jdk-27%2B35/src/hotspot/share/c1/c1_GraphBuilder.cpp#L3639-L3649
 [server]: https://www.usenix.org/legacy/events/jvm01/full_papers/paleczny/paleczny.pdf
 [equals]: https://cr.openjdk.org/~jrose/jvm/equals-profile.html
 [pea]: https://ssw.jku.at/Research/Papers/Stadler14/Stadler2014-CGO-PEA.pdf

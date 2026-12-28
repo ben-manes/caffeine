@@ -43,17 +43,19 @@ buffer task orderings.
 time. The weight is not recalculated afterward — relative weights don't influence
 eviction ordering, only total capacity accounting.
 
-**`FrequencySketch.reset()`'s pause is accepted, and chunking it is the wrong trade.** The reset
-halves every counter under `evictionLock`: 0.29 ms at a 100k maximum, 2.0 ms at 1M, 32 ms at 10M,
-238 ms at 100M. It is rare in proportion to the cache, since `sampleSize` is `10 × maximum` and the
-reset fires when that many increments have been recorded, so a 100M cache resets once per billion
-recorded reads, about 0.24 ns/read amortised. Amortising the pause means chunking it, which lowers
-eviction quality by querying a half-reset sketch. The default async eviction hides the pause
-entirely, and on a caller-runs executor the worst case is still cheaper than the misses the sketch
-prevents. The `count += Long.bitCount(table[i] & ONE_MASK)` odd-counter correction is a
-cross-iteration reduction and is what stops the loop auto-vectorizing; dropping it is much faster
-but loses the correction, and no argument has justified that. SIMD is the answer once it is
-available. It has produced no user reports and does not show in `GetPutBenchmark`.
+**Age the entire frequency sketch in one pass.** Chunking the reset would let admission compare
+counters at different ages. The pass halves every counter under `evictionLock` and counts the
+odd counters to correct the sample count. The sample threshold scales with the configured
+maximum up to `Integer.MAX_VALUE`. Only updates that increment at least one counter advance
+the sample. A direct executor charges the caller for the pass. Background maintenance can
+hide it until the write buffer fills.
+
+Keep the odd-counter correction. On JDK 27+35 (Apple M3 Max), C2 vectorized both the shifts
+and the `Long.bitCount` reduction, including in the on-stack replacement compiled during
+`EvictionBenchmark`. At maximum sizes of 1M and 10M, the warmed standalone reset took about
+0.36 and 5.8 ms respectively, versus 1.9 and 32 ms with SuperWord disabled (three JVMs per
+setting, 15 passes per size). Earlier measurements reached 238 ms at 100M. Check the compiled
+loop on the target JVM before assuming a scalar reduction or extrapolating a pause.
 
 **An element's block is chosen by the high bits of its hash.** Its counters are chosen by bytes of
 `rehash`, a multiply and a shift, whose low bits depend only on the hash's low bits. While the block
@@ -2443,7 +2445,10 @@ so it can afford the correct behavior. Adding the `finally` here would make a *f
 
 **Quick reference — `discardRefresh` across the compute family** (verified consistent, both
 siblings). `compute`/`merge`/`computeIfPresent`/`replaceAll` all route through `remap`;
-`computeIfAbsent` uses `doComputeIfAbsent` (BLC) or a direct `data.computeIfAbsent` lambda (ULC).
+`computeIfAbsent` uses `doComputeIfAbsent` (BLC) or `data.computeIfAbsent` (ULC). On the
+wrapped unbounded path, the function records whether it ran. A thread that missed the initial
+lookup but found another writer's value in the atomic lookup still records a hit when counting
+statistics.
 An unbounded cache without a loader cannot hold a refresh, so it calls `ConcurrentHashMap`
 directly for all but `replaceAll` unless a removal listener or the statistics of `computeIfAbsent`
 need the wrapping path.

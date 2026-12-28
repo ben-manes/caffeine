@@ -30,9 +30,9 @@ disagreement under contention).
 Heavyweight (4-6h of agent time). Token-intensive. Do not run for routine
 pre-commit review (use `/review-change` for that).
 
-Before inventory, start the Step 5 synthesis at `AUDIT_REPORT_PATH` if non-empty, following
+Before inventory, start the Step 5 synthesis and set up the workspace under
 [Run status and checkpoints](../../docs/audit-output.md#run-status-and-checkpoints).
-Otherwise use the assigned path or `.local/audits/<model>/audit-sibling-divergence.md`.
+Use `AUDIT_REPORT_PATH` and `AUDIT_WORKSPACE` when assigned.
 Assign separate checkpoints to group reviewers and evaluators. Update the synthesis
 after each result and before waiting for agents.
 
@@ -139,12 +139,13 @@ divergence as a finding.
 ## Step 2: Spawn parallel differential auditors
 
 Assign a [private workspace](../../docs/audit-output.md#proposed-changes) to each group.
-Launch one subagent per group (seven groups → seven parallel agents). Each
-agent gets the prompt below, adapted to its group. Run them in a single
-message so they execute in parallel.
+Launch one subagent per group with the prompt below, adapted to its group.
+Dispatch them together up to available capacity, then queue the remaining groups
+separately.
 
-Derive each group report beside the synthesis by inserting `-group<letter>`
-before `.md`. Include the Step 5 header and checkpoint instructions in the prompt.
+Derive each group report beside the synthesis by inserting `-group<letter>` before `.md`.
+Include the [header and checkpoint instructions](../../docs/audit-output.md#run-status-and-checkpoints)
+and the [functional contract questions](../../agents/auditor.md#functional-contracts) in the prompt.
 Persist any inline results at the assigned group path before launching its evaluator.
 
 ```
@@ -178,8 +179,8 @@ The Caffeine source code is at:
 
 # Phase 0: Plan
 For each pair in your group:
-- State the contract the two paths jointly promise (what does an observer
-  see when they call A vs B?).
+- State what the two paths jointly promise each observer, when it must hold
+  and which differences the contract permits.
 - Predict the 2-3 most likely categories of divergence (different access
   mode, different listener cause, different exception handling, ordering of
   notifications, in-flight value visibility, weight accounting, etc.).
@@ -194,7 +195,7 @@ For each pair:
    field reads/writes (with access mode), lock acquisitions, listener
    invocations, exceptions thrown, return values.
 3. Identify every step where the two paths differ. For each difference:
-   - Is the difference observable to a caller?
+   - Can a caller or another observer distinguish the two paths? When?
    - Is it explained by an intentional design decision? (read
      .claude/docs/design-decisions.md and .claude/rules/design-decisions.md
      ONLY AFTER you have recorded the difference — design context causes
@@ -205,8 +206,8 @@ For each pair:
 For each candidate finding, construct a CONCRETE WITNESS:
 - Cache configuration (size, weigher, listener, expiry, ...)
 - Exact sequence of method calls
-- Expected observation if the paths agreed
-- Actual observation given the divergence
+- Expected and actual observations on each path, with the assertion that
+  distinguishes each affected observer's outcome
 - Strong enough that a developer could write a failing unit test from it
   without further investigation.
 
@@ -230,7 +231,7 @@ For each surviving finding, output:
 - PATH-B: file:method
 - DIVERGENCE: <one-line description of what differs>
 - WITNESS: <concrete scenario>
-- OBSERVABLE: <what the caller sees that contradicts the joint contract>
+- OBSERVABLE: <who observes what, when and how it contradicts the joint contract>
 - DESIGN-MATCH: <design-decisions.md item it partially matches, or "none">
 - SEVERITY: critical | high | medium | low
 - CONFIDENCE: high | medium
@@ -261,8 +262,8 @@ For each finding:
 1. Is the witness scenario actually reproducible? Identify any unstated
    precondition (specific config, timing, prior state) that the witness
    does not enumerate but requires.
-2. Is the divergence actually observable to a caller? Or is it an internal
-   difference that produces the same external result?
+2. Does the internal difference change an observable result? For whom?
+   Could a wrong result for that observer pass all the witness assertions?
 3. Is the auditor's "joint contract" the actual contract, or did they
    assume a stronger contract than the documentation promises?
 
@@ -321,14 +322,9 @@ Update the status line in place. Use `complete` for the synthesis only after all
 required group reports, evaluator challenges and adjudications are complete.
 Preserve partial results with the applicable `incomplete` or `blocked` status.
 
-Format:
+After the [report header](../../docs/audit-output.md#run-status-and-checkpoints), use this body.
 
 ```
-Audit: audit-sibling-divergence
-Audit status: in-progress
-Date: <ISO-8601>
-Commit: <audited revision>
-
 # Sibling Divergence Audit
 
 [N] differential auditors compared [M] sibling pairs across [G] groups.

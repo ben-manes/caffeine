@@ -26,7 +26,7 @@ Focus requested: `$ARGUMENTS`. Empty means the core first, then the jcache and g
 The simulator and the examples are out of scope.
 
 The steps fill the auditor's phases: Steps 1 to 3 are Phase 1, Step 4 is Phase 1.5 and Step 5 is
-Phase 3.5. Phases 0, 2, 3 and 4 run as the agent defines them, except that Phase 0's attack plan
+Phase 3.5. Phases 0, 2, 3 and 4 run as the agent defines them, except that Phase 0's plan
 comes after the inventory and before any JDK source is read, naming the rows whose usage an
 implementation is least likely to expect.
 
@@ -98,7 +98,7 @@ lock held across the call; reliance on which thread runs a callback; reliance on
 as pool parallelism or a delayer thread; a subclass overriding hooks; a reference whose clearing
 or enqueueing order matters.
 
-Read the project's record of JDK interactions as attack surface, not as conclusions:
+Read the project's record of JDK interactions as places to examine, not as conclusions:
 `gh search issues --repo ben-manes/caffeine 'JDK-' --limit 1000` lists the issues that mention
 the JDK (more than 100, so keep the limit high). The ones a JDK behaviour caused are
 seams that have broken once; check whether master changed anything along them.

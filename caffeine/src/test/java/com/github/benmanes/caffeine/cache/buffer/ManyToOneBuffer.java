@@ -90,12 +90,13 @@ final class ManyToOneBuffer<E> extends ManyToOneHeader.ReadAndWriteCounterRef<E>
 }
 
 /** The namespace for field padding through inheritance. */
-@SuppressWarnings("MultiVariableDeclaration")
+@SuppressWarnings({"MultiVariableDeclaration", "PMD.MissingStaticMethodInNonInstantiatableClass",
+    "PMD.OneDeclarationPerLine", "PMD.TypeNameMismatch"})
 final class ManyToOneHeader {
 
   private ManyToOneHeader() {}
 
-  @SuppressWarnings({"PMD.AbstractClassWithoutAbstractMethod", "unused"})
+  @SuppressWarnings("unused")
   abstract static class PadReadCounter<E> extends ReadBuffer<E> {
     byte p000, p001, p002, p003, p004, p005, p006, p007;
     byte p008, p009, p010, p011, p012, p013, p014, p015;

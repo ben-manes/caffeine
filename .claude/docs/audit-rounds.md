@@ -14,6 +14,12 @@ its own workspace. Budget roughly half a weekly quota for an eight-reviewer
 `/audit-adversarial` run with evaluator challenges. Order the batch by expected value so an early cutoff
 still banks the most bugs.
 
+A blocked audit stays on hold while the lane continues with the remaining independent
+audits. The runner exits unsuccessfully if any selected audit remains blocked. A new
+invocation preserves those holds. Check `--status`, the attempt logs and
+[workstream records](audit-output.md#workstream-records) and follow the
+[interruption rules](audit-output.md#interruption-and-recovery) for each blocked operation.
+
 **Prefer a second model on a skill over a third model repeating it.** Prior paired runs produced
 model-unique findings, including their most severe claims. The preferred order is:
 `subsystem-safety`, `liveness`, `feature-interaction`, `jcache-conformance`,

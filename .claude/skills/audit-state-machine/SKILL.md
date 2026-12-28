@@ -40,7 +40,7 @@ another thread waits for the eviction lock. Access via
 
 Build the table: for each (state, event) pair — a write arrives, a read arrives,
 maintenance starts/ends, the pacer fires, the executor rejects, the buffer-full
-inline-assist path runs — what is the next state and who drives it? Then attack:
+inline-assist path runs — what is the next state and who drives it? Then check:
 
 1. **Lost wakeup**: can the machine settle in `IDLE` while work remains buffered? Trace
    the maintenance-exit CAS (`PROCESSING_TO_IDLE → IDLE`) against a concurrent
@@ -61,7 +61,7 @@ inline-assist path runs — what is the next state and who drives it? Then attac
 consistency: the write buffer's claim-then-publish offer, the eviction lock's wait set, queued
 copies of the maintenance task, `cleanUp`, `clear` and a read that nudges. It cannot reach the
 weak-memory strand, the pacer arm, a rejecting or same-thread executor, reentrant maintenance or a
-throw inside a cycle, so attacks 3 and 4 are still settled by reading and by the tools under
+throw inside a cycle, so items 3 and 4 are still settled by reading and by the tools under
 *Output*. A new taker of the eviction lock, or a change to what a copy defers to, needs an action
 there before its checks mean anything.
 

@@ -368,7 +368,7 @@ abstract class BaseMpscLinkedArrayQueue<E> extends BaseMpscLinkedArrayQueueColdP
    */
   @Override
   @SuppressWarnings({"CastCanBeRemovedNarrowingVariableType",
-      "PMD.EmptyControlStatement", "StatementWithEmptyBody", "unchecked"})
+      "StatementWithEmptyBody", "unchecked"})
   public @Nullable E peek() {
     @Nullable E[] buffer = consumerBuffer;
     long index = consumerIndex;

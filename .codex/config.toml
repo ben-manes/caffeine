@@ -22,10 +22,11 @@ return its result. These translations affect Codex orchestration only; do not ed
 Claude frontmatter.
 
 For audit workflows, the parent also follows `.claude/docs/audit-output.md` for explicit report
-status, per-workstream checkpoints, and interruption recovery. Read `AUDIT_REPORT_PATH` from the
-environment before deriving an output path; a non-empty value overrides the model's own name.
-Pass the assigned report and run workspace paths to children; preserve partial results without
-declaring the audit complete.
+status, per-workstream checkpoints and interruption recovery. Check `AUDIT_REPORT_PATH` and
+`AUDIT_WORKSPACE` before deriving either path. Pass each writer its own absolute assignment
+and the checkpoint instructions. During fresh audit discovery the parent and children do
+not consult personal memory, prior results or other runs. Keep the reviewer's evidence
+boundary intact when relaying assignments. Preserve partial work without claiming completion.
 
 Do not copy `.claude/rules/` into `.codex/rules/`; Codex reserves that directory for command
 permission rules written as `.rules` files.

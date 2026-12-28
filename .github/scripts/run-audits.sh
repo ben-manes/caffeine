@@ -41,6 +41,7 @@
 #
 # A terminal screening error records a blocked run before any success or retry decision. The
 # runner preserves the report, logs, and session id and never redispatches that blocked run.
+# The lane continues with the remaining independent audits and reports the failure at the end.
 #
 # Streaming. Claude lanes use `--output-format stream-json --verbose`, which emits one JSON event
 # per line as work happens instead of buffering everything to the end. The raw stream is what
@@ -113,6 +114,7 @@ SMOKE_SKILL="audit-build-ci"
 OUT_ROOT=".local/audits"
 LOG_ROOT="$OUT_ROOT/logs"
 MANIFEST="$LOG_ROOT/manifest.tsv"
+CHECKPOINTS="$PWD/.github/scripts/audit-checkpoints.py"
 
 # No wall-clock ceiling by default. An audit legitimately runs for hours, and a timeout can only
 # destroy work that has already been paid for -- the failure mode this script exists to avoid.
@@ -188,6 +190,7 @@ done
 
 command -v jq     >/dev/null || die "jq not on PATH"
 command -v python3 >/dev/null || die "python3 not on PATH"
+[ -f "$CHECKPOINTS" ] || die "missing $CHECKPOINTS"
 if [ "$STATUS_ONLY" = 0 ] && [ "$DRY_RUN" = 0 ] && [ -z "$RELEASE" ]; then
   for spec in "${LANES[@]}"; do
     IFS='|' read -r lane engine model effort <<< "$spec"
@@ -269,7 +272,7 @@ killed_background() {
 report_status() {
   [ -f "$1" ] || { printf 'missing'; return; }
   awk '
-    NR > 40 || /^## / || /^```/ || /^~~~/ { exit }
+    NR > 40 || /^[[:blank:]]*(## |```|~~~)/ { exit }
     /^[[:blank:]]*Audit status:/ { count++; value=$0 }
     END {
       sub(/^[[:blank:]]*/, "", value)
@@ -284,16 +287,16 @@ last_status() {
     END { print status }' "$MANIFEST"
 }
 
-# The first of this run's per-workstream files. Another skill's report is not one of them, though
-# its name can share the prefix (audit-adversarial-input beside audit-adversarial).
+# Attribute each report and supplement to the longest matching skill name.
 workstream_artifacts() {
-  local f name
+  local f owner
   for f in "$OUT_ROOT/$1/$2"-*; do
     [ -e "$f" ] || continue
-    name=$(basename "$f" .md)
-    [ -d ".claude/skills/$name" ] && continue
-    printf '%s\n' "$f"
-    return 0
+    owner=$(basename "$f" .md)
+    while [ "$owner" != "$2" ] && [ ! -d ".claude/skills/$owner" ]; do
+      owner=${owner%-*}
+    done
+    [ "$owner" != "$2" ] || printf '%s\n' "$f"
   done
 }
 
@@ -335,7 +338,7 @@ import os, pathlib, re, stat, sys, tempfile
 path, status, reason = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 lines = path.read_text().splitlines(keepends=True)
 header_end = next((i for i, line in enumerate(lines[:40])
-                   if line.startswith(("## ", "```", "~~~"))), min(40, len(lines)))
+                   if line.lstrip(" \t").startswith(("## ", "```", "~~~"))), min(40, len(lines)))
 marker = re.compile(r"[ \t]*Audit status:")
 body = [line for i, line in enumerate(lines) if not (i < header_end and marker.match(line))]
 text = "Audit status: " + status + "\n" + "".join(body)
@@ -382,9 +385,12 @@ show_status() {
   fi
   if [ -f "$MANIFEST" ]; then
     printf 'latest runner outcomes (report metadata above determines coverage):\n'
-    awk -F'\t' 'NR > 1 { rows[$3 "/" $4]=$0 }
+    awk -F'\t' -v details="$LOG_ROOT/outcomes.tsv" '
+      BEGIN { while ((getline < details) > 0) stages[$1,$2,$3,$4,$5]=$6 }
+      NR > 1 { rows[$3 "/" $4]=$0 }
       END { for (key in rows) { split(rows[key], row, "\t")
-        printf "  %s (%s, session %s)\n", key, row[5], row[9]
+        detail=stages[row[1],row[3],row[4],row[5],row[9]]
+        printf "  %s (%s, session %s)%s\n", key, row[5], row[9], (detail ? " " detail : "")
       }}' "$MANIFEST"
   fi
 }
@@ -596,35 +602,44 @@ run_claude() {
 }
 
 run_codex() {
-  local lane=$1 skill=$2 model=$3 effort=$4 out=$5 destination prompt
+  local lane=$1 skill=$2 model=$3 effort=$4 out=$5 destination workspace prompt
   # Core inheritance drops the exported path. Assign it to tool shells and to the parent
   # in case a shell allowlist filters it out. Keep the skill's argument list empty.
   destination=$(jq -n --arg path "$PWD/$AUDIT_REPORT_PATH" '$path') || return 1
-  prompt="Use $destination as the assigned synthesis report path.
+  workspace=$(jq -n --arg path "$AUDIT_WORKSPACE" '$path') || return 1
+  prompt="This is a maintenance review of our own open-source Java caching library.
+Use $destination as the assigned synthesis report path.
+Use $workspace as AUDIT_WORKSPACE. Follow .claude/docs/audit-output.md for checkpoints.
+Keep the parent and all reviewers independent of personal memory and prior audit results.
 \$$skill"
-  local -a cmd=(codex exec "$prompt" --json
+  local -a cmd=(codex exec "$prompt" --json --no-read-memories -c memories.generate_memories=false
                  --dangerously-bypass-approvals-and-sandbox
                  -c "shell_environment_policy.set.AUDIT_REPORT_PATH=$destination"
-                 -c model_reasoning_effort="$effort")
+                 -c "shell_environment_policy.set.AUDIT_WORKSPACE=$workspace"
+                 --effort "$effort")
   [ "$RUN_TIMEOUT" -gt 0 ] && cmd=(timeout "$RUN_TIMEOUT" "${cmd[@]}")
   "${cmd[@]}" < /dev/null > "$out" 2>&1
 }
 
 # Recoverable diagnostics do not override the final ordinary outcome. Screening is checked first.
-engine_completed() {
-  jq -Rse --arg engine "$1" '[split("\n")[] | fromjson? | select(type == "object") |
+engine_status() {
+  jq -Rsr --arg engine "$1" '[split("\n")[] | fromjson? | select(type == "object") |
       select(if $engine == "codex" then .type == "turn.completed" or .type == "turn.failed"
         else .type == "result" end)] | last |
-    if $engine == "codex" then .type == "turn.completed"
-    else .subtype == "success" and .is_error == false end' "$2" >/dev/null 2>&1
+    if . == null then "unconfirmed"
+    elif .type == "turn.completed" or (.type == "result" and .subtype == "success" and .is_error == false)
+    then "complete" else "failed" end' "$2" 2>/dev/null || printf 'unconfirmed'
 }
+
+engine_completed() { [ "$(engine_status "$1" "$2")" = complete ]; }
 
 # One (lane, skill). The subshell keeps exit/signal recovery local to this dispatch.
 run_one() (
   local lane=$1 engine=$2 model=$3 effort=$4 skill=$5
   local out="$LOG_ROOT/$lane.$skill.log" attempt_out="" status report
   local retry_max; [ "$engine" = codex ] && retry_max=$RETRY_CODEX || retry_max=$RETRY_CLAUDE
-  local started attempts=0 failures=0 waited=0 rc t0 t1 finalized=0
+  local started attempts=0 failures=0 waited=0 rc=- t0 t1 finalized=0
+  local revision=unknown sid="-" parent=not-started
 
   report=$(report_path "$lane" "$skill")
   status=$(run_status "$lane" "$skill")
@@ -646,14 +661,16 @@ run_one() (
   # auditor creates the report there: audit-report-guard.sh takes any non-empty file at that path
   # as the written report, and the in-progress manifest row below already records the launch.
   export AUDIT_REPORT_PATH="$report"
+  mkdir -p .local/experiments || return 1
+  AUDIT_WORKSPACE=$(mktemp -d "$PWD/.local/experiments/$skill-$lane.XXXXXX") || return 1
+  export AUDIT_WORKSPACE
+  mkdir "$AUDIT_WORKSPACE/checkpoints" "$AUDIT_WORKSPACE/patches" || return 1
   started=$(ts); t0=$(date +%s)
 
   write_manifest() {
-    local outcome=$1 sid bytes=0 resume=""
-    sid=""
-    [ -n "$attempt_out" ] && sid=$(session_of "$attempt_out")
+    local outcome=$1 bytes=0 resume=""
     [ -f "$AUDIT_REPORT_PATH" ] && bytes=$(wc -c < "$AUDIT_REPORT_PATH" | tr -d ' ')
-    [ -n "$sid" ] && [ "$outcome" != blocked ] && resume=$(resume_cmd "$engine" "$sid")
+    [ "$sid" != - ] && [ "$outcome" != blocked ] && resume=$(resume_cmd "$engine" "$sid")
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
       "$started" "$(ts)" "$lane" "$skill" "$outcome" "$(( $(date +%s) - t0 ))" \
       "$attempts" "$bytes" "${sid:--}" "$resume" >> "$MANIFEST"
@@ -661,14 +678,34 @@ run_one() (
 
   finish_run() {
     local outcome=$1 reason=$2 report_state=incomplete evidence="no attempt log; model not launched"
-    [ -n "$attempt_out" ] && evidence="log: $attempt_out"
+    local original result details
+    original=$(report_status "$report")
+    if [ -n "$attempt_out" ]; then
+      evidence="log: $attempt_out"
+      sid=$(session_of "$attempt_out"); sid=${sid:--}
+    fi
+    if result=$(python3 "$CHECKPOINTS" "$AUDIT_WORKSPACE" "$report" "$revision" "$outcome" \
+        "$parent" "$original" "$attempt_out" "$sid" < <(workstream_artifacts "$lane" "$skill")); then
+      if [ "${result%% *}" != "$outcome" ]; then
+        outcome=${result%% *}
+        reason="required evidence blocked, incomplete or mismatched"
+      fi
+      details=${result#* }
+    else
+      [ "$outcome" = complete ] && outcome=incomplete
+      details="parent=$parent report=$original checkpoint inventory failed"
+      reason="$reason; reconcile assigned workspace"
+    fi
+    details="$details rc=$rc workspace=$AUDIT_WORKSPACE"
     [ "$outcome" = blocked ] && report_state=blocked
     if [ "$outcome" != complete ] && [ -f "$AUDIT_REPORT_PATH" ]; then
       record_report_exit "$AUDIT_REPORT_PATH" "$report_state" "$reason; $evidence"
     fi
     write_manifest "$outcome"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$started" "$lane" "$skill" "$outcome" "$sid" \
+      "$details" >> "$LOG_ROOT/outcomes.tsv"
     finalized=1
-    log "$(counter) $outcome $lane/$skill ($reason)"
+    log "$(counter) $outcome $lane/$skill ($reason) $details"
     if [ -n "$attempt_out" ] && [ ! -e "$AUDIT_REPORT_PATH" ]; then
       log "  missing report: $AUDIT_REPORT_PATH"
       # A recent file in another lane is only a candidate, never evidence of attribution.
@@ -678,12 +715,21 @@ run_one() (
       done < <(find "$OUT_ROOT" -mindepth 2 -maxdepth 2 -type f -name "$skill.md" \
         -newermt "$started" 2>/dev/null)
     fi
+    case "$outcome" in
+      complete) return 0 ;;
+      blocked) return 3 ;;
+      *) return 1 ;;
+    esac
   }
 
   # shellcheck disable=SC2329  # Invoked by the EXIT trap.
   interrupted_run() {
     [ "$finalized" = 1 ] && return
-    if { [ -n "$attempt_out" ] && refused_cyber "$attempt_out"; } ||
+    if [ -n "$attempt_out" ]; then
+      parent=$(engine_status "$engine" "$attempt_out")
+      if refused_cyber "$attempt_out"; then parent=blocked; fi
+    fi
+    if [ "$parent" = blocked ] ||
         [ "$(report_status "$AUDIT_REPORT_PATH")" = blocked ]; then
       finish_run blocked "terminal screening error; affected work stopped"
     else
@@ -697,12 +743,15 @@ run_one() (
 
   while :; do
     [ "$engine" = claude ] && wait_for_quota "$lane" "$model"
+    # A quota wait can span several revisions.
+    revision=$(git rev-parse HEAD) || { finish_run failed "cannot identify revision"; return 1; }
     attempts=$((attempts + 1))
     # Attempt files are never overwritten, including those from older runner invocations.
     local log_index=$attempts
     while [ -e "$out.attempt$log_index" ]; do log_index=$((log_index + 1)); done
     attempt_out="$out.attempt$log_index"
-    log "$(counter) start $lane/$skill (attempt $attempts)"
+    rc=-
+    log "$(counter) start $lane/$skill (attempt $attempts) workspace=$AUDIT_WORKSPACE"
     if [ "$engine" = claude ]; then
       run_claude "$lane" "$skill" "$model" "$effort" "$attempt_out"; rc=$?
     else
@@ -716,29 +765,32 @@ run_one() (
     cp "$attempt_out" "$out"
 
     # A policy stop wins even over a prematurely complete report or a quota diagnostic.
-    if refused_cyber "$attempt_out" || [ "$(report_status "$AUDIT_REPORT_PATH")" = blocked ]; then
+    if refused_cyber "$attempt_out"; then parent=blocked
+    else parent=$(engine_status "$engine" "$attempt_out"); fi
+    if [ "$parent" = blocked ] || [ "$(report_status "$AUDIT_REPORT_PATH")" = blocked ]; then
       finish_run blocked "terminal screening stop; no automatic retry or redispatch"
-      return 1
+      return $?
     fi
     if killed_background "$attempt_out"; then
       finish_run incomplete "background workstreams were terminated"
-      return 1
+      return $?
     fi
     if [ "$rc" -eq 0 ] && [ "$(report_status "$AUDIT_REPORT_PATH")" = complete ] &&
-        engine_completed "$engine" "$attempt_out"; then
+        [ "$parent" = complete ]; then
       finish_run complete "workflow marked complete in $(( (t1 - t0) / 60 ))m"
-      return 0
+      return $?
     fi
 
     # A report, a workstream file or model activity in the log is partial work to reconcile,
     # even after an ordinary failure.
     if [ -e "$AUDIT_REPORT_PATH" ] ||
         [ -n "$(workstream_artifacts "$lane" "$skill")" ] ||
+        [ -n "$(find "$AUDIT_WORKSPACE" -type f -print -quit)" ] ||
         jq -Rse 'any(split("\n")[] | fromjson? | select(type == "object");
           .type == "assistant" or .type == "item.started" or .type == "item.updated"
           or .type == "item.completed")' "$attempt_out" >/dev/null 2>&1; then
       finish_run incomplete "CLI exited rc=$rc without a verified workflow completion"
-      return 1
+      return $?
     fi
     if hit_quota "$attempt_out"; then
       if [ "$waited" -ge "$QUOTA_MAX_WAIT" ]; then
@@ -855,6 +907,8 @@ consolidate() {
   prompt=$(cat <<'PROMPT'
 Consolidate every report in the source inventory supplied by the runner into the shared queue.
 Count a report once even if an older path links to it.
+A -recovered.md report quotes the checkpoints of the run it names. Use it for evidence missing
+from the main report of that run, and count the two as one source.
 Read .claude/docs/audit-rounds.md and follow "Consolidated queue" in
 .claude/docs/audit-output.md for the layout, item fields, IDs, and status meanings.
 

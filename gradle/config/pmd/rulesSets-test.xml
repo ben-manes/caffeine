@@ -15,6 +15,7 @@
     <exclude name="SystemPrintln"/>
     <exclude name="ControlFlowInTest"/>
     <exclude name="GuardLogStatement"/>
+    <exclude name="UseInstanceofPattern"/>
     <exclude name="LiteralsFirstInComparisons"/>
     <exclude name="UnitTestShouldIncludeAssert"/>
     <exclude name="UnitTestContainsTooManyAsserts"/>

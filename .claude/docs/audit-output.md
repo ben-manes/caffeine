@@ -43,17 +43,17 @@ audit may be reading the same checkout. Leave the shared source tree and index u
 even temporarily. This includes tests, generated files, builds, specs and checked-in guidance.
 Write reports, evidence and proposed changes under `.local/`.
 
-The orchestrator assigns a fresh workspace under `.local/experiments/` for each run. Record
-its path and the audited revision in the report. Resolve the report and workspace paths from
-the original checkout before changing directories. Give each concurrent writer a separate
-subdirectory and pass these rules and the absolute paths with its assignment. In skill
-examples, `$W` is the assigned workspace. To allocate one from the repository root, set
+The batch runner assigns a fresh `AUDIT_WORKSPACE` under `.local/experiments/` for each run.
+Use that directory as `$W`. Record its path and the audited revision in the report.
+Resolve both paths from the original checkout before changing directories. Give each
+concurrent writer a separate subdirectory and pass these rules and the absolute paths
+with its assignment. For a standalone run without an assignment, set
 `skill` and `lane` to the skill name and report directory name, then run:
 
 ```sh
 mkdir -p .local/experiments
 W=$(mktemp -d "$PWD/.local/experiments/${skill:?}-${lane:?}.XXXXXX") || exit 1
-mkdir -p "$W/patches"
+mkdir -p "$W/checkpoints" "$W/patches"
 ```
 
 Read source in place. For builds, generation, tests or edits, use a private copy or a detached
@@ -73,11 +73,18 @@ triage applies selected changes to the repository. An audit never stages or comm
 
 ## Run status and checkpoints
 
-Before substantive work, create the report with plain lines for `Audit` (skill name),
-`Audit status`, `Date` (ISO 8601) and `Commit` (audited revision). Group reports use the same
-header because consolidation reads them individually. Place exactly one `Audit status:` line
-within the first 40 lines and before the first `## ` section or code fence. Start with
-`in-progress` and update that line in place.
+Before substantive work, create the synthesis, each group report and each workstream
+checkpoint with this plain header. Use the invoking skill name for all writers. The
+orchestrator reads the revision once and passes it on. Other writers copy it because HEAD
+can move during a run. Keep one `Audit status:` line within the first 40 lines and before
+the first `## ` section or code fence. Update that line in place.
+
+```text
+Audit: <skill-name>
+Audit status: in-progress
+Date: <ISO-8601>
+Commit: <full audited revision>
+```
 
 - `in-progress`: work has started; required investigation or review remains.
 - `complete`: the requested scope, verification and required reviews are finished; any remaining
@@ -90,13 +97,43 @@ unclassified until reviewed, and must not be overwritten or automatically rerun.
 cannot be complete while a required workstream is missing, incomplete or blocked. Keep verified
 findings from partial runs, with their verification limits, when consolidating.
 
-Before dispatch, give each independent workstream its own checkpoint path in the run workspace.
-Include the checkpoint instructions in the assignment, even when the reviewer receives no project
-docs. Each leaf records its initial status, scope and source identity before substantive work.
-Update the checkpoint after results and before long operations with evidence, open questions
-and owned tool/session identifiers. The final chat reply relays the persisted evidence.
-The orchestrator updates the report and coverage as results arrive and before waiting for
-children, so finished work survives an interruption.
+### Workstream records
+
+Register each planned assignment before dispatch by creating its header and a plain
+`Scope: <paths, conditions and responsibility>` line under `$W/checkpoints/`. Hand the
+absolute filename to its sole writer with these instructions, even when that writer receives
+no project docs. Respect each writer's evidence boundaries. Use a distinct filename for
+each group, pass and follow-up. A child that owns a group report still updates its checkpoint.
+
+| File in `checkpoints/` | Owner |
+|---|---|
+| `discovery-<name>.md` | Each delegated discovery group. The synthesis covers discovery done directly by the parent. |
+| `review-<name>.md` | Each evaluator, independent source reviewer and required follow-up. For custom workflows, include the prescribed review of the groups' results. |
+| `verification-<name>.md` | Each verification or measurement assignment, including checks performed directly by the parent. |
+
+Use level-two headings (`## Observations`, etc.) for the following sections in each checkpoint.
+Keep one entry per observation with a stable local label. Cross-reference a longer report or
+log by path and line. Include enough detail to preserve the claim if the writer stops before
+returning it.
+
+- **Observations.** Contract or measurement, configuration, trigger, affected observers and
+  observed outcomes. Distinguish predictions from observations.
+- **Evidence.** Source references, commands, controls, results and paths to logs. Label each
+  patch as a diagnostic, test, proposed fix or guidance change.
+- **Counterarguments.** Alternative explanations, review objections, corrections and their
+  scope. Keep earlier results visible when a correction supersedes them.
+- **Verification.** Checks completed, what they establish and what remains unverified.
+- **Open questions.** Outstanding work, missing reviews, owned sessions and any stop diagnostic.
+
+Update the file after each result and before long operations. The parent updates coverage
+before waiting for children. Mark a checkpoint complete only for its assigned scope. A
+verification record may describe a source proof or why no runtime check applied when the
+skill permits it. All required witnesses, independent reviews and follow-ups still apply.
+Do not imply verification from an empty file, a plan or a test count alone.
+
+If a writer stops before closing its checkpoint, the parent closes it. Use `blocked` with the
+exact diagnostic after a screening stop and `incomplete` otherwise. The Codex event log does
+not report a reviewer's screening stop, so the runner relies on this record and the synthesis.
 
 Where the Agent tool can wait, dispatch children in the foreground so their results
 return to the orchestrator. Send each batch of independent calls together, respecting
@@ -136,11 +173,29 @@ and unrun stages instead of weakening the completion standard.
 `.github/scripts/run-audits.sh` runs one audit per (lane, skill) pair and appends each outcome to
 `.local/audits/logs/manifest.tsv`, where a pair's last row is its current record. It never creates
 the report: the auditor writes it, and an `in-progress` row records the launch. A run is recorded
-`complete` only when its report says so and the engine reported success. When a run ends any other
-way and a report exists, the runner rewrites the report's status line to `incomplete`, or `blocked`
-after a screening stop, and appends a `Runner observation:` line with the reason and the attempt's
-log; the body stays as written. A run that wrote no report keeps only its manifest row. An
-interrupt or TERM records the current run as `incomplete` and stops the battery.
+`complete` only when its report says so, the engine reported success, and the assigned
+checkpoints are complete. New batch runs require at least one review record and one
+verification record. In every report and checkpoint, the `Audit` line must name the skill or
+the file itself and the `Commit` line must start with the audited revision. Only the three
+prefixes under [Workstream records](#workstream-records) are accepted in `checkpoints/`.
+These checks supplement the skill's coverage and review requirements.
+Existing report inventories keep their recorded statuses. When a run ends any other way
+and a report exists, the runner rewrites the report's status line to `incomplete`, or
+`blocked` after a screening stop, and appends a `Runner observation:` line with the reason
+and the attempt's log. The body stays as written. An interrupt or TERM stops the battery.
+
+The runner records the parent's terminal event, original report status, complete/total
+workstream counts by stage, exit code and workspace in `logs/outcomes.tsv`. The first
+five fields identify the run by start time, lane, skill, outcome and session. `--status`
+shows this detail for matching manifest records. A successful parent can have a blocked
+reviewer. A missing stage has no recorded assignments.
+
+After a partial run the runner writes `<skill>-recovered.md` beside the synthesis when
+workspace evidence exists, even if the synthesis is missing. It quotes saved checkpoints
+matching the skill and revision and links the workspace, attempt log and patches. Keep
+checkpoint links relative to the original file. The supplement adds no coverage and
+is never a second vote for the same claim. Archive it with the report and workstream files.
+The runner never asks a model to finish an interrupted response.
 
 The Codex lane passes the absolute report path in the prompt and sets `AUDIT_REPORT_PATH`
 for tool shells. With `inherit = "core"`, an export in the runner alone does not reach those
@@ -152,11 +207,13 @@ The consolidation inventory counts regular Markdown files in the model directori
 Keep the report itself in the lane. A symlink at its old path preserves existing links
 without adding a second source.
 
+For Codex batch discovery the runner disables saved memory reads and memory generation
+for the invocation. The parent and all reviewers must also avoid manual memory lookups.
 For Claude `audit-*` calls, the runner sets `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` to
 prevent automatic loading of previous conclusions from the project memory index.
 This also disables [subagent memory](https://code.claude.com/docs/en/sub-agents#enable-persistent-memory),
 including the auditor's operational notes. Keep reusable procedures in the checked-in
-guidance. Quota probes, consolidation, Codex and interactive sessions keep their usual settings.
+guidance. Quota probes, consolidation and interactive sessions keep their usual settings.
 
 A Claude run never moves to another model, even when the caller's settings would switch. If its
 model is unavailable, overloaded or flags a request, that session or subagent fails, and a run
@@ -225,10 +282,11 @@ handoff. Per-skill synthesis reports remain in the producing model's directory.
 
 ## Rules for agents
 
-- The orchestrator checks `printenv AUDIT_REPORT_PATH` before deriving a path. Use a non-empty
-  value for the synthesis. Otherwise use the path assigned in the request or the default
-  above. Only the orchestrator writes the synthesis. The runner exports the path and leaves
-  creation to the writer because the report guard accepts any non-empty file there.
+- The orchestrator checks `printenv AUDIT_REPORT_PATH` and `printenv AUDIT_WORKSPACE`
+  before deriving either path. Use the supplied values when present. Otherwise use the
+  paths assigned in the request or the defaults above. Only the orchestrator writes the
+  synthesis. The runner leaves creation to the writer because the report guard accepts
+  any non-empty file there.
 - Assign each group or verification report a distinct suffix before the synthesis path's
   `.md` extension. Pass the resulting absolute path to its writer. A child uses its own
   assignment even if it inherits the parent's `AUDIT_REPORT_PATH`. Children without a report

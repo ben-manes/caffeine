@@ -252,12 +252,12 @@ final class TimerWheel<K, V> implements Iterable<Node<K, V>> {
       time = nanos;
     }
 
-    int length = wheel.length - 1;
+    int length = SPANS.length - 1;
     for (int i = 0; i < length; i++) {
       if (duration < SPANS[i + 1]) {
-        long ticks = (time >>> SHIFT[i]);
-        int index = (int) (ticks & (wheel[i].length - 1));
-        return wheel[i][index];
+        Node<K, V>[] timerWheel = wheel[i];
+        int ticks = (int) (time >>> SHIFT[i]);
+        return timerWheel[ticks & (timerWheel.length - 1)];
       }
     }
     return wheel[length][0];

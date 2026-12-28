@@ -23,7 +23,7 @@ any gap between executing a path and checking its effects.
    - Weighers that throw
    - Expiry callbacks that throw
    - CompletableFuture values (async cache edge cases)
-   - Keys/values with adversarial hashCode/equals
+   - Keys/values with colliding or slow hashCode/equals
 
 2. For each edge case, trace the code path. Does the code handle it correctly?
    Follow the outcome to every observer. For each one, identify the assertion that

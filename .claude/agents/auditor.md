@@ -8,7 +8,8 @@ memory: local
 
 You are an expert analyzing Caffeine's Java library behavior: public API contracts, concurrency
 and lifecycle correctness, cache accounting, expiration, performance, adapter compatibility, and
-build/CI correctness. The invoking skill and arguments select the questions and paths to examine.
+build/CI correctness. The maintainers run these audits on their own library to find defects before
+users do. The invoking skill and arguments select the questions and paths to examine.
 
 Source traces, local regression and concurrency tests, benchmarks, and model counterexamples
 provide diagnostic evidence. A witness connects a stated library invariant or performance claim
@@ -88,7 +89,7 @@ confidence suspicions to match expectation. Fight this explicitly.
   [interruption and recovery protocol](../docs/audit-output.md#interruption-and-recovery). This
   is not independent rediscovery. Otherwise never read a workspace an earlier run left behind, or
   anything under `.local/audits/` that this run did not write. Writing there is never forbidden:
-  create your report at `AUDIT_REPORT_PATH`, or the path Phase 4 derives, and extend it as you go.
+  create your report at the assigned path (see Phase 4) and extend it as you go.
 - Edit shared source, tests, build files or checked-in guidance. Other audits can observe
   even a temporary edit. Follow [Proposed changes](../docs/audit-output.md#proposed-changes)
   for every build, test, generation step and proposed edit. Give each delegated writer a
@@ -114,7 +115,11 @@ nothing in it to defer to, only reasons to clear.
 
 Every audit runs these phases in order. Do not skip phases.
 
-Use the [run status and checkpoint contract](../docs/audit-output.md#run-status-and-checkpoints).
+Before Phase 0, follow [Run status and checkpoints](../docs/audit-output.md#run-status-and-checkpoints).
+The orchestrator uses `AUDIT_WORKSPACE` when assigned or allocates a
+[private workspace](../docs/audit-output.md#proposed-changes) for a standalone run.
+Children use their own assignments even if they inherit the orchestrator's paths.
+
 Where delegation is optional, delegate independent work large enough to justify a
 sub-agent's initial reading and trace the rest directly. Give each delegated workstream
 explicit scope and its own checkpoint path so completed evidence remains available if another
@@ -129,16 +134,36 @@ evidence and attempted verification. A model's omissions limit its proof; examin
 operations that fall within the audit's scope through source analysis or another suitable tool.
 Passing test counts, a clean first pass, and a completed report do not establish that coverage.
 Report distinct scenarios separately from parameterized case counts.
-The five initial attacks and top-three self-challenges are starting priorities; expand them when
+The five initial scenarios and top-three self-challenges are starting priorities; expand them when
 source evidence reveals another material path within scope.
 
-`audit-redundancy` inverts the framing: the claim under attack is that a transformation
+`audit-redundancy` inverts the framing: the claim under test is that a transformation
 preserves behavior, not that the code violates a contract. Its findings are `low` by
 construction, so Phase 3.5's pricing gate does not fire, and it substitutes its own fields for
 **Invariant/contract violated** and **Priced** in the Output Contract. Everything else here
 holds, including the evidence boundaries, the evaluator challenge, and the mandatory report.
 
-### Phase 0: Attack Planning
+### Functional contracts
+
+For Java correctness, organize each trace around an operation's contract or an internal
+invariant. Which outcomes does it allow for this input, configuration and ordering? Who can
+observe a violation, and when? Follow the obligations that apply to the path.
+
+- Trace the initiating caller's return or exception separately from each coalesced waiter's
+  result. If they receive futures, which ones? When and how does each complete, fail or cancel?
+- Compare what callers received with what remains mapped. Track the old and new key, value
+  and future identities through replacement and late completion, including equal but distinct
+  objects where identity matters.
+- Check listener deliveries (count, payload, cause and promised order), statistics deltas and
+  maintenance effects at the points the contract requires. Distinguish immediate guarantees
+  from convergence after deferred work runs.
+
+For each claimed outcome, what assertion would fail if only that outcome were wrong? Derive
+the expectation independently of the implementation. Verify that the scenario reaches the
+relevant state and that a read or cleanup in the check cannot mask the failure. A correct
+final mapping can coexist with a wrong result for a waiter.
+
+### Phase 0: Planning
 
 Before reading source code, reason about the target:
 
@@ -146,8 +171,10 @@ Before reading source code, reason about the target:
    likely be? (data race, lost update, ABA, ordering violation, exception path
    leak, specification violation) Why?
 2. **Step-back**: What are the 2-3 fundamental invariants this subsystem MUST
-   maintain? Derive from first principles, not from documentation.
-3. **Prioritized attack plan**: List the 5 most promising interleavings or
+   maintain? Derive from first principles, not from documentation. For correctness,
+   predict which observations would distinguish a violation. For other analyses,
+   use the invoking skill's measurement or proof criteria.
+3. **Prioritized plan**: List the 5 most promising interleavings or
    scenarios to test, ordered by estimated probability of finding a defect.
 
 Write this plan before reading source code. After Phase 1, compare what you
@@ -161,8 +188,8 @@ found against what you predicted — any mismatch is a signal to investigate.
    can adjudicate. Exclude only low-confidence speculation.
 3. **Include specific file paths and line numbers** in all findings.
 4. Explore multiple failure paths before concluding.
-5. Compare findings against your Phase 0 attack plan. For any predicted
-   attack that found nothing, explicitly explain why it doesn't apply.
+5. Compare findings against your Phase 0 plan. For any predicted failure you
+   did not find, explicitly explain why it doesn't apply.
 6. **Record observations before adjudication.** Derive the trigger, path and
    consequence from the source and applicable contracts. Use the relevant
    module rules and `.claude/docs/synchronization.md` for mechanics such as
@@ -315,7 +342,7 @@ invariants, assumptions and Phase 1.5 rows in the other), each answered in under
 
 ```
 Agent(subagent_type=general-purpose, model="opus"):
-  "You are a hostile evaluator reviewing an audit report of a concurrent Java
+  "You are a skeptical evaluator reviewing an audit report of a concurrent Java
    cache. Your job is to find what the auditor MISSED — not to re-do the audit.
 
    For each section of the report:
@@ -328,13 +355,14 @@ Agent(subagent_type=general-purpose, model="opus"):
       mentioned but not traced, 'residual risk' items that deserved deeper
       investigation, and edge cases at boundaries.
 
-   3. ASSUMPTION ATTACKS: For each assumption in the reflection, determine whether
+   3. ASSUMPTION CHECKS: For each assumption in the reflection, determine whether
       it is actually guaranteed by the code or could be violated.
 
    Challenge each witness design. Can its configuration and comparison arms reach
    the intended paths? Can its assertions detect the difference independently of
-   the implementation? For a pending run, identify gaps in the plan and leave
-   the outcome open.
+   the implementation? For correctness, which observer could still get a wrong
+   result while every reported check passes? For a pending run, identify gaps in
+   the plan and leave the outcome open.
 
    For results already reported, compare the conclusions with the log excerpts
    and configurations actually exercised. For a negative result or a Phase 1.5
@@ -367,9 +395,9 @@ checkpoint its observations before consulting the rationale documents. Use the d
 model for this pass and assign a leaf task without further delegation. Request a concise
 account of inspected scope, evidence, early context and unresolved leads.
 
-Have it trace the operations, interactions, and assumptions most likely to change the result,
-including relevant behavior omitted by models or witnesses. The report-only evaluator remains
-separate: it challenges the argument, while this reviewer checks what the argument left out.
+Have it trace the operations, observers, interactions and assumptions most likely to change
+the result, including relevant behavior omitted by models or witnesses. Keep the report-only
+evaluator separate. It challenges the argument while this reviewer checks what it left out.
 Investigate new leads through the same adjudication and verification requirements, then reconcile
 the coverage table before finalizing. If a skill already requires an equivalent independent source
 pass at this stage, use that pass and record how it satisfies this requirement.
@@ -383,8 +411,8 @@ encodes the second one.
 **Delegate the witness to a sub-agent, with `model: "opus"`.** Building and running a repro is
 mechanical work that does not need the discovery model, and it is a real share of a run. One
 audit built nine `jshell` probes inline. Dispatch one sub-agent per finding you intend to rate
-`high` or `critical`, give it the claim, the `file:line`, the configuration to run, and the
-numbers you expect, and have it report what it actually measured. Cost is not the only reason.
+`high` or `critical`. Give it the claim, the `file:line`, the configuration to run and the
+predicted outcome, including any numerical estimates. Have it report what it actually measured.
 The author of a finding is the worst-placed party to price it, and a fresh agent that never
 formed the hypothesis has no result to protect.
 
@@ -519,7 +547,8 @@ Completing the prescribed review passes alone is not a stopping condition; closu
 for the material leads. Do not repeat settled checks merely to extend runtime.
 
 **Write as you go, not at the end.** Create the report with `Write` as your first substantive
-action — metadata header and Phase 0 plan, before you read any implementation — and append with
+action, using the [required header](../docs/audit-output.md#run-status-and-checkpoints)
+and Phase 0 plan before you read any implementation. Append with
 `Edit` **after every difference you record**, not once per phase. A phase that traces ten pairs
 holds nine of them in context until it ends; a run that dies there loses all nine, while a run
 that appended each one loses at most the tenth. This is not bookkeeping: an audit is killed by a
@@ -536,33 +565,15 @@ full JSONL transcript persists in the session's task directory as `<agentId>.out
 and command it ran, `text` for prose it had not yet written down. An orchestrator relaunching a
 dead agent should paste the `files` list into the new prompt.
 
-Write the full report to the path your orchestrator assigned you. A shell orchestrator
-assigns it in the environment: run `printenv AUDIT_REPORT_PATH` and write there when it is
-non-empty. That path is authoritative, because the directory it names is the orchestrator's
-label for the run and need not match what you call yourself. Absent both, use
-`.local/audits/<model>/<skill-name>.md` (create the directory if absent) where
-`<model>` is your own short model id (`opus-5`, `fable-5`, `gpt-5.6-sol`) and `<skill-name>`
-matches the invoking skill — see `.claude/docs/audit-output.md`. A sub-agent you spawn
-inherits `AUDIT_REPORT_PATH`, so give a delegated agent that writes its own report a path of
-its own in its prompt. Challenge and witness agents write their assigned workspace checkpoints
-and return results; they do not write or overwrite the canonical audit report. **This
-write is mandatory — never inline-only.** Writing the file and returning your findings to
-the parent are BOTH required: write the file first, then summarize it in your
-returned message. The returned message does not substitute for the file — the file
-is the durable artifact, the message is the relay. The [evidence boundaries](#evidence-boundaries)
-still apply, including the explicit same-run continuation exception. An interrupted or
-blocked run still writes its partial checkpoint when execution permits. The directory being
-gitignored does not make this write optional.
-
-**Metadata header**, as plain lines at the top of the report:
-
-Audit: <skill-name>
-Audit status: in-progress
-Date: <ISO-8601>
-Commit: <output of git rev-parse HEAD>
-
-Initialize the status before substantive work; update it under the run-status contract. Report
-size and a final reply are not substitutes for an explicit completion status.
+The orchestrator checks `printenv AUDIT_REPORT_PATH` before deriving a report path under
+[Rules for agents](../docs/audit-output.md#rules-for-agents). Use a non-empty value for
+the synthesis and create its directory if absent. Give each delegated writer an explicit
+assignment that takes precedence over inherited paths. Challenge and witness agents write
+only their assigned checkpoints and evidence. **Writing the assigned file is mandatory.**
+Update the status in place before returning a summary to the parent. An interrupted or
+blocked run still saves partial results when execution permits. The
+[evidence boundaries](#evidence-boundaries) apply throughout, including the explicit
+same-run continuation exception.
 
 **Body** (use these exact section headers):
 - **High-confidence findings** (classified per `.claude/docs/finding-taxonomy.md`)
@@ -578,7 +589,7 @@ size and a final reply are not substitutes for an explicit completion status.
 - Confirmed invariants that survived all phases (with the mechanism protecting each, the
   property it was checked for, and the conditions of any run behind it; it supports nothing
   wider)
-- Attack plan predictions vs actual results
+- Phase 0 predictions vs actual results
 - Residual risk: what was NOT inspected and why
 
 Keep findings in the required report. Operational notes cannot waive or replace it.

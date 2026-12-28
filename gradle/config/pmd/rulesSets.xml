@@ -12,6 +12,7 @@
     <exclude name="MissingOverride"/>
     <exclude name="TypeNameMismatch"/>
     <exclude name="GuardLogStatement"/>
+    <exclude name="UseInstanceofPattern"/>
     <exclude name="AvoidReassigningParameters"/>
     <exclude name="LiteralsFirstInComparisons"/>
   </rule>
@@ -24,8 +25,11 @@
         com.google.common.collect.ImmutableMap,
         com.google.common.collect.ImmutableSet,
         com.google.common.collect.ImmutableList,
+        com.github.benmanes.caffeine.cache.WriteOrderDeque,
+        com.github.benmanes.caffeine.cache.AccessOrderDeque,
         com.github.benmanes.caffeine.cache.BoundedLocalCache,
-        com.github.benmanes.caffeine.cache.UnboundedLocalCache
+        com.github.benmanes.caffeine.cache.UnboundedLocalCache,
+        com.github.benmanes.caffeine.cache.MpscGrowableArrayQueue,
       "/>
     </properties>
   </rule>
@@ -44,6 +48,7 @@
     <exclude name="UselessParentheses"/>
     <exclude name="TooManyStaticImports"/>
     <exclude name="AtLeastOneConstructor"/>
+    <exclude name="EmptyControlStatement"/>
     <exclude name="CallSuperInConstructor"/>
     <exclude name="ClassNamingConventions"/>
     <exclude name="FieldNamingConventions"/>
@@ -59,6 +64,11 @@
   <rule ref="category/java/codestyle.xml/ConfusingTernary">
     <properties>
       <property name="ignoreElseIf" value="true"/>
+    </properties>
+  </rule>
+  <rule ref="category/java/codestyle.xml/EmptyControlStatement">
+    <properties>
+      <property name="allowCommentedBlocks" value="true" />
     </properties>
   </rule>
   <rule ref="category/java/codestyle.xml/UnnecessaryFullyQualifiedName">

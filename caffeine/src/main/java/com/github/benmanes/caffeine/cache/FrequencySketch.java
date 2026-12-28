@@ -49,7 +49,8 @@ final class FrequencySketch {
    * their hash, and each counter is uniformly selected from a distinct 16-byte segment by a byte of
    * the item's rehash. While the runtime memory layout may result in the blocks not being
    * cache-aligned, the L2 spatial prefetcher tries to load aligned pairs of cache lines, so the
-   * typical cost is only one memory access.
+   * typical cost is only one memory access. Each slot is already in bounds. Masking the final
+   * index by the table length minus one lets HotSpot eliminate the individual range checks.
    *
    * The frequency of all entries is aged periodically using a sampling window based on the maximum
    * number of entries in the cache. This is referred to as the reset operation by TinyLfu and keeps
@@ -123,7 +124,7 @@ final class FrequencySketch {
    */
   @SuppressWarnings("Varifier")
   public int frequency(Object e) {
-    if (isNotInitialized()) {
+    if (table == null) {
       return 0;
     }
 
@@ -131,11 +132,12 @@ final class FrequencySketch {
     int blockHash = spread(e.hashCode());
     int counterHash = rehash(blockHash);
     int block = (blockHash >>> blockShift) << 3;
+    int mask = table.length - 1;
     for (int i = 0; i < 4; i++) {
       int h = counterHash >>> (i << 3);
       int index = (h >>> 1) & 15;
       int offset = h & 1;
-      int slot = block + offset + (i << 1);
+      int slot = (block + offset + (i << 1)) & mask;
       int count = (int) ((table[slot] >>> (index << 2)) & 0xfL);
       frequency = Math.min(frequency, count);
     }
@@ -151,15 +153,16 @@ final class FrequencySketch {
    */
   @SuppressWarnings({"ShortCircuitBoolean", "UnnecessaryLocalVariable"})
   public void increment(Object e) {
-    if (isNotInitialized()) {
+    if (table == null) {
       return;
     }
 
     int blockHash = spread(e.hashCode());
     int counterHash = rehash(blockHash);
     int block = (blockHash >>> blockShift) << 3;
+    int mask = table.length - 1;
 
-    // Loop unrolling improves throughput by 10m ops/s
+    // Compute the four independent indices before updating the counters
     int h0 = counterHash;
     int h1 = counterHash >>> 8;
     int h2 = counterHash >>> 16;
@@ -170,10 +173,10 @@ final class FrequencySketch {
     int index2 = (h2 >>> 1) & 15;
     int index3 = (h3 >>> 1) & 15;
 
-    int slot0 = block + (h0 & 1);
-    int slot1 = block + (h1 & 1) + 2;
-    int slot2 = block + (h2 & 1) + 4;
-    int slot3 = block + (h3 & 1) + 6;
+    int slot0 = (block + (h0 & 1)) & mask;
+    int slot1 = (block + (h1 & 1) + 2) & mask;
+    int slot2 = (block + (h2 & 1) + 4) & mask;
+    int slot3 = (block + (h3 & 1) + 6) & mask;
 
     boolean added =
           incrementAt(slot0, index0)

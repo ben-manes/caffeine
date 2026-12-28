@@ -2548,6 +2548,7 @@ final class CacheProxyTest {
     var listenerEntered = new CountDownLatch(1);
     CacheEntryCreatedListener<Integer, Integer> listener = events -> {
       listenerEntered.countDown();
+      @SuppressWarnings("PMD.CloseResource")
       var cache = requireNonNull(cacheRef.get());
       await().until(cache::isClosed);
       @SuppressWarnings("unchecked")

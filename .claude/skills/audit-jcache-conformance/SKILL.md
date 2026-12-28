@@ -8,11 +8,10 @@ allowed-tools: Read, Grep, Glob, Bash, Agent, Write
 
 # Audit: JSR-107 Conformance
 
-Before the spec review, start the synthesis at `AUDIT_REPORT_PATH` if non-empty, following
+Before the spec review, start the synthesis and set up the workspace under
 [Run status and checkpoints](../../docs/audit-output.md#run-status-and-checkpoints).
-Otherwise use the assigned path or `.local/audits/<model>/audit-jcache-conformance.md`.
-Use the header under Output. Update the coverage matrix and report after each
-result and before waiting for groups.
+Use `AUDIT_REPORT_PATH` and `AUDIT_WORKSPACE` when assigned.
+Update the coverage matrix and report after each result and before waiting for groups.
 
 This audit verifies the `jcache/` adapter against the **full JSR-107 1.1.1
 specification** — every normative domain, not just the corners the last bug
@@ -60,8 +59,8 @@ sub-auditors). Not for routine pre-commit review.
 
 ## Step 0: Load the spec and the resource map
 
-This audit is report-only. Set up the [private workspace](../../docs/audit-output.md#proposed-changes)
-and give each group a separate directory for its tests and patches. Fetch the live spec
+This audit is report-only. Give each group a separate directory for tests and patches
+in the [private workspace](../../docs/audit-output.md#proposed-changes). Fetch the live spec
 once into `$W/jsr107_spec.txt` using [Sources and method](../../docs/jsr107-conformance.md#sources-and-method).
 Pass its absolute path to every group.
 
@@ -101,7 +100,7 @@ appears.
 | K | Configuration | *Configuration* | COVERAGE | `MutableConfiguration` snapshot-on-create; `Factory<CacheLoader/CacheWriter/ExpiryPolicy>`; read-through/write-through/store-by-value/stats/mgmt flags |
 | L | Lifecycle | *Caching Providers* | COVERAGE | `close`/`isClosed` → `IllegalStateException` on every op; `CacheManager` create(dup→`CacheException`)/get/destroy; `getCacheNames` immutable iterator; provider URI/classloader/properties |
 | M | Management | *Caching Providers* (MXBeans) | COVERAGE | `CacheMXBean` attributes; JMX `ObjectName` sanitize (catalogued); enable/disable statistics & management at runtime |
-| N | Null / adversarial inputs | method javadocs | COVERAGE | `NullPointerException` contract on null key/value/map/filter/processor args across the full API |
+| N | Null and invalid inputs | method javadocs | COVERAGE | `NullPointerException` contract on null key/value/map/filter/processor args across the full API |
 
 (*Annotations* — CDI/Spring `@CacheResult` etc. — is a separate spec section the
 adapter does not implement; out of scope.)
@@ -138,10 +137,16 @@ processors (D)**, **events (E)**, **statistics (F)**, **integration loader+write
 (G–H)**, **store-by-value/types/config/lifecycle/management (I–N)** — each with the
 doc + the fetched spec as context, each required to return a concrete witness
 (operation sequence → divergent event/stat/end-state, or the test that pins the
-clause). Paste the divergence catalogue inline. Give each group a separate workspace
-checkpoint and a report beside the synthesis, inserting the group suffix before `.md`
-(for example, `-groupABC`). Pass both absolute paths and the checkpoint instructions.
-Each group starts its own report with the header below and updates it as it works.
+clause). Paste the divergence catalogue inline. Ask each group to apply the
+[functional contract questions](../../agents/auditor.md#functional-contracts) to its
+clauses. Which assertions independently check the caller's result, stored value, writer
+calls, listener events, completion and statistics where applicable?
+
+Give each group a separate workspace checkpoint and a report beside the synthesis,
+inserting the group suffix before `.md` (for example, `-groupABC`). Pass both absolute
+paths and the checkpoint instructions.
+Each group starts its own report with the
+[required header](../../docs/audit-output.md#run-status-and-checkpoints) and updates it as it works.
 Only the orchestrator writes the synthesis. Parallel writers at that path cost the
 2026-07 run two group reports.
 
@@ -173,13 +178,6 @@ For a COVERAGE-tier clause that is correct but **untested**, record it as a cove
 gap (which test to add), not a bug.
 
 ## Output
-
-```
-Audit: audit-jcache-conformance
-Audit status: in-progress
-Date: <ISO-8601>
-Commit: <audited revision>
-```
 
 Use `.claude/docs/finding-taxonomy.md` for severity, category, confidence and classification.
 Update the status line in place. Use `complete` for the synthesis only after all required

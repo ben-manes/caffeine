@@ -96,7 +96,8 @@ final class FastFlowBuffer<E> extends FastFlowHeader.ReadAndWriteCounterRef<E> {
 }
 
 /** The namespace for field padding through inheritance. */
-@SuppressWarnings("MultiVariableDeclaration")
+@SuppressWarnings({"MultiVariableDeclaration", "PMD.MissingStaticMethodInNonInstantiatableClass",
+    "PMD.OneDeclarationPerLine", "PMD.TypeNameMismatch"})
 final class FastFlowHeader {
 
   private FastFlowHeader() {}

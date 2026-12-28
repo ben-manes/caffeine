@@ -513,8 +513,9 @@ labelled inconclusive rather than turning absence of a signal into a dead-code c
   executor, and the corruption or deadlock that follows; see
   [ConcurrentHashMap Constraints](design-decisions.md#concurrenthashmap-constraints).
 - Expired entries persisting in an idle cache.
-- `FrequencySketch.reset()` sweeping under `evictionLock` (238 ms at 100M). Amortized to
-  0.24 ns/read, once per 1e9 reads. Chunking lowers quality; SIMD is the answer.
+- `FrequencySketch.reset()` sweeping under `evictionLock`. Chunking mixes counter ages.
+  C2 can vectorize the full pass including the correction. Revisit on evidence of
+  [reset pauses](design-decisions.md#eviction) reaching callers on the target JVM.
 - `FrequencySketch.reset()`'s signed-shift quirk at extreme `maximumSize`, and
   `ensureCapacity` keeping a stale large `sampleSize` after a `setMaximum` shrink.
 - `FrequencySketch` table/blockShift race via the `Policy` API. It is entirely under

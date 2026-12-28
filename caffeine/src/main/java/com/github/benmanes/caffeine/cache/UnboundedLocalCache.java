@@ -275,16 +275,20 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
       return data.computeIfAbsent(key, mappingFunction);
     }
 
-    boolean[] missed = new boolean[1];
-    value = data.computeIfAbsent(key, k -> {
-      missed[0] = true;
-      V computed = recordStats
-          ? statsAware(mappingFunction, recordLoad).apply(k)
-          : mappingFunction.apply(k);
-      discardRefresh(k);
-      return computed;
-    });
-    if (!missed[0] && recordStats) {
+    var loader = new Function<K, @Nullable V>() {
+      boolean missed;
+
+      @Override public @Nullable V apply(K k) {
+        missed = true;
+        V computed = recordStats
+            ? statsAware(mappingFunction, recordLoad).apply(k)
+            : mappingFunction.apply(k);
+        discardRefresh(k);
+        return computed;
+      }
+    };
+    value = data.computeIfAbsent(key, loader);
+    if (!loader.missed && recordStats) {
       statsCounter.recordHits(1);
     }
     return value;
@@ -458,7 +462,7 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
   @Override
   public @Nullable V get(@Nullable Object key) {
     requireNonNull(key);
-    return getIfPresent(key, /* recordStats= */ false);
+    return getIfPresentQuietly(key);
   }
 
   @Override
@@ -468,17 +472,12 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
       return data.put(key, value);
     }
 
-    @SuppressWarnings({"unchecked", "Varifier"})
-    @Nullable V[] oldValue = (@Nullable V[]) new Object[1];
-    data.compute(key, (K k, @Nullable V v) -> {
-      discardRefresh(k);
-      oldValue[0] = v;
-      return value;
-    });
-    if (oldValue[0] != null) {
-      notifyOnReplace(key, oldValue[0], value);
+    var mutation = new Mutation<K, V>(this, /* expectedValue= */ null, value);
+    data.compute(key, mutation);
+    if (mutation.oldValue != null) {
+      notifyOnReplace(key, mutation.oldValue, value);
     }
-    return oldValue[0];
+    return mutation.oldValue;
   }
 
   @Override
@@ -518,19 +517,12 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
 
     @SuppressWarnings("unchecked")
     var castKey = (K) key;
-    @SuppressWarnings({"unchecked", "Varifier"})
-    @Nullable V[] oldValue = (V[]) new Object[1];
-    data.compute(castKey, (k, v) -> {
-      discardRefresh(k);
-      oldValue[0] = v;
-      return null;
-    });
-
-    if (oldValue[0] != null) {
-      notifyRemoval(castKey, oldValue[0], RemovalCause.EXPLICIT);
+    var mutation = new Mutation<K, V>(this, /* expectedValue= */ null, /* newValue= */ null);
+    data.compute(castKey, mutation);
+    if (mutation.oldValue != null) {
+      notifyRemoval(castKey, mutation.oldValue, RemovalCause.EXPLICIT);
     }
-
-    return oldValue[0];
+    return mutation.oldValue;
   }
 
   @Override
@@ -545,20 +537,10 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
 
     @SuppressWarnings("unchecked")
     var castKey = (K) key;
-    @SuppressWarnings({"unchecked", "Varifier"})
-    @Nullable V[] oldValue = (V[]) new Object[1];
-
-    data.computeIfPresent(castKey, (k, v) -> {
-      if (Objects.equals(value, v)) {
-        discardRefresh(k);
-        oldValue[0] = v;
-        return null;
-      }
-      return v;
-    });
-
-    if (oldValue[0] != null) {
-      notifyRemoval(castKey, oldValue[0], RemovalCause.EXPLICIT);
+    var mutation = new Mutation<K, V>(this, value, /* newValue= */ null);
+    data.computeIfPresent(castKey, mutation);
+    if (mutation.oldValue != null) {
+      notifyRemoval(castKey, mutation.oldValue, RemovalCause.EXPLICIT);
       return true;
     }
     return false;
@@ -571,16 +553,10 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
       return data.replace(key, value);
     }
 
-    @SuppressWarnings({"unchecked", "Varifier"})
-    @Nullable V[] oldValue = (@Nullable V[]) new Object[1];
-    data.computeIfPresent(key, (k, v) -> {
-      discardRefresh(k);
-      oldValue[0] = v;
-      return value;
-    });
-
-    notifyOnReplace(key, oldValue[0], value);
-    return oldValue[0];
+    var mutation = new Mutation<K, V>(this, /* expectedValue= */ null, value);
+    data.computeIfPresent(key, mutation);
+    notifyOnReplace(key, mutation.oldValue, value);
+    return mutation.oldValue;
   }
 
   @Override
@@ -592,21 +568,10 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
       return data.replace(key, oldValue, newValue);
     }
 
-    @SuppressWarnings({"unchecked", "Varifier"})
-    @Nullable V[] prev = (V[]) new Object[1];
-    data.computeIfPresent(key, (k, v) -> {
-      if (Objects.equals(oldValue, v)) {
-        if (shouldDiscardRefresh) {
-          discardRefresh(k);
-        }
-        prev[0] = v;
-        return newValue;
-      }
-      return v;
-    });
-
-    notifyOnReplace(key, prev[0], newValue);
-    return (prev[0] != null);
+    var mutation = new Mutation<K, V>(shouldDiscardRefresh ? this : null, oldValue, newValue);
+    data.computeIfPresent(key, mutation);
+    notifyOnReplace(key, mutation.oldValue, newValue);
+    return (mutation.oldValue != null);
   }
 
   @Override
@@ -657,6 +622,36 @@ final class UnboundedLocalCache<K, V> implements LocalCache<K, V> {
   public Set<Entry<K, V>> entrySet() {
     Set<Entry<K, V>> es = entrySet;
     return (es == null) ? (entrySet = new EntrySetView<>(this)) : es;
+  }
+
+  /** Captures the prior value under the bin lock for notification after the write. */
+  static final class Mutation<K, V> implements BiFunction<K, @Nullable V, @Nullable V> {
+    /** Null if the write must preserve a pending refresh. */
+    final @Nullable UnboundedLocalCache<K, V> refreshOwner;
+
+    /** Null when the write does not compare the current value. */
+    final @Nullable Object expectedValue;
+    final @Nullable V newValue;
+
+    @Nullable V oldValue;
+
+    Mutation(@Nullable UnboundedLocalCache<K, V> refreshOwner,
+        @Nullable Object expectedValue, @Nullable V newValue) {
+      this.refreshOwner = refreshOwner;
+      this.expectedValue = expectedValue;
+      this.newValue = newValue;
+    }
+
+    @Override public @Nullable V apply(K key, @Nullable V value) {
+      if ((expectedValue != null) && !Objects.equals(expectedValue, value)) {
+        return value;
+      }
+      if (refreshOwner != null) {
+        refreshOwner.discardRefresh(key);
+      }
+      oldValue = value;
+      return newValue;
+    }
   }
 
   /** An adapter to safely externalize the keys. */

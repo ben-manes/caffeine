@@ -99,15 +99,16 @@ final class BoundedBuffer<E> extends StripedBuffer<E> {
       if (size == 0) {
         return;
       }
+      var slots = buffer;
       do {
         int index = (int) (head & MASK);
         @SuppressWarnings("unchecked")
-        var e = (E) BUFFER.getAcquire(buffer, index);
+        var e = (E) BUFFER.getAcquire(slots, index);
         if (e == null) {
           // not published yet
           break;
         }
-        BUFFER.setRelease(buffer, index, null);
+        BUFFER.setRelease(slots, index, null);
         consumer.accept(e);
         head++;
       } while (head != tail);
@@ -127,7 +128,8 @@ final class BoundedBuffer<E> extends StripedBuffer<E> {
 }
 
 /** The namespace for field padding through inheritance. */
-@SuppressWarnings({"IdentifierName", "MultiVariableDeclaration"})
+@SuppressWarnings({"IdentifierName", "MultiVariableDeclaration",
+    "PMD.MissingStaticMethodInNonInstantiatableClass", "PMD.OneDeclarationPerLine"})
 final class BBHeader {
 
   private BBHeader() {}

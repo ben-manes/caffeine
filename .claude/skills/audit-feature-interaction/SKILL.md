@@ -35,7 +35,7 @@ H. Weight change (Weigher returning different weight for new value)
 For each pair (A,B), (A,C), ..., (G,H) — 28 pairs total:
 
 1. Can both features trigger simultaneously on the same entry?
-2. If yes, construct the most adversarial interleaving.
+2. If yes, construct the interleaving most likely to fail.
 3. Trace step-by-step: correct processing? notifications? final state? cleanup?
 
 After all pairs, identify highest-risk TRIPLE interactions:

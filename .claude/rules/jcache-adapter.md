@@ -116,9 +116,10 @@ adjudicating a finding; it records the accepted differences, boundaries, and tes
   eviction. Staged, they held a writer of a key that `clear()` had removed until its sweep ended. A
   read-through `getAll`'s staged CREATED can hold a writer of a key it already stored while it waits
   on a later key's bin; that is accepted, bounded by that computation. No listeners means no gate
-  allocation; `endComputation` clears the slot with `set(null)`, since `remove()` would
-  discard and reallocate the thread-local entry on every computation. A synchronous drain clears
-  the pending list in place too, and releases only one grown past `MAX_RETAINED_PENDING`.
+  allocation. When a gate exists, `endComputation` clears the slot with `set(null)` before
+  releasing it. Using `remove()` would discard the thread-local entry and require a new one
+  on the next computation. A synchronous drain clears the pending list in place too, and
+  releases only one grown past `MAX_RETAINED_PENDING`.
 - Queue append uses atomic `compute`; cleanup uses conditional `remove(key, future)`. The
   preceding identity `get` is only a fast path. These protect a successor's slot and ordering;
   do not add locking. The append attaches only an async stage to its predecessor: a sync stage

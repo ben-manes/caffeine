@@ -420,6 +420,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
   }
 
   @Override
+  @SuppressWarnings("PMD.AvoidInstanceofChecksInCatchClause")
   public void notifyRemoval(@Nullable K key, @Nullable V value, RemovalCause cause) {
     var removalListener = removalListener();
     if (removalListener == null) {
@@ -445,6 +446,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
 
   /* --------------- Eviction Listener Support --------------- */
 
+  @SuppressWarnings("PMD.AvoidInstanceofChecksInCatchClause")
   void notifyEviction(@Nullable K key, @Nullable V value, RemovalCause cause) {
     if (evictionListener == null) {
       return;
@@ -949,6 +951,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
    * unused budget. When exhausted the caller re-arms maintenance to process the backlog.
    */
   @GuardedBy("evictionLock")
+  @SuppressWarnings("PMD.AvoidReassigningLoopVariables")
   int expireAfterAccessEntries(long now, int queueType,
       AccessOrderDeque<Node<K, V>> accessOrderDeque, @Var int remaining) {
     var head = accessOrderDeque.peekFirst();
@@ -986,6 +989,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
 
   /** Expires entries on the write-order queue. */
   @GuardedBy("evictionLock")
+  @SuppressWarnings("PMD.AvoidReassigningLoopVariables")
   void expireAfterWriteEntries(long now) {
     if (!expiresAfterWrite()) {
       return;
@@ -1372,7 +1376,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
   }
 
   /** Attempts to refresh a stale entry that still has the observed write time. */
-  @SuppressWarnings("FutureReturnValueIgnored")
+  @SuppressWarnings({"FutureReturnValueIgnored", "PMD.AvoidInstanceofChecksInCatchClause"})
   private @Nullable V tryRefresh(Node<K, V> node, long writeTime) {
     K key;
     V oldValue;
@@ -3412,7 +3416,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
   public String toString() {
     @Var boolean drain = false;
     long now = expirationTicker().read();
-    var result = new StringBuilder().append('{');
+    var result = new StringBuilder(32).append('{');
     for (var node : data.values()) {
       boolean expired = hasExpired(node, now);
       K key = node.getKey();
@@ -3422,11 +3426,10 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
         drain = true;
       } else {
         if (result.length() != 1) {
-          result.append(',').append(' ');
+          result.append(", ");
         }
-        result.append((key == this) ? "(this Map)" : key);
-        result.append('=');
-        result.append((value == this) ? "(this Map)" : value);
+        result.append((key == this) ? "(this Map)" : key)
+            .append('=').append((value == this) ? "(this Map)" : value);
       }
     }
     if (drain) {
@@ -5142,12 +5145,13 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
 }
 
 /** The namespace for field padding through inheritance. */
-@SuppressWarnings({"IdentifierName", "MultiVariableDeclaration"})
+@SuppressWarnings({"IdentifierName", "MultiVariableDeclaration",
+    "PMD.MissingStaticMethodInNonInstantiatableClass"})
 final class BLCHeader {
 
   private BLCHeader() {}
 
-  @SuppressWarnings("unused")
+  @SuppressWarnings({"PMD.OneDeclarationPerLine", "unused"})
   static class PadDrainStatus {
     byte p000, p001, p002, p003, p004, p005, p006, p007;
     byte p008, p009, p010, p011, p012, p013, p014, p015;
