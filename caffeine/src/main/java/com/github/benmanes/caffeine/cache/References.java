@@ -21,6 +21,7 @@ import static java.util.Objects.requireNonNull;
 
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
+import java.lang.ref.Reference;
 import java.lang.ref.ReferenceQueue;
 import java.lang.ref.SoftReference;
 import java.lang.ref.WeakReference;
@@ -97,6 +98,22 @@ final class References {
     }
   }
 
+  private static boolean equalsReferent(Reference<?> self, Reference<?> other) {
+    if (other == self) {
+      return true;
+    }
+    Object element = self.get();
+    return (element != null) && (element == other.get());
+  }
+
+  private static boolean equalsObjectReferent(Reference<?> self, Reference<?> other) {
+    if (other == self) {
+      return true;
+    }
+    Object element = self.get();
+    return (element != null) && element.equals(other.get());
+  }
+
   /**
    * A short-lived adapter used for looking up an entry in the cache where the keys are weakly held.
    * This {@linkplain InternalReference} implementation is not suitable for storing in the cache as
@@ -123,7 +140,20 @@ final class References {
 
     @Override
     public boolean equals(@Nullable Object object) {
-      return referenceEquals(object);
+      return equalsRef(object);
+    }
+
+    private boolean equalsRef(@Nullable Object object) {
+      if (object instanceof WeakKeyReference<?>) {
+        return key == ((WeakKeyReference<?>) object).get();
+      }
+      return equalsFallback(object);
+    }
+
+    private boolean equalsFallback(@Nullable Object object) {
+      return (object == this)
+          || ((object instanceof InternalReference<?>)
+              && (key == ((InternalReference<?>) object).get()));
     }
 
     @Override
@@ -164,7 +194,19 @@ final class References {
 
     @Override
     public boolean equals(@Nullable Object object) {
-      return objectEquals(object);
+      return equalsRef(object);
+    }
+
+    private boolean equalsRef(@Nullable Object object) {
+      return (object instanceof WeakKeyEqualsReference<?>)
+          ? key.equals(((WeakKeyEqualsReference<?>) object).get())
+          : equalsFallback(object);
+    }
+
+    private boolean equalsFallback(@Nullable Object object) {
+      return (object == this)
+          || ((object instanceof InternalReference<?>)
+              && key.equals(((InternalReference<?>) object).get()));
     }
 
     @Override
@@ -200,7 +242,24 @@ final class References {
 
     @Override
     public final boolean equals(@Nullable Object object) {
-      return referenceEquals(object);
+      return equalsRef(object);
+    }
+
+    private boolean equalsRef(@Nullable Object object) {
+      return (object instanceof WeakKeyReference<?>)
+          ? equalsReferent(this, (WeakKeyReference<?>) object)
+          : equalsFallback(object);
+    }
+
+    private boolean equalsFallback(@Nullable Object object) {
+      if (object instanceof LookupKeyReference<?>) {
+        K element = get();
+        return (element != null) && (element == ((LookupKeyReference<?>) object).get());
+      } else if (object instanceof InternalReference<?>) {
+        K element = get();
+        return (element != null) && (element == ((InternalReference<?>) object).get());
+      }
+      return false;
     }
 
     @Override
@@ -236,7 +295,24 @@ final class References {
 
     @Override
     public boolean equals(@Nullable Object object) {
-      return objectEquals(object);
+      return equalsRef(object);
+    }
+
+    private boolean equalsRef(@Nullable Object object) {
+      return (object instanceof WeakKeyEqualsReference<?>)
+          ? equalsObjectReferent(this, (WeakKeyEqualsReference<?>) object)
+          : equalsFallback(object);
+    }
+
+    private boolean equalsFallback(@Nullable Object object) {
+      if (object instanceof LookupKeyEqualsReference<?>) {
+        K element = get();
+        return (element != null) && element.equals(((LookupKeyEqualsReference<?>) object).get());
+      } else if (object instanceof InternalReference<?>) {
+        K element = get();
+        return (element != null) && element.equals(((InternalReference<?>) object).get());
+      }
+      return false;
     }
 
     @Override

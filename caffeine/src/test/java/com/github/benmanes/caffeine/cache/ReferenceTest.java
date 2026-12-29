@@ -1703,9 +1703,19 @@ final class ReferenceTest {
     var secondCleared = new WeakKeyEqualsReference<>(second, null);
     firstCleared.clear();
     secondCleared.clear();
+    var firstKeyCleared = new WeakKeyReference<>(first, null);
+    var secondKeyCleared = new WeakKeyReference<>(second, null);
+    firstKeyCleared.clear();
+    secondKeyCleared.clear();
     new EqualsTester()
-        .addEqualityGroup(new LookupKeyReference<>(first), new WeakKeyReference<>(first, null))
-        .addEqualityGroup(new LookupKeyReference<>(second), new WeakKeyReference<>(second, null))
+        .addEqualityGroup(
+            new LookupKeyReference<>(first), new LookupKeyReference<>(first),
+            new WeakKeyReference<>(first, null), new WeakKeyReference<>(first, null))
+        .addEqualityGroup(
+            new LookupKeyReference<>(second), new LookupKeyReference<>(second),
+            new WeakKeyReference<>(second, null), new WeakKeyReference<>(second, null))
+        .addEqualityGroup(firstKeyCleared)
+        .addEqualityGroup(secondKeyCleared)
         .testEquals();
     new EqualsTester()
         .addEqualityGroup(
