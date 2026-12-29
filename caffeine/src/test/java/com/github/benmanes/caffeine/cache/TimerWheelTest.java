@@ -57,6 +57,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
+import com.github.benmanes.caffeine.cache.TimerWheel.Evictor;
 import com.github.benmanes.caffeine.cache.TimerWheel.Sentinel;
 import com.github.benmanes.caffeine.testing.Int;
 import com.google.common.collect.Streams;
@@ -80,7 +81,7 @@ final class TimerWheelTest {
   @ParameterizedTest @MethodSource("schedules")
   void schedule(long clock, long duration, int expired) {
     ArgumentCaptor<Node<Int, Int>> captor = ArgumentCaptor.captor();
-    BoundedLocalCache<Int, Int> cache = Mockito.mock();
+    Evictor<Int, Int> cache = Mockito.mock();
     var timerWheel = new TimerWheel<Int, Int>();
 
     when(cache.evictEntry(any(), any(), anyLong())).thenReturn(true);
@@ -101,7 +102,7 @@ final class TimerWheelTest {
   @ParameterizedTest @MethodSource("fuzzySchedule")
   void schedule_fuzzy(long clock, long duration, long[] times) {
     ArgumentCaptor<Node<Int, Int>> captor = ArgumentCaptor.captor();
-    BoundedLocalCache<Int, Int> cache = Mockito.mock();
+    Evictor<Int, Int> cache = Mockito.mock();
     var timerWheel = new TimerWheel<Int, Int>();
 
     when(cache.evictEntry(any(), any(), anyLong())).thenReturn(true);
@@ -128,7 +129,7 @@ final class TimerWheelTest {
   void advance_oneDeadlinePerTickAcrossCascades() {
     long tick = SPANS[0];
     for (int level = 1; level < SPANS.length; level++) {
-      BoundedLocalCache<Int, Int> cache = Mockito.mock();
+      Evictor<Int, Int> cache = Mockito.mock();
       when(cache.evictEntry(any(), any(), anyLong())).thenReturn(true);
       var timerWheel = new TimerWheel<Int, Int>();
       long boundary = SPANS[level];
@@ -171,7 +172,7 @@ final class TimerWheelTest {
 
   @Test
   void advance_doesNotEvictFutureTimers() {
-    BoundedLocalCache<Int, Int> cache = Mockito.mock();
+    Evictor<Int, Int> cache = Mockito.mock();
     var timerWheel = new TimerWheel<Int, Int>();
     timerWheel.nanos = 0L;
     timerWheel.schedule(new Timer(10 * SPANS[0]));
@@ -183,7 +184,7 @@ final class TimerWheelTest {
 
   @ParameterizedTest @MethodSource("clock")
   void advance(long clock) {
-    BoundedLocalCache<Int, Int> cache = Mockito.mock();
+    Evictor<Int, Int> cache = Mockito.mock();
     var timerWheel = new TimerWheel<Int, Int>();
 
     when(cache.evictEntry(any(), any(), anyLong())).thenReturn(true);
@@ -197,7 +198,7 @@ final class TimerWheelTest {
 
   @Test
   void advance_overflow() {
-    BoundedLocalCache<Int, Int> cache = Mockito.mock();
+    Evictor<Int, Int> cache = Mockito.mock();
     var timerWheel = new TimerWheel<Int, Int>();
 
     when(cache.evictEntry(any(), any(), anyLong())).thenReturn(true);
@@ -211,7 +212,7 @@ final class TimerWheelTest {
 
   @Test
   void advance_acrossZero() {
-    BoundedLocalCache<Int, Int> cache = Mockito.mock();
+    Evictor<Int, Int> cache = Mockito.mock();
     var timerWheel = new TimerWheel<Int, Int>();
 
     when(cache.evictEntry(any(), any(), anyLong())).thenReturn(true);
@@ -228,7 +229,7 @@ final class TimerWheelTest {
 
   @Test
   void advance_toExactlyZero() {
-    BoundedLocalCache<Int, Int> cache = Mockito.mock();
+    Evictor<Int, Int> cache = Mockito.mock();
     var timerWheel = new TimerWheel<Int, Int>();
 
     when(cache.evictEntry(any(), any(), anyLong())).thenReturn(true);
@@ -243,7 +244,7 @@ final class TimerWheelTest {
 
   @Test
   void advance_fromMinValueAcrossZero() {
-    BoundedLocalCache<Int, Int> cache = Mockito.mock();
+    Evictor<Int, Int> cache = Mockito.mock();
     var timerWheel = new TimerWheel<Int, Int>();
 
     when(cache.evictEntry(any(), any(), anyLong())).thenReturn(true);
@@ -259,7 +260,7 @@ final class TimerWheelTest {
 
   @Test
   void advance_largeDelta() {
-    BoundedLocalCache<Int, Int> cache = Mockito.mock();
+    Evictor<Int, Int> cache = Mockito.mock();
     var timerWheel = new TimerWheel<Int, Int>();
 
     when(cache.evictEntry(any(), any(), anyLong())).thenReturn(true);
@@ -274,7 +275,7 @@ final class TimerWheelTest {
 
   @ParameterizedTest @MethodSource("clock")
   void advance_backwards(long clock) {
-    BoundedLocalCache<Int, Int> cache = Mockito.mock();
+    Evictor<Int, Int> cache = Mockito.mock();
     var timerWheel = new TimerWheel<Int, Int>();
 
     timerWheel.nanos = clock;
@@ -291,7 +292,7 @@ final class TimerWheelTest {
 
   @ParameterizedTest @MethodSource("clock")
   void advance_reschedule(long clock) {
-    BoundedLocalCache<Int, Int> cache = Mockito.mock();
+    Evictor<Int, Int> cache = Mockito.mock();
     var timerWheel = new TimerWheel<Int, Int>();
 
     when(cache.evictEntry(any(), any(), anyLong())).thenReturn(true);
@@ -324,7 +325,7 @@ final class TimerWheelTest {
   @Test
   void advance_exception() {
     ArgumentCaptor<Node<Int, Int>> captor = ArgumentCaptor.captor();
-    BoundedLocalCache<Int, Int> cache = Mockito.mock();
+    Evictor<Int, Int> cache = Mockito.mock();
     var timerWheel = new TimerWheel<Int, Int>();
 
     doThrow(new IllegalArgumentException())
@@ -373,7 +374,7 @@ final class TimerWheelTest {
 
   @Test
   void advance_exception_restoresChain() {
-    BoundedLocalCache<Int, Int> cache = Mockito.mock();
+    Evictor<Int, Int> cache = Mockito.mock();
     var timerWheel = new TimerWheel<Int, Int>();
     when(cache.evictEntry(any(), any(), anyLong()))
         .thenReturn(true).thenThrow(new IllegalArgumentException());
@@ -395,7 +396,7 @@ final class TimerWheelTest {
 
   @Test
   void advance_boundedPerCycle() {
-    BoundedLocalCache<Int, Int> cache = Mockito.mock();
+    Evictor<Int, Int> cache = Mockito.mock();
     var timerWheel = new TimerWheel<Int, Int>();
     when(cache.evictEntry(any(), any(), anyLong())).thenReturn(true);
 
@@ -424,7 +425,7 @@ final class TimerWheelTest {
 
   @Test
   void advance_boundedPerCycle_acrossBuckets() {
-    BoundedLocalCache<Int, Int> cache = Mockito.mock();
+    Evictor<Int, Int> cache = Mockito.mock();
     var timerWheel = new TimerWheel<Int, Int>();
     when(cache.evictEntry(any(), any(), anyLong())).thenReturn(true);
 
@@ -509,7 +510,7 @@ final class TimerWheelTest {
 
   @Test
   void getExpirationDelay_occupiedCurrentBucket() {
-    BoundedLocalCache<Int, Int> cache = Mockito.mock();
+    Evictor<Int, Int> cache = Mockito.mock();
     var timerWheel = new TimerWheel<Int, Int>();
 
     long clock = SPANS[1];
@@ -549,7 +550,7 @@ final class TimerWheelTest {
 
   @ParameterizedTest @MethodSource("clock")
   void getExpirationDelay_hierarchy(long clock) {
-    BoundedLocalCache<Int, Int> cache = Mockito.mock();
+    Evictor<Int, Int> cache = Mockito.mock();
     var timerWheel = new TimerWheel<Int, Int>();
 
     when(cache.evictEntry(any(), any(), anyLong())).thenReturn(true);
@@ -573,7 +574,7 @@ final class TimerWheelTest {
 
   @ParameterizedTest @MethodSource("fuzzySchedule")
   void getExpirationDelay_fuzzy(long clock, long duration, long[] times) {
-    BoundedLocalCache<Int, Int> cache = Mockito.mock();
+    Evictor<Int, Int> cache = Mockito.mock();
     var timerWheel = new TimerWheel<Int, Int>();
 
     when(cache.evictEntry(any(), any(), anyLong())).thenReturn(true);
@@ -667,7 +668,7 @@ final class TimerWheelTest {
 
   @ParameterizedTest @MethodSource("clock")
   void reschedule(long clock) {
-    BoundedLocalCache<Int, Int> cache = Mockito.mock();
+    Evictor<Int, Int> cache = Mockito.mock();
     var timerWheel = new TimerWheel<Int, Int>();
 
     when(cache.evictEntry(any(), any(), anyLong())).thenReturn(true);
@@ -757,7 +758,7 @@ final class TimerWheelTest {
   @ParameterizedTest @MethodSource("clock")
   void expire_reschedule(long clock) {
     ArgumentCaptor<Node<Int, Int>> captor = ArgumentCaptor.captor();
-    BoundedLocalCache<Int, Int> cache = Mockito.mock();
+    Evictor<Int, Int> cache = Mockito.mock();
     var timerWheel = new TimerWheel<Int, Int>();
 
     when(cache.evictEntry(any(), any(), anyLong())).then(invocation -> {
@@ -777,7 +778,7 @@ final class TimerWheelTest {
 
   @ParameterizedTest @MethodSource("cascading")
   void cascade(long clock, long duration, long timeout, int span) {
-    BoundedLocalCache<Int, Int> cache = Mockito.mock();
+    Evictor<Int, Int> cache = Mockito.mock();
     var timerWheel = new TimerWheel<Int, Int>();
 
     timerWheel.nanos = clock;

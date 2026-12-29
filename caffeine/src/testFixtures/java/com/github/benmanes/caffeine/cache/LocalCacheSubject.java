@@ -214,7 +214,8 @@ public final class LocalCacheSubject extends Subject {
 
     checkRefreshes(bounded.refreshes);
     if (bounded.evicts()) {
-      bounded.evictionLock.lock();
+      var lock = bounded.evictionLock;
+      lock.lock();
       try {
         maintain(bounded);
         check("weightedSize()").that(bounded.weightedSize()).isAtMost(bounded.maximum());
@@ -225,7 +226,7 @@ public final class LocalCacheSubject extends Subject {
         checkFrequencySketch(bounded);
         checkHillClimber(bounded);
       } finally {
-        bounded.evictionLock.unlock();
+        lock.unlock();
         bounded.rescheduleCleanUpIfIncomplete();
       }
     }
@@ -344,7 +345,8 @@ public final class LocalCacheSubject extends Subject {
   }
 
   private static <K, V> boolean doesTimerWheelMatch(BoundedLocalCache<K, V> bounded) {
-    bounded.evictionLock.lock();
+    var lock = bounded.evictionLock;
+    lock.lock();
     try {
       maintain(bounded);
       var seen = Collections.newSetFromMap(new IdentityHashMap<>(bounded.size()));
@@ -362,7 +364,7 @@ public final class LocalCacheSubject extends Subject {
       }
       return (bounded.size() == seen.size());
     } finally {
-      bounded.evictionLock.unlock();
+      lock.unlock();
       bounded.rescheduleCleanUpIfIncomplete();
     }
   }
@@ -411,7 +413,8 @@ public final class LocalCacheSubject extends Subject {
       await().pollInSameThread().until(() -> doLinksMatch(bounded, checks));
     }
 
-    bounded.evictionLock.lock();
+    var lock = bounded.evictionLock;
+    lock.lock();
     try {
       maintain(bounded);
       @Var int totalSize = 0;
@@ -435,14 +438,15 @@ public final class LocalCacheSubject extends Subject {
         check("nonNegativeWeight").that(totalWeightedSize).isAtLeast(0);
       }
     } finally {
-      bounded.evictionLock.unlock();
+      lock.unlock();
       bounded.rescheduleCleanUpIfIncomplete();
     }
   }
 
   private <K, V> boolean doLinksMatch(BoundedLocalCache<K, V> bounded,
       Supplier<List<DequeCheck<K, V>>> checks) {
-    bounded.evictionLock.lock();
+    var lock = bounded.evictionLock;
+    lock.lock();
     try {
       maintain(bounded);
       Set<Node<K, V>> seen = Collections.newSetFromMap(
@@ -452,7 +456,7 @@ public final class LocalCacheSubject extends Subject {
       }
       return (bounded.size() == seen.size());
     } finally {
-      bounded.evictionLock.unlock();
+      lock.unlock();
       bounded.rescheduleCleanUpIfIncomplete();
     }
   }

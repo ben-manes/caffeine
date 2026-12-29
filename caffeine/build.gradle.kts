@@ -31,7 +31,6 @@ sourceSets {
   }
   register("codeGen") {
     java.srcDir(layout.buildDirectory.dir("generated/sources/node"))
-    java.srcDir(layout.buildDirectory.dir("generated/sources/local-cache"))
   }
 }
 
@@ -132,10 +131,6 @@ val compileCodeGenJava = tasks.named<JavaCompile>("compileCodeGenJava") {
   }
 }
 
-val generateLocalCaches = tasks.register<JavaExec>("generateLocalCaches") {
-  codeGenerationTask("LocalCache", "local-cache")
-}
-
 val generateNodes = tasks.register<JavaExec>("generateNodes") {
   codeGenerationTask("Node", "node")
 }
@@ -157,8 +152,6 @@ private fun JavaExec.codeGenerationTask(generator: String, directory: String) {
 }
 
 tasks.named<JavaCompile>("compileJava").configure {
-  inputs.files(tasks.named<JavaExec>("generateLocalCaches").map { it.outputs.files })
-    .withPathSensitivity(RELATIVE)
   inputs.files(tasks.named<JavaExec>("generateNodes").map { it.outputs.files })
     .withPathSensitivity(RELATIVE)
   finalizedBy(compileCodeGenJava)
@@ -529,8 +522,6 @@ tasks.named<Jar>("jar").configure {
 }
 
 tasks.named<Jar>("sourcesJar").configure {
-  inputs.files(generateLocalCaches.map { it.outputs.files })
-    .withPathSensitivity(RELATIVE)
   inputs.files(generateNodes.map { it.outputs.files })
     .withPathSensitivity(RELATIVE)
   from(sourceSets.named("codeGen").map { it.allSource })
@@ -649,7 +640,7 @@ eclipse {
       }
     }
   }
-  synchronizationTasks(generateLocalCaches, generateNodes)
+  synchronizationTasks(generateNodes)
 }
 
 idea.module {

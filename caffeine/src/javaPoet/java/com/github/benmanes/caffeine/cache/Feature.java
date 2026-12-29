@@ -15,11 +15,7 @@
  */
 package com.github.benmanes.caffeine.cache;
 
-import java.util.Collections;
 import java.util.Set;
-
-import com.google.common.collect.ImmutableSet;
-import com.google.common.collect.Sets;
 
 /**
  * The features that may be code generated.
@@ -31,7 +27,6 @@ public enum Feature {
   WEAK_KEYS,
 
   STRONG_VALUES,
-  INFIRM_VALUES,
   WEAK_VALUES,
   SOFT_VALUES,
 
@@ -39,17 +34,8 @@ public enum Feature {
   EXPIRE_WRITE,
   REFRESH_WRITE,
 
-  // local caches use MAXIMUM; nodes split it by whether they hold a weight
-  MAXIMUM,
   MAXIMUM_SIZE,
-  MAXIMUM_WEIGHT,
-
-  LISTENING,
-  STATS;
-
-  private static final ImmutableSet<Feature> fastPathIncompatible = Sets.immutableEnumSet(
-      Feature.EXPIRE_ACCESS, Feature.WEAK_KEYS, Feature.INFIRM_VALUES,
-      Feature.WEAK_VALUES, Feature.SOFT_VALUES);
+  MAXIMUM_WEIGHT;
 
   public static boolean usesWriteOrderDeque(Set<Feature> features) {
     return features.contains(Feature.EXPIRE_WRITE);
@@ -68,28 +54,8 @@ public enum Feature {
         || features.contains(Feature.REFRESH_WRITE);
   }
 
-  public static boolean usesExpirationTicker(Set<Feature> features) {
-    return features.contains(Feature.EXPIRE_ACCESS)
-        || features.contains(Feature.EXPIRE_WRITE)
-        || features.contains(Feature.REFRESH_WRITE);
-  }
-
-  public static boolean usesExpiration(Set<Feature> features) {
-    return features.contains(Feature.EXPIRE_ACCESS)
-        || features.contains(Feature.EXPIRE_WRITE);
-  }
-
   public static boolean usesMaximum(Set<Feature> features) {
-    return features.contains(Feature.MAXIMUM)
-        || features.contains(Feature.MAXIMUM_SIZE)
+    return features.contains(Feature.MAXIMUM_SIZE)
         || features.contains(Feature.MAXIMUM_WEIGHT);
-  }
-
-  public static boolean addsMaximum(Set<Feature> parentFeatures, Set<Feature> generateFeatures) {
-    return !usesMaximum(parentFeatures) && usesMaximum(generateFeatures);
-  }
-
-  public static boolean usesFastPath(Set<Feature> features) {
-    return Collections.disjoint(features, fastPathIncompatible) && usesMaximum(features);
   }
 }

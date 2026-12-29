@@ -121,7 +121,7 @@ public final class ReserializableSubject extends Subject {
       BoundedLocalCache<?, ?> original, BoundedLocalCache<?, ?> copy) {
     check("isRecordingStats").that(copy.isRecordingStats()).isEqualTo(original.isRecordingStats());
     check("nodeFactory").that(copy.nodeFactory).isInstanceOf(original.nodeFactory.getClass());
-    check("isAsync").that(copy.isAsync).isEqualTo(original.isAsync);
+    check("isAsync").that(copy.isAsync()).isEqualTo(original.isAsync());
     // A serializable lambda may deserialize to a different implementation class.
     check("expirationTicker()").that(copy.expirationTicker())
         .isInstanceOf(SerializableTester.reserialize(original.expirationTicker()).getClass());
@@ -147,7 +147,9 @@ public final class ReserializableSubject extends Subject {
   private void checkEviction(
       BoundedLocalCache<?, ?> original, BoundedLocalCache<?, ?> copy) {
     check("evicts()").that(copy.evicts()).isEqualTo(original.evicts());
-    check("isWeighted()").that(copy.isWeighted).isEqualTo(original.isWeighted);
+    check("isWeighted()")
+        .that(copy.hasConfiguredWeigher())
+        .isEqualTo(original.hasConfiguredWeigher());
     check("weigher()").that(unwrapWeigher(copy.weigher))
         .isInstanceOf(unwrapWeigher(original.weigher).getClass());
     if (original.evicts()) {
@@ -248,7 +250,7 @@ public final class ReserializableSubject extends Subject {
 
   private void checkUnboundedLocalCache(
       UnboundedLocalCache<?, ?> original, UnboundedLocalCache<?, ?> copy) {
-    check("isAsync").that(copy.isAsync).isEqualTo(original.isAsync);
+    check("isAsync").that(copy.isAsync()).isEqualTo(original.isAsync());
     check("canRefresh").that(copy.canRefresh).isEqualTo(original.canRefresh);
     check("isRecordingStats").that(copy.isRecordingStats).isEqualTo(original.isRecordingStats);
 
