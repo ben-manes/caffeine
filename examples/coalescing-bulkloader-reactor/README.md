@@ -22,7 +22,7 @@ bulk loads that can be executed if the size constraint results in multiple batch
 ```java
 public final class CoalescingBulkLoader<K, V> implements CacheLoader<K, V> {
   private final Function<Set<K>, Map<K, V>> mappingFunction;
-  private final Sinks.Many<Request<K, V>> sink;
+  private final Sinks.Many<Entry<K, CompletableFuture<V>>> sink;
 
   /**
    * @param maxSize the maximum entries to collect before performing a bulk request
@@ -35,9 +35,9 @@ public final class CoalescingBulkLoader<K, V> implements CacheLoader<K, V> {
     this.sink = Sinks.many().unicast().onBackpressureBuffer();
     this.mappingFunction = requireNonNull(mappingFunction);
     sink.asFlux()
-        .bufferTimeout(maxSize, maxTime)
+        .bufferTimeout(maxSize, maxTime, /* fairBackpressure= */ true)
         .map(requests -> requests.stream().collect(
-            toMap(Entry::getKey, Entry::getValue)))
+            groupingBy(Entry::getKey, mapping(Entry::getValue, toList()))))
         .parallel(parallelism)
         .runOn(Schedulers.boundedElastic())
         .subscribe(this::handle);
@@ -64,17 +64,22 @@ while the optimistic reloads are instead submitted to the sink. It's worth notin
   }
 ```
 
-The subscriber receives a batch of requests, each consisting of a key and a pending future result.
-It performs the synchronous load and then either completes the key's future with the corresponding
-value or an exception if a failure occurs.
+The subscriber receives a batch of requests, each consisting of a key and its pending future results.
+A key may have more than one future, such as when it is invalidated and reloaded before the batch is
+delivered. The subscriber performs the synchronous load and then either completes the key's futures
+with the corresponding value or an exception if a failure occurs.
 
 ```java
-  private void handle(Map<K, CompletableFuture<V>> requests) {
+  private void handle(Map<K, List<CompletableFuture<V>>> requests) {
     try {
       var results = mappingFunction.apply(requests.keySet());
-      requests.forEach((key, result) -> result.complete(results.get(key)));
+      requests.forEach((key, futures) -> {
+        var value = results.get(key);
+        futures.forEach(future -> future.complete(value));
+      });
     } catch (Throwable t) {
-      requests.forEach((key, result) -> result.completeExceptionally(t));
+      requests.values().stream().flatMap(List::stream)
+          .forEach(future -> future.completeExceptionally(t));
     }
   }
 ```
@@ -87,16 +92,16 @@ an entry is being loaded.
 ```java
 public final class CoalescingBulkLoader<K, V> implements AsyncCacheLoader<K, V> {
   private final Function<Set<K>, Map<K, V>> mappingFunction;
-  private final Sinks.Many<Request<K, V>> sink;
+  private final Sinks.Many<Entry<K, CompletableFuture<V>>> sink;
 
   public CoalescingBulkLoader(int maxSize, Duration maxTime, int parallelism,
       Function<Set<K>, Map<K, V>> mappingFunction) {
     this.sink = Sinks.many().unicast().onBackpressureBuffer();
     this.mappingFunction = requireNonNull(mappingFunction);
     sink.asFlux()
-        .bufferTimeout(maxSize, maxTime)
+        .bufferTimeout(maxSize, maxTime, /* fairBackpressure= */ true)
         .map(requests -> requests.stream().collect(
-            toMap(Entry::getKey, Entry::getValue)))
+            groupingBy(Entry::getKey, mapping(Entry::getValue, toList()))))
         .parallel(parallelism)
         .runOn(Schedulers.boundedElastic())
         .subscribe(this::handle);
@@ -108,12 +113,16 @@ public final class CoalescingBulkLoader<K, V> implements AsyncCacheLoader<K, V> 
     return entry.getValue();
   }
 
-  private void handle(Map<K, CompletableFuture<V>> requests) {
+  private void handle(Map<K, List<CompletableFuture<V>>> requests) {
     try {
       var results = mappingFunction.apply(requests.keySet());
-      requests.forEach((key, result) -> result.complete(results.get(key)));
+      requests.forEach((key, futures) -> {
+        var value = results.get(key);
+        futures.forEach(future -> future.complete(value));
+      });
     } catch (Throwable t) {
-      requests.forEach((key, result) -> result.completeExceptionally(t));
+      requests.values().stream().flatMap(List::stream)
+          .forEach(future -> future.completeExceptionally(t));
     }
   }
 }
