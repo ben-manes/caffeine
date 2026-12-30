@@ -84,7 +84,6 @@ import static java.util.Objects.requireNonNull;
 import static java.util.function.Function.identity;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doAnswer;
@@ -178,7 +177,6 @@ import com.github.benmanes.caffeine.cache.CacheSpec.Population;
 import com.github.benmanes.caffeine.cache.CacheSpec.ReferenceType;
 import com.github.benmanes.caffeine.cache.CacheSpec.StartTime;
 import com.github.benmanes.caffeine.cache.CacheSpec.Stats;
-import com.github.benmanes.caffeine.cache.LocalCacheFactory.MethodHandleBasedFactory;
 import com.github.benmanes.caffeine.cache.Policy.Eviction;
 import com.github.benmanes.caffeine.cache.Policy.FixedExpiration;
 import com.github.benmanes.caffeine.cache.Policy.FixedRefresh;
@@ -444,7 +442,7 @@ final class BoundedLocalCacheTest {
   @SuppressWarnings({"PMD.UnusedAssignment", "UnusedAssignment"})
   void cleanupTask_allowGc() {
     @Var var cache = new BoundedLocalCache<>(
-        Caffeine.newBuilder(), /* cacheLoader= */ null, /* isAsync= */ false) {};
+        Caffeine.newBuilder(), /* cacheLoader= */ null, /* isAsync= */ false);
     var task = cache.drainBuffersTask;
     cache = null;
 
@@ -914,15 +912,16 @@ final class BoundedLocalCacheTest {
     Cache<Int, Int> cache = Caffeine.newBuilder().maximumSize(10).executor(Runnable::run).build();
     var localCache = asBoundedLocalCache(cache);
     var waiter = new Thread(cache::cleanUp);
-    localCache.evictionLock.lock();
+    var lock = localCache.evictionLock;
+    lock.lock();
     try {
       waiter.start();
-      await().until(() -> localCache.evictionLock.hasQueuedThread(waiter));
+      await().until(() -> lock.hasQueuedThread(waiter));
       assertThat(cache.asMap().put(Int.valueOf(1), Int.valueOf(1))).isNull();
       assertThat(localCache.drainStatus).isEqualTo(IDLE);
       assertThat(localCache.writeBuffer.isEmpty()).isTrue();
     } finally {
-      localCache.evictionLock.unlock();
+      lock.unlock();
       waiter.join();
     }
   }
@@ -986,10 +985,8 @@ final class BoundedLocalCacheTest {
 
   @Test
   void scheduleAfterWrite() {
-    var cache = new BoundedLocalCache<>(
-        Caffeine.newBuilder(), /* cacheLoader= */ null, /* isAsync= */ false) {
-      @Override void scheduleDrainBuffers() {}
-    };
+    var cache = spyCache(Caffeine.newBuilder(), /* cacheLoader= */ null, /* isAsync= */ false);
+    Mockito.doNothing().when(cache).scheduleDrainBuffers();
     var transitions = Map.of(
         IDLE, REQUIRED,
         REQUIRED, REQUIRED,
@@ -1008,15 +1005,12 @@ final class BoundedLocalCacheTest {
     // leaves the write with no driver when the drain in flight has already passed its task, so the
     // arm retries against what it observed rather than acting on what it read, as processing does
     var drained = new AtomicBoolean();
-    var cache = new BoundedLocalCache<>(
-        Caffeine.newBuilder(), /* cacheLoader= */ null, /* isAsync= */ false) {
-      @Override void scheduleDrainBuffers() {
-        drained.set(true);
-      }
-      @Override int drainStatusOpaque() {
-        return IDLE;
-      }
-    };
+    var cache = spyCache(Caffeine.newBuilder(), /* cacheLoader= */ null, /* isAsync= */ false);
+    Mockito.doAnswer(invocation -> {
+      drained.set(true);
+      return null;
+    }).when(cache).scheduleDrainBuffers();
+    when(cache.drainStatusOpaque()).thenReturn(IDLE);
 
     cache.drainStatus = PROCESSING_TO_IDLE;
     cache.scheduleAfterWrite();
@@ -1027,7 +1021,7 @@ final class BoundedLocalCacheTest {
   @Test
   void scheduleAfterWrite_invalidDrainStatus() {
     var cache = new BoundedLocalCache<>(
-        Caffeine.newBuilder(), /* cacheLoader= */ null, /* isAsync= */ false) {};
+        Caffeine.newBuilder(), /* cacheLoader= */ null, /* isAsync= */ false);
     var valid = Set.of(IDLE, REQUIRED, PROCESSING_TO_IDLE, PROCESSING_TO_REQUIRED);
     @SuppressWarnings("UnnecessaryLocalVariable")
     var invalid = IntStream.generate(ThreadLocalRandom.current()::nextInt).boxed()
@@ -1042,7 +1036,7 @@ final class BoundedLocalCacheTest {
   void scheduleDrainBuffers() {
     Executor executor = Mockito.mock();
     var cache = new BoundedLocalCache<>(
-        Caffeine.newBuilder().executor(executor), /* cacheLoader= */ null, /* isAsync= */ false) {};
+        Caffeine.newBuilder().executor(executor), /* cacheLoader= */ null, /* isAsync= */ false);
     var transitions = Map.of(
         IDLE, PROCESSING_TO_IDLE,
         REQUIRED, PROCESSING_TO_IDLE,
@@ -1070,7 +1064,7 @@ final class BoundedLocalCacheTest {
     // (#2021). The stall cannot be forced in a test, so this pins the type the executor receives
     Executor executor = Mockito.mock();
     var cache = new BoundedLocalCache<>(Caffeine.newBuilder().executor(executor),
-        /* cacheLoader= */ null, /* isAsync= */ false) {};
+        /* cacheLoader= */ null, /* isAsync= */ false);
     cache.scheduleDrainBuffers();
 
     ArgumentCaptor<Runnable> task = ArgumentCaptor.captor();
@@ -1127,18 +1121,19 @@ final class BoundedLocalCacheTest {
         .executor(Runnable::run)
         .maximumSize(100_000)
         .build());
-    cache.evictionLock.lock();
+    var lock = cache.evictionLock;
+    lock.lock();
     try {
       cache.setWindowMaximum(cache.maximum());
     } finally {
-      cache.evictionLock.unlock();
+      lock.unlock();
     }
     for (int i = 0; i < 2_500; i++) {
       var prior = cache.put(Int.valueOf(i), Int.valueOf(i));
       assertThat(prior).isNull();
     }
 
-    cache.evictionLock.lock();
+    lock.lock();
     try {
       assertThat(cache.accessOrderWindowDeque()).hasSize(2_500);
 
@@ -1150,7 +1145,7 @@ final class BoundedLocalCacheTest {
       assertThat(cache.accessOrderWindowDeque()).hasSize(1_500);
       assertThat(cache.drainStatus).isEqualTo(PROCESSING_TO_REQUIRED);
     } finally {
-      cache.evictionLock.unlock();
+      lock.unlock();
     }
 
     cache.cleanUp();
@@ -1229,7 +1224,8 @@ final class BoundedLocalCacheTest {
     Uninterruptibles.joinUninterruptibly(writer);
     cache.cleanUp();
 
-    cache.evictionLock.lock();
+    var lock = cache.evictionLock;
+    lock.lock();
     try {
       var node = cache.data.values().iterator().next();
 
@@ -1243,7 +1239,7 @@ final class BoundedLocalCacheTest {
       assertThat(cache.mainProtectedWeightedSize()).isEqualTo(
           cache.accessOrderProtectedDeque().stream().mapToLong(Node::getPolicyWeight).sum());
     } finally {
-      cache.evictionLock.unlock();
+      lock.unlock();
     }
   }
 
@@ -1254,11 +1250,12 @@ final class BoundedLocalCacheTest {
         .executor(Runnable::run)
         .maximumWeight(100_000)
         .build());
-    cache.evictionLock.lock();
+    var lock = cache.evictionLock;
+    lock.lock();
     try {
       cache.setWindowMaximum(cache.maximum());
     } finally {
-      cache.evictionLock.unlock();
+      lock.unlock();
     }
     for (int i = 0; i < 1_100; i++) {
       var prior = cache.put(Int.valueOf(i), Int.valueOf(0));
@@ -1269,7 +1266,7 @@ final class BoundedLocalCacheTest {
       assertThat(prior).isNull();
     }
 
-    cache.evictionLock.lock();
+    lock.lock();
     try {
       assertThat(cache.accessOrderWindowDeque()).hasSize(1_110);
       assertThat(cache.windowWeightedSize()).isEqualTo(10);
@@ -1283,7 +1280,7 @@ final class BoundedLocalCacheTest {
       assertThat(cache.accessOrderWindowDeque()).hasSize(1_100);
       assertThat(cache.drainStatus).isNotEqualTo(PROCESSING_TO_REQUIRED);
     } finally {
-      cache.evictionLock.unlock();
+      lock.unlock();
     }
   }
 
@@ -1294,18 +1291,19 @@ final class BoundedLocalCacheTest {
         .executor(Runnable::run)
         .maximumWeight(100_000)
         .build());
-    cache.evictionLock.lock();
+    var lock = cache.evictionLock;
+    lock.lock();
     try {
       cache.setWindowMaximum(cache.maximum());
     } finally {
-      cache.evictionLock.unlock();
+      lock.unlock();
     }
     for (int i = 0; i < 1_500; i++) {
       var prior = cache.put(Int.valueOf(i), Int.valueOf(1));
       assertThat(prior).isNull();
     }
 
-    cache.evictionLock.lock();
+    lock.lock();
     try {
       assertThat(cache.accessOrderWindowDeque()).hasSize(1_500);
 
@@ -1322,7 +1320,7 @@ final class BoundedLocalCacheTest {
       cache.evictFromMain(candidate, 0L);
       assertThat(cache.weightedSize()).isEqualTo(1_200);
     } finally {
-      cache.evictionLock.unlock();
+      lock.unlock();
     }
   }
 
@@ -1338,7 +1336,8 @@ final class BoundedLocalCacheTest {
     var prior = cache.put(Int.valueOf(1), Int.valueOf(1));
     assertThat(prior).isNull();
 
-    cache.evictionLock.lock();
+    var lock = cache.evictionLock;
+    lock.lock();
     try {
       var node = cache.accessOrderWindowDeque().getFirst();
       long excess = cache.windowMaximum() + 1;
@@ -1352,7 +1351,7 @@ final class BoundedLocalCacheTest {
       // settle the excess as the late UpdateTask would
       cache.setWindowWeightedSize(cache.windowWeightedSize() - excess);
     } finally {
-      cache.evictionLock.unlock();
+      lock.unlock();
     }
   }
 
@@ -1486,7 +1485,7 @@ final class BoundedLocalCacheTest {
   @Test
   void shouldDrainBuffers_invalidDrainStatus() {
     var cache = new BoundedLocalCache<>(
-        Caffeine.newBuilder(), /* cacheLoader= */ null, /* isAsync= */ false) {};
+        Caffeine.newBuilder(), /* cacheLoader= */ null, /* isAsync= */ false);
     var valid = Set.of(IDLE, REQUIRED, PROCESSING_TO_IDLE, PROCESSING_TO_REQUIRED);
     @SuppressWarnings("UnnecessaryLocalVariable")
     var invalid = IntStream.generate(ThreadLocalRandom.current()::nextInt).boxed()
@@ -1568,14 +1567,13 @@ final class BoundedLocalCacheTest {
   @Test
   void rescheduleCleanUpIfIncomplete_notScheduled_notRequired() {
     Pacer pacer = Mockito.mock();
-    var cache = new BoundedLocalCache<>(
+    var cache = spyCache(
         Caffeine.newBuilder().executor(Runnable::run),
-        /* cacheLoader= */ null, /* isAsync= */ false) {
-      @Override protected Pacer pacer() {
-        drainStatus = IDLE;
-        return pacer;
-      }
-    };
+        /* cacheLoader= */ null, /* isAsync= */ false);
+    when(cache.pacer()).thenAnswer(invocation -> {
+      cache.drainStatus = IDLE;
+      return pacer;
+    });
     cache.drainStatus = REQUIRED;
     cache.rescheduleCleanUpIfIncomplete();
 
@@ -1586,13 +1584,10 @@ final class BoundedLocalCacheTest {
   @Test
   void rescheduleCleanUpIfIncomplete_notScheduled_isScheduled() {
     Pacer pacer = Mockito.mock();
-    var cache = new BoundedLocalCache<>(
+    var cache = spyCache(
         Caffeine.newBuilder().executor(Runnable::run),
-        /* cacheLoader= */ null, /* isAsync= */ false) {
-      @Override protected Pacer pacer() {
-        return pacer;
-      }
-    };
+        /* cacheLoader= */ null, /* isAsync= */ false);
+    when(cache.pacer()).thenReturn(pacer);
     cache.drainStatus = REQUIRED;
     when(pacer.isScheduled()).thenReturn(false, true);
     cache.rescheduleCleanUpIfIncomplete();
@@ -1716,11 +1711,12 @@ final class BoundedLocalCacheTest {
 
     var drained = new AtomicBoolean();
     var consumer = new Thread(() -> {
-      cache.evictionLock.lock();
+      var lock = cache.evictionLock;
+      lock.lock();
       try {
         cache.drainWriteBuffer();
       } finally {
-        cache.evictionLock.unlock();
+        lock.unlock();
       }
       drained.set(true);
     });
@@ -1741,12 +1737,8 @@ final class BoundedLocalCacheTest {
   @Test @CheckMaxLogLevel(ERROR)
   void afterWrite_exception() {
     var expected = new RuntimeException();
-    var cache = new BoundedLocalCache<>(
-        Caffeine.newBuilder(), /* cacheLoader= */ null, /* isAsync= */ false) {
-      @Override void maintenance(@Nullable Runnable task) {
-        throw expected;
-      }
-    };
+    var cache = spyCache(Caffeine.newBuilder(), /* cacheLoader= */ null, /* isAsync= */ false);
+    Mockito.doThrow(expected).when(cache).maintenance(any());
 
     Runnable pendingTask = () -> {};
     for (int i = 0; i < WRITE_BUFFER_MAX; i++) {
@@ -1766,12 +1758,8 @@ final class BoundedLocalCacheTest {
   @Test @CheckMaxLogLevel(ERROR)
   void afterWrite_drainThrows_runsInlineTask() {
     // A drain that throws (e.g. a broken key hashCode) must not drop the writer's assisting task.
-    var cache = new BoundedLocalCache<>(
-        Caffeine.newBuilder(), /* cacheLoader= */ null, /* isAsync= */ false) {
-      @Override void drainReadBuffer() {
-        throw new IllegalStateException();
-      }
-    };
+    var cache = spyCache(Caffeine.newBuilder(), /* cacheLoader= */ null, /* isAsync= */ false);
+    Mockito.doThrow(new IllegalStateException()).when(cache).drainReadBuffer();
     cache.drainStatus = PROCESSING_TO_IDLE;
 
     Runnable pendingTask = () -> {};
@@ -2221,11 +2209,12 @@ final class BoundedLocalCacheTest {
   void overflow_add_many(BoundedLocalCache<Int, Int> cache, CacheContext context) {
     long actualWeight = cache.weightedSize();
     cache.setWeightedSize(BoundedLocalCache.MAXIMUM_CAPACITY);
-    cache.evictionLock.lock();
+    var lock = cache.evictionLock;
+    lock.lock();
     try {
       cache.putAll(context.absent());
     } finally {
-      cache.evictionLock.unlock();
+      lock.unlock();
     }
     cache.cleanUp();
 
@@ -2269,11 +2258,12 @@ final class BoundedLocalCacheTest {
   void overflow_update_many(BoundedLocalCache<Int, Int> cache, CacheContext context) {
     var updated = Maps.toMap(context.firstMiddleLastKeys(), key -> Int.MAX_VALUE);
     cache.setWeightedSize(BoundedLocalCache.MAXIMUM_CAPACITY);
-    cache.evictionLock.lock();
+    var lock = cache.evictionLock;
+    lock.lock();
     try {
       cache.putAll(updated);
     } finally {
-      cache.evictionLock.unlock();
+      lock.unlock();
     }
     cache.cleanUp();
 
@@ -2300,7 +2290,8 @@ final class BoundedLocalCacheTest {
     assertThat(oldValue).isNull();
 
     var removed = new AtomicBoolean();
-    cache.evictionLock.lock();
+    var lock = cache.evictionLock;
+    lock.lock();
     try {
       var lookupKey = cache.nodeFactory.newLookupKey(oldEntry.getKey());
       var node = requireNonNull(cache.data.get(lookupKey));
@@ -2327,7 +2318,7 @@ final class BoundedLocalCacheTest {
       assertThat(context).removalNotifications().withCause(EXPLICIT)
           .contains(oldEntry).exclusively();
     } finally {
-      cache.evictionLock.unlock();
+      lock.unlock();
     }
   }
 
@@ -2560,7 +2551,8 @@ final class BoundedLocalCacheTest {
   @CacheSpec(compute = Compute.SYNC, population = Population.FULL,
       maximumSize = Maximum.FULL, weigher = CacheWeigher.DISABLED)
   void evict_retired_candidate(BoundedLocalCache<Int, Int> cache, CacheContext context) {
-    cache.evictionLock.lock();
+    var lock = cache.evictionLock;
+    lock.lock();
     try {
       var expected = cache.accessOrderWindowDeque().getFirst();
       var key = requireNonNull(expected.getKey());
@@ -2580,7 +2572,7 @@ final class BoundedLocalCacheTest {
       assertThat(expected.isDead()).isTrue();
       await().untilAsserted(() -> assertThat(cache).hasSize(cache.maximum()));
     } finally {
-      cache.evictionLock.unlock();
+      lock.unlock();
     }
   }
 
@@ -2588,7 +2580,8 @@ final class BoundedLocalCacheTest {
   @CacheSpec(compute = Compute.SYNC, population = Population.FULL,
       maximumSize = Maximum.FULL, weigher = CacheWeigher.DISABLED)
   void evict_retired_victim(BoundedLocalCache<Int, Int> cache, CacheContext context) {
-    cache.evictionLock.lock();
+    var lock = cache.evictionLock;
+    lock.lock();
     try {
       var expected = cache.accessOrderProbationDeque().getFirst();
       var key = requireNonNull(expected.getKey());
@@ -2607,7 +2600,7 @@ final class BoundedLocalCacheTest {
       assertThat(expected.isDead()).isTrue();
       await().untilAsserted(() -> assertThat(cache).hasSize(cache.maximum()));
     } finally {
-      cache.evictionLock.unlock();
+      lock.unlock();
     }
   }
 
@@ -2618,7 +2611,8 @@ final class BoundedLocalCacheTest {
     // The climber attributes a hit to the region that earned it: onAccess captures the node's
     // membership before reorderProbation can promote it, so the promoting access counts toward
     // the probation sample and only the next access counts as a protected hit.
-    cache.evictionLock.lock();
+    var lock = cache.evictionLock;
+    lock.lock();
     try {
       var node = cache.accessOrderProbationDeque().getFirst();
       cache.climber().resetSample();
@@ -2632,7 +2626,7 @@ final class BoundedLocalCacheTest {
       assertThat(cache.climber().sample.probationHits).isEqualTo(1);
       assertThat(cache.climber().sample.hits).isEqualTo(2);
     } finally {
-      cache.evictionLock.unlock();
+      lock.unlock();
     }
   }
 
@@ -2642,7 +2636,8 @@ final class BoundedLocalCacheTest {
   void reorderProbation_staleAccess(BoundedLocalCache<Int, Int> cache) {
     // A node that is not in the probation deque (e.g., in the window deque) should be ignored
     // by reorderProbation, leaving the probation deque unchanged.
-    cache.evictionLock.lock();
+    var lock = cache.evictionLock;
+    lock.lock();
     try {
       var windowNode = cache.accessOrderWindowDeque().getFirst();
       var probationBefore = cache.accessOrderProbationDeque().stream()
@@ -2654,7 +2649,7 @@ final class BoundedLocalCacheTest {
           .map(node -> requireNonNull(node.getKey())).collect(toImmutableList());
       assertThat(probationAfter).containsExactlyElementsIn(probationBefore).inOrder();
     } finally {
-      cache.evictionLock.unlock();
+      lock.unlock();
     }
   }
 
@@ -3426,50 +3421,21 @@ final class BoundedLocalCacheTest {
   @Test
   void demoteFromMain_absent() {
     var cache = new BoundedLocalCache<>(
-        Caffeine.newBuilder(), /* cacheLoader= */ null, /* isAsync= */ false) {
-      long mainProtectedWeightedSize = 1000;
-
-      @Override protected long mainProtectedMaximum() {
-        return 100;
-      }
-      @Override protected long mainProtectedWeightedSize() {
-        return mainProtectedWeightedSize;
-      }
-      @Override protected AccessOrderDeque<Node<Object, Object>> accessOrderProtectedDeque() {
-        return new AccessOrderDeque<>();
-      }
-      @Override protected void setMainProtectedWeightedSize(long weightedSize) {
-        this.mainProtectedWeightedSize = weightedSize;
-      }
-    };
+        Caffeine.newBuilder().maximumSize(100), /* cacheLoader= */ null, /* isAsync= */ false);
+    cache.mainProtectedMaximum = 100;
+    cache.mainProtectedWeightedSize = 1000;
     cache.demoteFromMainProtected();
     assertThat(cache.mainProtectedWeightedSize).isEqualTo(1000);
   }
 
   @Test
   void demoteFromMain_threshold() {
-    var accessOrderProbationDeque = new AccessOrderDeque<Node<Object, Object>>();
-    var accessOrderProtectedDeque = new AccessOrderDeque<Node<Object, Object>>();
     var cache = new BoundedLocalCache<>(
-        Caffeine.newBuilder(), /* cacheLoader= */ null, /* isAsync= */ false) {
-      long mainProtectedWeightedSize = 100_000;
-
-      @Override protected long mainProtectedMaximum() {
-        return 1;
-      }
-      @Override protected long mainProtectedWeightedSize() {
-        return mainProtectedWeightedSize;
-      }
-      @Override protected AccessOrderDeque<Node<Object, Object>> accessOrderProbationDeque() {
-        return accessOrderProbationDeque;
-      }
-      @Override protected AccessOrderDeque<Node<Object, Object>> accessOrderProtectedDeque() {
-        return accessOrderProtectedDeque;
-      }
-      @Override protected void setMainProtectedWeightedSize(long weightedSize) {
-        this.mainProtectedWeightedSize = weightedSize;
-      }
-    };
+        Caffeine.newBuilder().maximumSize(100), /* cacheLoader= */ null, /* isAsync= */ false);
+    var accessOrderProbationDeque = cache.accessOrderProbationDeque();
+    var accessOrderProtectedDeque = cache.accessOrderProtectedDeque();
+    cache.mainProtectedMaximum = 1;
+    cache.mainProtectedWeightedSize = 100_000;
 
     for (int i = 0; i < 10 * QUEUE_TRANSFER_THRESHOLD; i++) {
       assertThat(accessOrderProtectedDeque.add(new PSMS<>())).isTrue();
@@ -3618,8 +3584,10 @@ final class BoundedLocalCacheTest {
     result = buffer.offer(dummy);
     assertThat(result).isEqualTo(Buffer.FULL);
 
-    var refreshed = cache.afterRead(dummy, /* now= */ 0, /* recordHit= */ true);
-    assertThat(refreshed).isNull();
+    cache.afterRead(dummy);
+    if (cache.refreshAfterWrite()) {
+      assertThat(cache.refreshIfNeeded(dummy, /* now= */ 0)).isNull();
+    }
 
     result = buffer.offer(dummy);
     assertThat(result).isEqualTo(Buffer.SUCCESS);
@@ -3710,6 +3678,7 @@ final class BoundedLocalCacheTest {
     // the maintenance thread writes these, so at every 8-byte alignment no other field may share
     // their 128-byte line (Apple silicon, x86's adjacent-line prefetch); only JDK 15 and later
     // can place a subclass's field in a gap beside them
+    var drainField = "drainStatus";
     var evictionFields = Set.of("maximum", "weightedSize", "windowMaximum",
         "windowWeightedSize", "mainProtectedMaximum", "mainProtectedWeightedSize");
     var layout = ClassLayout.parseClass(cache.getClass());
@@ -3717,18 +3686,42 @@ final class BoundedLocalCacheTest {
     // the cache holds the fields itself, as the collector chooses what lies beside another object
     assertThat(layout.fields().stream().map(FieldLayout::name))
         .containsAtLeastElementsIn(evictionFields);
+    var drainLayout = layout.fields().stream()
+        .filter(field -> drainField.equals(field.name()))
+        .findFirst()
+        .orElseThrow();
+    for (var field : layout.fields()) {
+      if (!drainField.equals(field.name()) && !field.name().matches("p\\d+")) {
+        assertWithMessage("%s distance from drainStatus@%s to %s@%s",
+            cache.getClass().getSimpleName(), drainLayout.offset(), field.name(), field.offset())
+            .that(Math.abs(field.offset() - drainLayout.offset()))
+            .isAtLeast(128L);
+      }
+    }
 
     for (long address = 0; address < 128; address += 8) {
+      var drainLines = new TreeSet<Long>();
       var evictionLines = new TreeSet<Long>();
       var otherLines = new TreeSet<Long>();
       for (var field : layout.fields()) {
-        long line = (address + field.offset()) / 128;
-        if (evictionFields.contains(field.name())) {
-          evictionLines.add(line);
-        } else if (!field.name().matches("p\\d+")) {
-          otherLines.add(line);
+        long firstLine = (address + field.offset()) / 128;
+        long lastLine = (address + field.offset() + field.size() - 1) / 128;
+        for (long line = firstLine; line <= lastLine; line++) {
+          if (drainField.equals(field.name())) {
+            drainLines.add(line);
+          } else if (evictionFields.contains(field.name())) {
+            evictionLines.add(line);
+          } else if (!field.name().matches("p\\d+")) {
+            otherLines.add(line);
+          }
         }
       }
+      assertWithMessage("%s drainStatus at %s bytes into a line",
+          cache.getClass().getSimpleName(), address)
+          .that(Sets.intersection(drainLines, evictionLines)).isEmpty();
+      assertWithMessage("%s drainStatus at %s bytes into a line",
+          cache.getClass().getSimpleName(), address)
+          .that(Sets.intersection(drainLines, otherLines)).isEmpty();
       assertWithMessage("%s at %s bytes into a line", cache.getClass().getSimpleName(), address)
           .that(Sets.intersection(evictionLines, otherLines)).isEmpty();
     }
@@ -4846,7 +4839,8 @@ final class BoundedLocalCacheTest {
     // a transiently negative policyWeight inflates the transfer quota, so the caps over-shift
     // beyond the command and the remainder is carried over. The caps are policy targets that
     // the controller coerces back. A skip, quota clamp, or counter clamp must fail here first.
-    cache.evictionLock.lock();
+    var lock = cache.evictionLock;
+    lock.lock();
     try {
       var node = cache.accessOrderProbationDeque().getFirst();
       node.setPolicyWeight(-3);
@@ -4871,7 +4865,7 @@ final class BoundedLocalCacheTest {
       assertThat(cache.evictFromWindow()).isNotNull();
       cache.climber().carryOver(0);
     } finally {
-      cache.evictionLock.unlock();
+      lock.unlock();
     }
   }
 
@@ -4885,7 +4879,8 @@ final class BoundedLocalCacheTest {
   void adapt_decreaseWindow_negativeTransientOvershootTolerated(BoundedLocalCache<Int, Int> cache) {
     // The decrease-side mirror of the tolerated over-shift: the commanded shrink nets a grow
     // and carries the inflated remainder, coerced back by subsequent samples.
-    cache.evictionLock.lock();
+    var lock = cache.evictionLock;
+    lock.lock();
     try {
       // a 10-weight entry cannot fit the 1% window, so plant the transient's deque state
       var node = cache.accessOrderProbationDeque().getFirst();
@@ -4911,7 +4906,7 @@ final class BoundedLocalCacheTest {
       cache.setWindowWeightedSize(cache.windowWeightedSize() - 3);
       cache.climber().carryOver(0);
     } finally {
-      cache.evictionLock.unlock();
+      lock.unlock();
     }
   }
 
@@ -6665,20 +6660,21 @@ final class BoundedLocalCacheTest {
   }
 
   @Test
+  @SuppressWarnings("MockitoDoSetup")
   void frequencySketch_admit_strongKeys() {
-    var builder = Caffeine.newBuilder()
+    @SuppressWarnings("unchecked")
+    var builder = (Caffeine<Int, Int>) (Caffeine<?, ?>) Caffeine.newBuilder()
         .executor(Runnable::run)
         .initialCapacity(100)
         .maximumSize(100);
     var calls = new int[1];
-    var cache = new SSM<>(builder, /* cacheLoader= */ Mockito.mock(), /* isAsync= */ false) {
-      @Override boolean admit(Object candidateKeyRef, Object victimKeyRef) {
-        calls[0]++;
-        assertThat(victimKeyRef).isInstanceOf(Int.class);
-        assertThat(candidateKeyRef).isInstanceOf(Int.class);
-        return super.admit(candidateKeyRef, victimKeyRef);
-      }
-    };
+    var cache = spyCache(builder, /* cacheLoader= */ Mockito.mock(), /* isAsync= */ false);
+    Mockito.doAnswer(invocation -> {
+      calls[0]++;
+      assertThat(invocation.<Object>getArgument(0)).isInstanceOf(Int.class);
+      assertThat(invocation.<Object>getArgument(1)).isInstanceOf(Int.class);
+      return invocation.callRealMethod();
+    }).when(cache).admit(any(), any());
     for (int i = 0; i < 200; i++) {
       assertThat(cache.put(Int.valueOf(i), Int.valueOf(i))).isNull();
     }
@@ -6686,21 +6682,22 @@ final class BoundedLocalCacheTest {
   }
 
   @Test
+  @SuppressWarnings("MockitoDoSetup")
   void frequencySketch_admit_weakKeys() {
-    var builder = Caffeine.newBuilder()
+    @SuppressWarnings("unchecked")
+    var builder = (Caffeine<Int, Int>) (Caffeine<?, ?>) Caffeine.newBuilder()
         .executor(Runnable::run)
         .initialCapacity(100)
         .maximumSize(100)
         .weakKeys();
     var calls = new int[1];
-    var cache = new WSM<>(builder, /* cacheLoader= */ Mockito.mock(), /* isAsync= */ false) {
-      @Override boolean admit(Object candidateKeyRef, Object victimKeyRef) {
-        calls[0]++;
-        assertThat(victimKeyRef).isInstanceOf(InternalReference.class);
-        assertThat(candidateKeyRef).isInstanceOf(InternalReference.class);
-        return super.admit(candidateKeyRef, victimKeyRef);
-      }
-    };
+    var cache = spyCache(builder, /* cacheLoader= */ Mockito.mock(), /* isAsync= */ false);
+    Mockito.doAnswer(invocation -> {
+      calls[0]++;
+      assertThat(invocation.<Object>getArgument(0)).isInstanceOf(InternalReference.class);
+      assertThat(invocation.<Object>getArgument(1)).isInstanceOf(InternalReference.class);
+      return invocation.callRealMethod();
+    }).when(cache).admit(any(), any());
     for (int i = 0; i < 200; i++) {
       assertThat(cache.put(Int.valueOf(i), Int.valueOf(i))).isNull();
     }
@@ -7865,7 +7862,8 @@ final class BoundedLocalCacheTest {
     }).when(stats).recordHits(1);
 
     // Ensure that the refresh operation was skipped
-    cache.evictionLock.lock();
+    var lock = cache.evictionLock;
+    lock.lock();
     try {
       context.ticker().advance(Duration.ofMinutes(10));
       var value = cache.getIfPresent(context.absentKey(), /* recordStats= */ true);
@@ -7874,7 +7872,7 @@ final class BoundedLocalCacheTest {
       assertThat(refreshEntry.get()).isNull();
       assertThat(errors).isEmpty();
     } finally {
-      cache.evictionLock.unlock();
+      lock.unlock();
     }
   }
 
@@ -8892,121 +8890,6 @@ final class BoundedLocalCacheTest {
   }
 
   @Test
-  void cacheFactory_null() {
-    assertThrows(NullPointerException.class, () -> LocalCacheFactory.loadFactory(nullString()));
-  }
-
-  @Test
-  void cacheFactory_classNotFound() {
-    var expected = assertThrows(IllegalStateException.class, () ->
-        LocalCacheFactory.loadFactory(""));
-    assertThat(expected).hasCauseThat().isInstanceOf(ClassNotFoundException.class);
-  }
-
-  @Test
-  void cacheFactory_noSuchMethod() {
-    var expected = assertThrows(IllegalStateException.class, () ->
-        LocalCacheFactory.loadFactory("BoundedLocalCacheTest$BadLocalCacheFactory"));
-    assertThat(expected).hasCauseThat().isInstanceOf(NoSuchMethodException.class);
-  }
-
-  @Test
-  void cacheFactory_brokenConstructor() {
-    var builder = Caffeine.newBuilder();
-    var factory = LocalCacheFactory.loadFactory("BoundedLocalCacheTest$BadBoundedLocalCache");
-    assertThrows(IllegalStateException.class, () -> factory.newInstance(builder,
-        /* cacheLoader= */ null, /* isAsync= */ false));
-  }
-
-  @Nested @Isolated
-  final class IsolatedCacheFactoryTest {
-
-    @Test
-    void cacheFactory_exception() throws Throwable {
-      try {
-        LocalCacheFactory factory = Mockito.mock();
-        LocalCacheFactory.FACTORIES.put("WS", factory);
-
-        when(factory.newInstance(any(), any(), anyBoolean())).thenThrow(IOException.class);
-        Caffeine<Object, Object> builder = Caffeine.newBuilder().weakKeys();
-        var expected = assertThrows(IllegalStateException.class, () ->
-            LocalCacheFactory.newBoundedLocalCache(builder,
-                /* cacheLoader= */ null, /* isAsync= */ false));
-        assertThat(expected).hasCauseThat().isInstanceOf(IOException.class);
-      } finally {
-        LocalCacheFactory.FACTORIES.clear();
-      }
-    }
-
-    @Test
-    void cacheFactory_error() throws Throwable {
-      try {
-        LocalCacheFactory factory = Mockito.mock();
-        LocalCacheFactory.FACTORIES.put("WS", factory);
-
-        Caffeine<Object, Object> builder = Caffeine.newBuilder().weakKeys();
-        when(factory.newInstance(any(), any(), anyBoolean())).thenThrow(Error.class);
-        assertThrows(Error.class, () -> LocalCacheFactory.newBoundedLocalCache(
-            builder, /* cacheLoader= */ null, /* isAsync= */ false));
-      } finally {
-        LocalCacheFactory.FACTORIES.clear();
-      }
-    }
-  }
-
-  @Test
-  void cacheFactory_noStaticFactory() throws Throwable {
-    var factory = LocalCacheFactory.loadFactory("BoundedLocalCacheTest$CustomBoundedLocalCache");
-    assertThat(factory).isInstanceOf(MethodHandleBasedFactory.class);
-    var cache = factory.newInstance(Caffeine.newBuilder(),
-        /* cacheLoader= */ null, /* isAsync= */ false);
-    assertThat(cache).isInstanceOf(CustomBoundedLocalCache.class);
-  }
-
-  @ParameterizedTest
-  @CacheSpec(population = Population.EMPTY)
-  void cacheFactory_loadFactory(
-      BoundedLocalCache<Int, Int> cache, CacheContext context) throws Throwable {
-    var factory1 = LocalCacheFactory.loadFactory(cache.getClass().getSimpleName());
-    var other = factory1.newInstance(context.caffeine(),
-        /* cacheLoader= */ null, context.isAsync());
-    assertThat(other.getClass()).isEqualTo(cache.getClass());
-    assertThat(LocalCacheFactory.FACTORIES).containsEntry(
-        cache.getClass().getSimpleName(), factory1);
-
-    var factory2 = LocalCacheFactory.loadFactory(cache.getClass().getSimpleName());
-    assertThat(factory2).isSameInstanceAs(factory1);
-  }
-
-  @ParameterizedTest
-  @CacheSpec(population = Population.EMPTY)
-  void cacheFactory_byMethodHandle(
-      BoundedLocalCache<Int, Int> cache, CacheContext context) throws Throwable {
-    var methodHandleFactory = new MethodHandleBasedFactory(cache.getClass());
-    var staticFactory = LocalCacheFactory.loadFactory(cache.getClass().getSimpleName());
-    assertThat(methodHandleFactory).isNotSameInstanceAs(staticFactory);
-
-    var c1 = methodHandleFactory.newInstance(
-        context.caffeine(), /* cacheLoader= */ null, context.isAsync());
-    var c2 = staticFactory.newInstance(
-        context.caffeine(), /* cacheLoader= */ null, context.isAsync());
-    assertThat(c1.getClass()).isEqualTo(c2.getClass());
-  }
-
-  @Test
-  void cacheFactory_sizeAndWeight() {
-    // a size and a weight bound share the cache type, as only their node layouts differ
-    var sized = Caffeine.newBuilder().maximumSize(10);
-    var weighted = Caffeine.newBuilder()
-        .maximumWeight(10).weigher((Int key, Int value) -> value.intValue());
-    var bySize = LocalCacheFactory.newBoundedLocalCache(
-        sized, /* cacheLoader= */ null, /* isAsync= */ false);
-    var byWeight = LocalCacheFactory.newBoundedLocalCache(
-        weighted, /* cacheLoader= */ null, /* isAsync= */ false);
-    assertThat(byWeight.getClass()).isEqualTo(bySize.getClass());
-  }
-
-  @Test
   void nodeFactory_null() {
     assertThrows(NullPointerException.class, () -> NodeFactory.loadFactory(nullString()));
   }
@@ -9057,8 +8940,9 @@ final class BoundedLocalCacheTest {
 
   @Test
   void cache_unsupported() {
-    BoundedLocalCache<Object, Object> cache = Mockito.mock(CALLS_REAL_METHODS);
-    var type = UnsupportedOperationException.class;
+    var cache = new BoundedLocalCache<>(Caffeine.newBuilder(),
+        /* cacheLoader= */ null, /* isAsync= */ false);
+    var type = AssertionError.class;
 
     assertThrows(type, cache::accessOrderWindowDeque);
     assertThrows(type, cache::accessOrderProbationDeque);
@@ -9350,32 +9234,13 @@ final class BoundedLocalCacheTest {
     return (BoundedLocalCache<K, CompletableFuture<V>>) localCache.cache();
   }
 
-  private static final class CustomBoundedLocalCache<K, V> extends BoundedLocalCache<K, V> {
-    @SuppressWarnings({"unchecked", "UnusedMethod"})
-    CustomBoundedLocalCache(Caffeine<K, V> builder,
-        AsyncCacheLoader<? super K, V> cacheLoader, boolean async) {
-      super(builder, (AsyncCacheLoader<K, V>) cacheLoader, async);
-    }
-  }
-
-  @SuppressWarnings("unused")
-  private static final class BadBoundedLocalCache<K, V> extends BoundedLocalCache<K, V> {
-    static final LocalCacheFactory FACTORY = BadBoundedLocalCache::new;
-
-    @SuppressWarnings("unchecked")
-    BadBoundedLocalCache(Caffeine<K, V> builder,
-        @Nullable AsyncCacheLoader<? super K, V> cacheLoader, boolean async) {
-      super(builder, (AsyncCacheLoader<K, V>) cacheLoader, async);
-      throw new IllegalStateException();
-    }
-  }
-
-  @SuppressWarnings("unused")
-  private static final class BadLocalCacheFactory implements LocalCacheFactory {
-    @Override public <K, V> BoundedLocalCache<K, V> newInstance(Caffeine<K, V> builder,
-        @Nullable AsyncCacheLoader<? super K, V> cacheLoader, boolean async) {
-      throw new IllegalStateException();
-    }
+  private static <K, V> BoundedLocalCache<K, V> spyCache(
+      Caffeine<K, V> builder,
+      @Nullable AsyncCacheLoader<? super K, V> cacheLoader,
+      boolean isAsync) {
+    return Mockito.mock(Mockito.withSettings()
+        .useConstructor(builder, cacheLoader, isAsync)
+        .defaultAnswer(CALLS_REAL_METHODS));
   }
 
   @NullUnmarked

@@ -140,7 +140,7 @@ Build validation experiments verify cache relocatability.
 ## Source Sets
 
 Beyond standard `main`/`test`, the build uses custom source sets:
-- `javaPoet` — code generators (must compile before `generateNodes`/`generateLocalCaches`)
+- `javaPoet` — code generators (must compile before `generateNodes`)
 - `codeGen` — generated output (compiled after generation, included in main jar)
 - `frayTest`, `fuzzTest`, `lincheckTest`, etc. — specialized test suites
 

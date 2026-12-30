@@ -8,6 +8,15 @@
   "fields":[{"name":"readCounter"}]
 },
 {
+  "name":"com.github.benmanes.caffeine.cache.BLCHeader$ColdReadMostlyHeader",
+  "fields":[
+    {"name":"expiresAfterAccessNanos"},
+    {"name":"expiresAfterWriteNanos"},
+    {"name":"refreshAfterWriteNanos"},
+    {"name":"refreshes"}
+  ]
+},
+{
   "name":"com.github.benmanes.caffeine.cache.BLCHeader$DrainStatusRef",
   "fields":[{"name":"drainStatus"}]
 },
@@ -25,7 +34,7 @@
 },
 {
   "name":"com.github.benmanes.caffeine.cache.BoundedLocalCache",
-  "fields":[{"name":"refreshes"}]
+  "fields":[{"name":"maximum"}, {"name":"weightedSize"}]
 },
 {
   "name":"com.github.benmanes.caffeine.cache.PS",
@@ -34,10 +43,6 @@
 {
   "name":"com.github.benmanes.caffeine.cache.PSMS",
   "methods":[{"name":"<init>","parameterTypes":[] }]
-},
-{
-  "name":"com.github.benmanes.caffeine.cache.SSSM",
-  "fields":[{"name":"FACTORY"}]
 },
 {
   "name":"com.github.benmanes.caffeine.cache.StripedBuffer",

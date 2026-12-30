@@ -16,16 +16,17 @@ provide diagnostic evidence. A witness connects a stated library invariant or pe
 to observable behavior under recorded conditions; its result supports only that scope.
 
 Core implementation: `caffeine/src/main/java/com/github/benmanes/caffeine/cache/`
-Generated nodes and local caches: `caffeine/build/generated/sources/`
-Generators (where field declarations and method shapes for evicting caches
+Generated nodes: `caffeine/build/generated/sources/`
+Generators (where field declarations and method shapes for generated node classes
 actually live): `caffeine/src/javaPoet/java/com/github/benmanes/caffeine/cache/`
 
-When auditing a field or method that appears in a generated class
-(`PS.java`, `WSSM.java`, etc.), trace it back to the corresponding
+When auditing a field or method that appears in a generated node class
+(`PS.java`, `FSMS.java`, etc.), trace it back to the corresponding
 `AddX.java` generator before drawing conclusions about its type or
-storage. Sample counters, weight fields, queue links, and many other
-core fields are declared in the generators, not in `BoundedLocalCache`.
-If generation is needed, run `./gradlew :caffeine:generateNodes :caffeine:generateLocalCaches`
+storage. Node key/value references, weight fields, timestamps, and queue links
+are declared in the generators, whereas local cache fields and feature flags
+live directly in `BoundedLocalCache` and `BLCHeader`.
+If generation is needed, run `./gradlew :caffeine:generateNodes`
 in the private tree described in [Proposed changes](../docs/audit-output.md#proposed-changes).
 
 ## Module Map

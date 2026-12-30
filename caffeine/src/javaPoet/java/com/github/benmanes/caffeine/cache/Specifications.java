@@ -61,42 +61,9 @@ public final class Specifications {
   public static final TypeName METHOD_HANDLES = ClassName.get(MethodHandles.class);
   public static final TypeName LOOKUP = ClassName.get(MethodHandles.Lookup.class);
 
-  public static final ClassName LOCAL_CACHE_FACTORY =
-      ClassName.get(PACKAGE_NAME, "LocalCacheFactory");
   public static final ParameterizedTypeName NODE_FACTORY = ParameterizedTypeName.get(
       ClassName.get(PACKAGE_NAME, "NodeFactory"), kTypeVar, vTypeVar);
-  public static final ClassName BUILDER = ClassName.get(PACKAGE_NAME, "Caffeine");
-  public static final ParameterSpec BUILDER_PARAM = ParameterSpec.builder(
-      ParameterizedTypeName.get(BUILDER, kTypeVar, vTypeVar), "builder").build();
-  public static final ParameterizedTypeName BOUNDED_LOCAL_CACHE = ParameterizedTypeName.get(
-      ClassName.get(PACKAGE_NAME, "BoundedLocalCache"), kTypeVar, vTypeVar);
   public static final TypeName NODE = ParameterizedTypeName.get(nodeType, kTypeVar, vTypeVar);
-
-  public static final ParameterizedTypeName ASYNC_CACHE_LOADER = ParameterizedTypeName.get(
-      ClassName.get(PACKAGE_NAME, "AsyncCacheLoader"), TypeVariableName.get("? super K"), vTypeVar);
-  public static final ParameterSpec ASYNC_CACHE_LOADER_PARAM = ParameterSpec
-      .builder(ASYNC_CACHE_LOADER, "cacheLoader").build();
-
-  public static final TypeName REMOVAL_LISTENER = ParameterizedTypeName.get(
-      ClassName.get(PACKAGE_NAME, "RemovalListener"), kTypeVar, vTypeVar);
-
-  public static final TypeName STATS_COUNTER =
-      ClassName.get(PACKAGE_NAME + ".stats", "StatsCounter");
-  public static final TypeName TICKER = ClassName.get(PACKAGE_NAME, "Ticker");
-  public static final TypeName PACER = ClassName.get(PACKAGE_NAME, "Pacer");
-
-  public static final TypeName ACCESS_ORDER_DEQUE =
-      ParameterizedTypeName.get(ClassName.get(PACKAGE_NAME, "AccessOrderDeque"), NODE);
-  public static final TypeName WRITE_ORDER_DEQUE =
-      ParameterizedTypeName.get(ClassName.get(PACKAGE_NAME, "WriteOrderDeque"), NODE);
-
-  public static final TypeName EXPIRY = ParameterizedTypeName.get(
-      ClassName.get(PACKAGE_NAME, "Expiry"), kTypeVar, vTypeVar);
-  public static final TypeName TIMER_WHEEL = ParameterizedTypeName.get(
-      ClassName.get(PACKAGE_NAME, "TimerWheel"), kTypeVar, vTypeVar);
-
-  public static final TypeName FREQUENCY_SKETCH = ClassName.get(PACKAGE_NAME, "FrequencySketch");
-  public static final TypeName WINDOW_CLIMBER = ClassName.get(PACKAGE_NAME, "WindowClimber");
 
   private Specifications() {}
 }

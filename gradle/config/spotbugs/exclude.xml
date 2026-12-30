@@ -87,7 +87,10 @@
   </Match>
   <Match>
     <Class name="com.github.benmanes.caffeine.cache.BoundedLocalCache"/>
-    <Method name="put"/>
+    <Or>
+      <Method name="featuresFor"/>
+      <Method name="put"/>
+    </Or>
     <Bug pattern="CC_CYCLOMATIC_COMPLEXITY"/>
   </Match>
   <Match>
@@ -230,11 +233,6 @@
     <Class name="com.github.benmanes.caffeine.cache.LocalAsyncCache$AsyncBulkCompleter"/>
     <Method name="fillProxies"/>
     <Bug pattern="RCN_REDUNDANT_NULLCHECK_WOULD_HAVE_BEEN_A_NPE"/>
-  </Match>
-  <Match>
-    <Class name="com.github.benmanes.caffeine.cache.LocalCacheFactory"/>
-    <Method name="newInstance"/>
-    <Bug pattern="THROWS_METHOD_THROWS_CLAUSE_THROWABLE"/>
   </Match>
   <Match>
     <Or>

@@ -45,7 +45,7 @@ public class TimerWheelBenchmark {
   private static final long UPPERBOUND = TimeUnit.DAYS.toNanos(5);
 
   TimerWheel<Int, Int> timerWheel;
-  MockCache cache;
+  TimerWheel.Evictor<Int, Int> cache;
   long[] times;
   Timer timer;
 
@@ -58,7 +58,7 @@ public class TimerWheelBenchmark {
   public void setup() {
     timer = new Timer(0);
     times = new long[SIZE];
-    cache = new MockCache();
+    cache = (node, cause, now) -> true;
     timerWheel = new TimerWheel<>();
     for (int i = 0; i < SIZE; i++) {
       times[i] = ThreadLocalRandom.current().nextLong(UPPERBOUND);
@@ -156,18 +156,5 @@ public class TimerWheelBenchmark {
     @Override public boolean isDead() { return false; }
     @Override public void retire() {}
     @Override public void die() {}
-  }
-
-  static final class MockCache extends BoundedLocalCache<Int, Int> {
-
-    @SuppressWarnings({"rawtypes", "unchecked"})
-    MockCache() {
-      super((Caffeine) Caffeine.newBuilder(), /* cacheLoader= */ null, /* isAsync= */ false);
-    }
-
-    @Override
-    boolean evictEntry(Node<Int, Int> node, RemovalCause cause, long now) {
-      return true;
-    }
   }
 }

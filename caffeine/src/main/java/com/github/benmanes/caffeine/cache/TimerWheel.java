@@ -85,6 +85,12 @@ final class TimerWheel<K, V> implements Iterable<Node<K, V>> {
     }
   }
 
+  /** Callback used by {@link #advance} to evict expired entries. */
+  @FunctionalInterface
+  interface Evictor<K, V> {
+    boolean evictEntry(Node<K, V> node, RemovalCause cause, long now);
+  }
+
   /**
    * Advances the timer and evicts entries that have expired, flushing whole buckets until the
    * {@code limit} number of evictions is reached, and returns the unused budget. When the limit is
@@ -96,7 +102,7 @@ final class TimerWheel<K, V> implements Iterable<Node<K, V>> {
    * @return the unused portion of the eviction budget; zero if the limit was reached
    */
   @CanIgnoreReturnValue
-  public int advance(BoundedLocalCache<K, V> cache, long currentTimeNanos, @Var int limit) {
+  public int advance(Evictor<K, V> cache, long currentTimeNanos, @Var int limit) {
     if (advancing) {
       return limit;
     }
@@ -150,7 +156,7 @@ final class TimerWheel<K, V> implements Iterable<Node<K, V>> {
    * @return the unused portion of the eviction budget; zero if the limit was reached
    */
   @SuppressWarnings("Varifier")
-  int expire(BoundedLocalCache<K, V> cache, int index,
+  int expire(Evictor<K, V> cache, int index,
       long previousTicks, long delta, @Var int limit) {
     Node<K, V>[] timerWheel = wheel[index];
     int mask = timerWheel.length - 1;

@@ -165,8 +165,7 @@ private tree and link them from the group report for triage.
 
 The Caffeine source code is at:
 - Core: caffeine/src/main/java/com/github/benmanes/caffeine/cache/
-- Generated: caffeine/build/generated/sources/ (run `./gradlew :caffeine:generateNodes
-  :caffeine:generateLocalCaches` if empty)
+- Generated: caffeine/build/generated/sources/ (run `./gradlew :caffeine:generateNodes` if empty)
 - Generators: caffeine/src/javaPoet/java/com/github/benmanes/caffeine/cache/
 - Adapters (Group G): guava/src/main/java/com/github/benmanes/caffeine/guava/ and
   jcache/src/main/java/com/github/benmanes/caffeine/jcache/. For G2/G4 the reference

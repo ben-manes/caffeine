@@ -1466,22 +1466,12 @@ lifecycle handling, incomplete READMEs, extreme inputs, and unused configuration
 
 ## Code generation
 
-- `AddFastPath.java` emitting `fastpath()` without `final`.
-- Dropping `WEAK_VALUES` and `SOFT_VALUES` from `Feature.fastPathIncompatible`, which the
-  local-cache generator never passes, and `AddFastPath.execute` recomputing the predicate
-  `applies` evaluated. Output-neutral, with no clarity gain worth the edit; the `Rule` split
-  between `applies` and `execute` is deliberate.
-- Field declarations and method shapes for evicting caches live in the generators, not in
-  `BoundedLocalCache`. Trace a generated field back to its `AddX.java` before drawing a
-  conclusion about its type or storage.
-- Keeping generated class names, or the `FACTORY` field, stable for GraalVM native images. Both are
-  internal and Caffeine ships no native-image metadata, so whoever lists them updates the list when
-  taking a new version, and the release notes announce a rename (#2038).
-- A guard in `LocalCacheFactory.newFactory` for images with stale metadata, where GraalVM (through
-  25.6.5.1) can return the parent class's `FACTORY` and silently drop the size bound. The JVM
-  resolves the right field, so the fix is GraalVM's (oracle/graal#14346). Across all 576 builder
-  configurations run with metadata for the old names, only caches with weak or soft references lost
-  the bound, and the collector still reclaims their entries.
+- Field declarations and method shapes for generated nodes live in the node generators, not in
+  `Node.java`. Trace a generated node field back to its `AddX.java` before drawing a conclusion
+  about its type or storage.
+- Keeping generated node class names stable for GraalVM native images. They are internal and
+  Caffeine ships no native-image metadata, so whoever lists them updates the list when taking a
+  new version, and the release notes announce a rename (#2038).
 
 ---
 

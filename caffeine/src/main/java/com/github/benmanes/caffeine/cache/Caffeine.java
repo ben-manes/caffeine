@@ -309,8 +309,7 @@ public final class Caffeine<K, V> {
   static <K> BoundedLocalCache<K, Boolean> newWeakInterner() {
     var builder = new Caffeine<K, Boolean>().executor(Runnable::run).weakKeys();
     builder.interner = true;
-    return LocalCacheFactory.newBoundedLocalCache(builder,
-        /* cacheLoader= */ null, /* isAsync= */ false);
+    return new BoundedLocalCache<>(builder, /* cacheLoader= */ null, /* isAsync= */ false);
   }
 
   /**

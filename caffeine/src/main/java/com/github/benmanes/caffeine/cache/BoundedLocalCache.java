@@ -90,6 +90,7 @@ import com.github.benmanes.caffeine.cache.Async.AsyncExpiry;
 import com.github.benmanes.caffeine.cache.LinkedDeque.PeekingIterator;
 import com.github.benmanes.caffeine.cache.Policy.CacheEntry;
 import com.github.benmanes.caffeine.cache.References.InternalReference;
+import com.github.benmanes.caffeine.cache.References.LookupKeyReference;
 import com.github.benmanes.caffeine.cache.stats.StatsCounter;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import com.google.errorprone.annotations.Var;
@@ -98,18 +99,17 @@ import com.google.errorprone.annotations.concurrent.GuardedBy;
 /**
  * An in-memory cache implementation that supports full concurrency of retrievals, a high expected
  * concurrency for updates, and multiple ways to bound the cache.
- * <p>
- * This class is abstract and code generated subclasses provide the complete implementation for a
- * particular configuration. This is to ensure that only the fields and execution paths necessary
- * for a given configuration are used.
+ *
+ * <p>This class is final and holds all policy fields directly, gating optional behavior via a
+ * compact feature bitmask to enable monomorphic JIT dispatch without generated subclasses.
  *
  * @author ben.manes@gmail.com (Ben Manes)
  * @param <K> the type of keys maintained by this cache
  * @param <V> the type of mapped values
  */
 @SuppressWarnings({"RedundantSuppression", "ResultOfMethodCallIgnored", "serial", "unused"})
-abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
-    implements LocalCache<K, V> {
+final class BoundedLocalCache<K, V> extends BLCHeader.PadEvictionState<K, V>
+    implements LocalCache<K, V>, TimerWheel.Evictor<K, V> {
 
   /*
    * This class performs a best-effort bounding of a ConcurrentHashMap using a page-replacement
@@ -242,61 +242,120 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
   static final long WARN_AFTER_LOCK_WAIT_NANOS = TimeUnit.SECONDS.toNanos(30);
   /** The number of retries before computing to validate the entry's integrity; pow2 modulus. */
   static final int MAX_PUT_SPIN_WAIT_ATTEMPTS = 1024 - 1;
-  /** The handle for the in-flight refresh operations. */
-  static final VarHandle REFRESHES = fieldVarHandle(MethodHandles.lookup(),
-      "refreshes", VarHandle.class, BoundedLocalCache.class, ConcurrentMap.class);
 
-  final @Nullable RemovalListener<K, V> evictionListener;
-  final @Nullable AsyncCacheLoader<K, V> cacheLoader;
+  static final int FEATURE_IS_RECORDING_STATS = 1 << 0;
+  static final int FEATURE_COLLECT_KEYS = 1 << 1;
+  static final int FEATURE_COLLECT_VALUES = 1 << 2;
+  static final int FEATURE_EVICTS = 1 << 3;
+  static final int FEATURE_EXPIRES_AFTER_ACCESS = 1 << 4;
+  static final int FEATURE_EXPIRES_AFTER_WRITE = 1 << 5;
+  static final int FEATURE_EXPIRES_VARIABLE = 1 << 6;
+  static final int FEATURE_REFRESH_AFTER_WRITE = 1 << 7;
+  static final int FEATURE_FASTPATH = 1 << 8;
+  static final int FEATURE_EXPIRATION_TICKER = 1 << 9;
+  static final int FEATURE_INTERNER = 1 << 10;
+  static final int FEATURE_IS_WEIGHTED = 1 << 11;
+  static final int FEATURE_IS_ASYNC = 1 << 12;
+  static final int FEATURE_EXPIRES_MASK =
+      FEATURE_EXPIRES_AFTER_ACCESS | FEATURE_EXPIRES_AFTER_WRITE | FEATURE_EXPIRES_VARIABLE;
+  static final int FEATURE_EXPIRES_AFTER_READ_MASK =
+      FEATURE_EXPIRES_AFTER_ACCESS | FEATURE_EXPIRES_VARIABLE;
 
-  final MpscGrowableArrayQueue<Runnable> writeBuffer;
-  final ConcurrentHashMap<Object, Node<K, V>> data;
-  final PerformCleanupTask drainBuffersTask;
-  final Consumer<Node<K, V>> accessPolicy;
-  final NodeFactory<K, V> nodeFactory;
-  final ReentrantLock evictionLock;
-  final Weigher<K, V> weigher;
-  final Executor executor;
+  static final VarHandle MAXIMUM =
+      fieldVarHandle(
+          MethodHandles.lookup(), "maximum", VarHandle.class, BoundedLocalCache.class, long.class);
 
-  final boolean expiresAfterRead;
-  final boolean isWeighted;
-  final boolean isAsync;
-  final boolean expires;
+  static final VarHandle WEIGHTED_SIZE =
+      fieldVarHandle(
+          MethodHandles.lookup(),
+          "weightedSize",
+          VarHandle.class,
+          BoundedLocalCache.class,
+          long.class);
 
-  volatile Buffer<Node<K, V>> readBuffer;
-
-  @Nullable Set<K> keySet;
-  @Nullable Collection<V> values;
-  @Nullable Set<Entry<K, V>> entrySet;
-  volatile @Nullable ConcurrentMap<Object, CompletableFuture<?>> refreshes;
+  volatile long maximum;
+  volatile long weightedSize;
+  long windowMaximum;
+  long windowWeightedSize;
+  long mainProtectedMaximum;
+  long mainProtectedWeightedSize;
 
   /** Creates an instance based on the builder's configuration. */
   @SuppressWarnings("GuardedBy")
-  protected BoundedLocalCache(Caffeine<K, V> builder,
-      @Nullable AsyncCacheLoader<K, V> cacheLoader, boolean isAsync) {
-    this.isAsync = isAsync;
-    this.cacheLoader = cacheLoader;
-    executor = builder.getExecutor();
-    isWeighted = builder.isWeighted();
-    evictionLock = new ReentrantLock();
-    weigher = builder.getWeigher(isAsync);
-    drainBuffersTask = new PerformCleanupTask(this);
-    nodeFactory = NodeFactory.newFactory(builder, isAsync);
-    evictionListener = builder.getEvictionListener(isAsync);
-    data = new ConcurrentHashMap<>(builder.getInitialCapacity());
-    expiresAfterRead = builder.expiresAfterAccess() || builder.expiresVariable();
-    writeBuffer = new MpscGrowableArrayQueue<>(WRITE_BUFFER_MIN, WRITE_BUFFER_MAX);
-    if (evicts() || expiresAfterRead) {
-      readBuffer = fastpath() ? Buffer.disabled() : new BoundedBuffer<>();
-    } else {
-      readBuffer = (collectKeys() || collectValues()) ? Buffer.sampled() : Buffer.disabled();
-    }
-    expires = expiresAfterRead || builder.expiresAfterWrite();
-    accessPolicy = node -> onAccess(node, Access.HIT);
+  BoundedLocalCache(
+      Caffeine<K, V> builder, @Nullable AsyncCacheLoader<K, V> cacheLoader, boolean isAsync) {
+    super(builder, cacheLoader, isAsync);
+    boolean evicts = evicts();
 
-    if (evicts()) {
-      setMaximumSize(builder.getMaximum());
+    if (evicts) {
+      long max = Math.min(builder.getMaximum(), MAXIMUM_CAPACITY);
+      long window = max - (long) (PERCENT_MAIN * max);
+      setMaximum(max);
+      setWindowMaximum(window);
+      setMainProtectedMaximum((long) (PERCENT_MAIN_PROTECTED * (max - window)));
+      requireNonNull(climber).resized(max);
+      if (builder.hasInitialCapacity()) {
+        long capacity = Math.min(builder.getMaximum(), builder.getInitialCapacity());
+        requireNonNull(sketch).ensureCapacity(capacity);
+        recordReads();
+      }
     }
+  }
+
+  static int featuresFor(Caffeine<?, ?> builder, boolean isAsync) {
+    boolean evicts = builder.evicts();
+    boolean collectKeys = !builder.isStrongKeys();
+    boolean collectValues = !builder.isStrongValues();
+    boolean expiresVariable = builder.expiresVariable();
+    boolean expiresAfterAccess = builder.expiresAfterAccess() && !expiresVariable;
+    boolean expiresAfterWrite = builder.expiresAfterWrite();
+    boolean refreshAfterWrite = builder.refreshAfterWrite();
+    boolean isRecordingStats = builder.isRecordingStats();
+    boolean fastpath =
+        evicts && !collectKeys && !collectValues && !expiresAfterAccess && !expiresVariable;
+    boolean expirationTicker =
+        expiresAfterAccess || expiresVariable || expiresAfterWrite || refreshAfterWrite;
+    @Var int flags = 0;
+    if (isRecordingStats) {
+      flags |= FEATURE_IS_RECORDING_STATS;
+    }
+    if (collectKeys) {
+      flags |= FEATURE_COLLECT_KEYS;
+    }
+    if (collectValues) {
+      flags |= FEATURE_COLLECT_VALUES;
+    }
+    if (evicts) {
+      flags |= FEATURE_EVICTS;
+    }
+    if (expiresAfterAccess) {
+      flags |= FEATURE_EXPIRES_AFTER_ACCESS;
+    }
+    if (expiresAfterWrite) {
+      flags |= FEATURE_EXPIRES_AFTER_WRITE;
+    }
+    if (expiresVariable) {
+      flags |= FEATURE_EXPIRES_VARIABLE;
+    }
+    if (refreshAfterWrite) {
+      flags |= FEATURE_REFRESH_AFTER_WRITE;
+    }
+    if (fastpath) {
+      flags |= FEATURE_FASTPATH;
+    }
+    if (expirationTicker) {
+      flags |= FEATURE_EXPIRATION_TICKER;
+    }
+    if (builder.interner) {
+      flags |= FEATURE_INTERNER;
+    }
+    if (builder.isWeighted()) {
+      flags |= FEATURE_IS_WEIGHTED;
+    }
+    if (isAsync) {
+      flags |= FEATURE_IS_ASYNC;
+    }
+    return flags;
   }
 
   /** Ensures that the node is alive during the map operation. */
@@ -327,36 +386,44 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
 
   @Override
   public boolean isAsync() {
-    return isAsync;
+    return (features & FEATURE_IS_ASYNC) != 0;
   }
 
   /** Returns if the node's value is currently being computed asynchronously. */
-  final boolean isComputingAsync(@Nullable V value) {
-    return isAsync && !Async.isReady((CompletableFuture<?>) value);
+  boolean isComputingAsync(@Nullable V value) {
+    return isAsync() && !Async.isReady((CompletableFuture<?>) value);
   }
 
   @GuardedBy("evictionLock")
-  protected AccessOrderDeque<Node<K, V>> accessOrderWindowDeque() {
-    throw new UnsupportedOperationException();
+  @SuppressWarnings({"DataFlowIssue", "NullAway"})
+  AccessOrderDeque<Node<K, V>> accessOrderWindowDeque() {
+    assert evicts() || expiresAfterAccess() : "evicts or expiresAfterAccess must be enabled";
+    return accessOrderWindowDeque;
   }
 
   @GuardedBy("evictionLock")
-  protected AccessOrderDeque<Node<K, V>> accessOrderProbationDeque() {
-    throw new UnsupportedOperationException();
+  @SuppressWarnings({"DataFlowIssue", "NullAway"})
+  AccessOrderDeque<Node<K, V>> accessOrderProbationDeque() {
+    assert evicts() : "evicts must be enabled";
+    return accessOrderProbationDeque;
   }
 
   @GuardedBy("evictionLock")
-  protected AccessOrderDeque<Node<K, V>> accessOrderProtectedDeque() {
-    throw new UnsupportedOperationException();
+  @SuppressWarnings({"DataFlowIssue", "NullAway"})
+  AccessOrderDeque<Node<K, V>> accessOrderProtectedDeque() {
+    assert evicts() : "evicts must be enabled";
+    return accessOrderProtectedDeque;
   }
 
   @GuardedBy("evictionLock")
-  protected WriteOrderDeque<Node<K, V>> writeOrderDeque() {
-    throw new UnsupportedOperationException();
+  @SuppressWarnings({"DataFlowIssue", "NullAway"})
+  WriteOrderDeque<Node<K, V>> writeOrderDeque() {
+    assert expiresAfterWrite() : "expiresAfterWrite must be enabled";
+    return writeOrderDeque;
   }
 
   @Override
-  public final Executor executor() {
+  public Executor executor() {
     return executor;
   }
 
@@ -381,16 +448,16 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
 
   @Override
   public Object referenceKey(K key) {
-    return nodeFactory.newLookupKey(key);
+    return lookupKey(key);
   }
 
   @Override
   public boolean isPendingEviction(K key) {
-    Node<K, V> node = data.get(nodeFactory.newLookupKey(key));
+    Node<K, V> node = collectKeys() ? getWeakNode(key) : data.get(key);
     if (node == null) {
       return false;
     }
-    boolean expired = hasExpired(node, expirationTicker().read());
+    boolean expired = hasExpired(node, readExpirationTicker());
     V value = node.getValue();
     return (value == null) || (expired && !isComputingAsync(value));
   }
@@ -399,24 +466,24 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
 
   @Override
   public boolean isRecordingStats() {
-    return false;
+    return (features & FEATURE_IS_RECORDING_STATS) != 0;
   }
 
   @Override
   public StatsCounter statsCounter() {
-    return StatsCounter.disabledStatsCounter();
+    return statsCounter;
   }
 
   @Override
   public Ticker statsTicker() {
-    return Ticker.disabledTicker();
+    return isRecordingStats() ? Ticker.systemTicker() : Ticker.disabledTicker();
   }
 
   /* --------------- Removal Listener Support --------------- */
 
   @Override
   public @Nullable RemovalListener<K, V> removalListener() {
-    return null;
+    return removalListener;
   }
 
   @Override
@@ -465,207 +532,277 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
 
   @Override
   public boolean collectKeys() {
-    return false;
+    return (features & FEATURE_COLLECT_KEYS) != 0;
   }
 
   /** Returns if the values are weak or soft reference garbage collected. */
-  protected boolean collectValues() {
-    return false;
+  boolean collectValues() {
+    return (features & FEATURE_COLLECT_VALUES) != 0;
+  }
+
+  boolean isInterner() {
+    return (features & FEATURE_INTERNER) != 0;
+  }
+
+  @Nullable Node<K, V> getNode(Object key) {
+    return collectKeys() ? getWeakNode(key) : data.get(key);
+  }
+
+  private @Nullable Node<K, V> getWeakNode(Object key) {
+    return isInterner() ? getInternedNode(key) : data.get(new LookupKeyReference<>(key));
+  }
+
+  private @Nullable Node<K, V> getInternedNode(Object key) {
+    return data.get(nodeFactory.newLookupKey(key));
+  }
+
+  Object lookupKey(Object key) {
+    if (!collectKeys()) {
+      return key;
+    }
+    return isInterner() ? nodeFactory.newLookupKey(key) : new LookupKeyReference<>(key);
+  }
+
+  Object referenceKeyForInsertion(K key) {
+    return collectKeys() ? nodeFactory.newReferenceKey(key, keyReferenceQueue()) : key;
   }
 
   @SuppressWarnings({"DataFlowIssue", "NullAway"})
-  protected ReferenceQueue<K> keyReferenceQueue() {
-    return null;
+  ReferenceQueue<K> keyReferenceQueue() {
+    return keyReferenceQueue;
   }
 
   @SuppressWarnings({"DataFlowIssue", "NullAway"})
-  protected ReferenceQueue<V> valueReferenceQueue() {
-    return null;
+  ReferenceQueue<V> valueReferenceQueue() {
+    return valueReferenceQueue;
+  }
+
+  @Nullable ReferenceQueue<V> readValueReferenceQueue() {
+    return collectValues() ? valueReferenceQueue : null;
   }
 
   /* --------------- Expiration Support --------------- */
 
   /** Returns the {@link Pacer} used to schedule the maintenance task. */
-  protected @Nullable Pacer pacer() {
-    return null;
+  @Nullable Pacer pacer() {
+    return pacer;
   }
 
   /** Returns if the cache expires entries by any of its policies. */
-  final boolean expires() {
-    return expires;
+  boolean expires() {
+    return (features & FEATURE_EXPIRES_MASK) != 0;
   }
 
   /** Returns if a read may extend when the entry expires. */
-  final boolean expiresAfterRead() {
-    return expiresAfterRead;
+  boolean expiresAfterRead() {
+    return (features & FEATURE_EXPIRES_AFTER_READ_MASK) != 0;
   }
 
   /** Returns if the cache expires entries after a variable time threshold. */
-  protected boolean expiresVariable() {
-    return false;
+  boolean expiresVariable() {
+    return (features & FEATURE_EXPIRES_VARIABLE) != 0;
   }
 
   /** Returns if the cache expires entries after an access time threshold. */
-  protected boolean expiresAfterAccess() {
-    return false;
+  boolean expiresAfterAccess() {
+    return (features & FEATURE_EXPIRES_AFTER_ACCESS) != 0;
   }
 
   /** Returns how long after the last access to an entry the map will retain that entry. */
-  protected long expiresAfterAccessNanos() {
-    throw new UnsupportedOperationException();
+  long expiresAfterAccessNanos() {
+    assert expiresAfterAccess() : "expiresAfterAccess must be enabled";
+    return (long) EXPIRES_AFTER_ACCESS_NANOS.get(this);
   }
 
   /** Returns how long after the last access to an entry the map will retain that entry. */
-  protected long expiresAfterAccessNanosAcquire() {
-    throw new UnsupportedOperationException();
+  long expiresAfterAccessNanosAcquire() {
+    assert expiresAfterAccess() : "expiresAfterAccess must be enabled";
+    return (long) EXPIRES_AFTER_ACCESS_NANOS.getAcquire(this);
   }
 
-  protected void setExpiresAfterAccessNanos(long expireAfterAccessNanos) {
-    throw new UnsupportedOperationException();
+  void setExpiresAfterAccessNanos(long expireAfterAccessNanos) {
+    assert expiresAfterAccess() : "expiresAfterAccess must be enabled";
+    EXPIRES_AFTER_ACCESS_NANOS.setRelease(this, expireAfterAccessNanos);
   }
 
   /** Returns if the cache expires entries after a write time threshold. */
-  protected boolean expiresAfterWrite() {
-    return false;
+  boolean expiresAfterWrite() {
+    return (features & FEATURE_EXPIRES_AFTER_WRITE) != 0;
   }
 
   /** Returns how long after the last write to an entry the map will retain that entry. */
-  protected long expiresAfterWriteNanos() {
-    throw new UnsupportedOperationException();
+  long expiresAfterWriteNanos() {
+    assert expiresAfterWrite() : "expiresAfterWrite must be enabled";
+    return (long) EXPIRES_AFTER_WRITE_NANOS.get(this);
   }
 
   /** Returns how long after the last write to an entry the map will retain that entry. */
-  protected long expiresAfterWriteNanosAcquire() {
-    throw new UnsupportedOperationException();
+  long expiresAfterWriteNanosAcquire() {
+    assert expiresAfterWrite() : "expiresAfterWrite must be enabled";
+    return (long) EXPIRES_AFTER_WRITE_NANOS.getAcquire(this);
   }
 
-  protected void setExpiresAfterWriteNanos(long expireAfterWriteNanos) {
-    throw new UnsupportedOperationException();
+  void setExpiresAfterWriteNanos(long expireAfterWriteNanos) {
+    assert expiresAfterWrite() : "expiresAfterWrite must be enabled";
+    EXPIRES_AFTER_WRITE_NANOS.setRelease(this, expireAfterWriteNanos);
   }
 
   /** Returns if the cache refreshes entries after a write time threshold. */
-  protected boolean refreshAfterWrite() {
-    return false;
+  boolean refreshAfterWrite() {
+    return (features & FEATURE_REFRESH_AFTER_WRITE) != 0;
   }
 
   /** Returns how long after the last write an entry becomes a candidate for refresh. */
-  protected long refreshAfterWriteNanos() {
-    throw new UnsupportedOperationException();
+  long refreshAfterWriteNanos() {
+    assert refreshAfterWrite() : "refreshAfterWrite must be enabled";
+    return (long) REFRESH_AFTER_WRITE_NANOS.getAcquire(this);
   }
 
-  protected void setRefreshAfterWriteNanos(long refreshAfterWriteNanos) {
-    throw new UnsupportedOperationException();
+  void setRefreshAfterWriteNanos(long refreshAfterWriteNanos) {
+    assert refreshAfterWrite() : "refreshAfterWrite must be enabled";
+    REFRESH_AFTER_WRITE_NANOS.setRelease(this, refreshAfterWriteNanos);
   }
 
   @Override
   @SuppressWarnings({"DataFlowIssue", "NullAway"})
   public Expiry<K, V> expiry() {
-    return null;
+    return expiry;
+  }
+
+  @Nullable Expiry<K, V> readExpiry() {
+    return expiresVariable() ? expiry : null;
   }
 
   /** Returns the {@link Ticker} used by this cache for expiration. */
   public Ticker expirationTicker() {
-    return Ticker.disabledTicker();
+    return expirationTicker;
   }
 
-  protected TimerWheel<K, V> timerWheel() {
-    throw new UnsupportedOperationException();
+  boolean hasExpirationTicker() {
+    return (features & FEATURE_EXPIRATION_TICKER) != 0;
+  }
+
+  long readExpirationTicker() {
+    return hasExpirationTicker() ? expirationTicker.read() : 0L;
+  }
+
+  @SuppressWarnings({"DataFlowIssue", "NullAway"})
+  TimerWheel<K, V> timerWheel() {
+    assert expiresVariable() : "expiresVariable must be enabled";
+    return timerWheel;
   }
 
   /* --------------- Eviction Support --------------- */
 
   /** Returns if the cache evicts entries due to a maximum size or weight threshold. */
-  protected boolean evicts() {
-    return false;
+  boolean evicts() {
+    return (features & FEATURE_EVICTS) != 0;
+  }
+
+  boolean hasConfiguredWeigher() {
+    return (features & FEATURE_IS_WEIGHTED) != 0;
   }
 
   /** Returns if entries may be assigned different weights. */
-  protected boolean isWeighted() {
-    return isWeighted && (weigher != Weigher.singletonWeigher());
+  boolean isWeighted() {
+    return hasConfiguredWeigher() && (weigher != Weigher.singletonWeigher());
   }
 
-  protected FrequencySketch frequencySketch() {
-    throw new UnsupportedOperationException();
+  @SuppressWarnings({"DataFlowIssue", "NullAway"})
+  FrequencySketch frequencySketch() {
+    assert evicts() : "evicts must be enabled";
+    return sketch;
   }
 
   @GuardedBy("evictionLock")
-  protected WindowClimber climber() {
-    throw new UnsupportedOperationException();
-  }
-
-  /** Returns if an access to an entry can skip notifying the eviction policy. */
-  protected boolean fastpath() {
-    return false;
+  @SuppressWarnings({"DataFlowIssue", "NullAway"})
+  WindowClimber climber() {
+    assert evicts() : "evicts must be enabled";
+    return climber;
   }
 
   /** Returns the maximum weighted size. */
-  protected long maximum() {
-    throw new UnsupportedOperationException();
+  long maximum() {
+    assert evicts() : "evicts must be enabled";
+    return (long) MAXIMUM.get(this);
   }
 
   /** Returns the maximum weighted size. */
-  protected long maximumAcquire() {
-    throw new UnsupportedOperationException();
+  long maximumAcquire() {
+    assert evicts() : "evicts must be enabled";
+    return (long) MAXIMUM.getAcquire(this);
   }
 
   /** Returns the maximum weighted size of the window space. */
-  protected long windowMaximum() {
-    throw new UnsupportedOperationException();
+  long windowMaximum() {
+    assert evicts() : "evicts must be enabled";
+    return windowMaximum;
   }
 
   /** Returns the maximum weighted size of the main's protected space. */
-  protected long mainProtectedMaximum() {
-    throw new UnsupportedOperationException();
+  long mainProtectedMaximum() {
+    assert evicts() : "evicts must be enabled";
+    return mainProtectedMaximum;
   }
 
   @GuardedBy("evictionLock")
-  protected void setMaximum(long maximum) {
-    throw new UnsupportedOperationException();
+  void setMaximum(long maximum) {
+    assert evicts() : "evicts must be enabled";
+    MAXIMUM.setRelease(this, maximum);
   }
 
   @GuardedBy("evictionLock")
-  protected void setWindowMaximum(long maximum) {
-    throw new UnsupportedOperationException();
+  void setWindowMaximum(long maximum) {
+    assert evicts() : "evicts must be enabled";
+    this.windowMaximum = maximum;
   }
 
   @GuardedBy("evictionLock")
-  protected void setMainProtectedMaximum(long maximum) {
-    throw new UnsupportedOperationException();
+  void setMainProtectedMaximum(long maximum) {
+    assert evicts() : "evicts must be enabled";
+    this.mainProtectedMaximum = maximum;
   }
 
   /** Returns the combined weight of the values in the cache (may be negative). */
-  protected long weightedSize() {
-    throw new UnsupportedOperationException();
+  long weightedSize() {
+    assert evicts() : "evicts must be enabled";
+    return (long) WEIGHTED_SIZE.get(this);
   }
 
   /** Returns the combined weight of the values in the cache (may be negative). */
-  protected long weightedSizeAcquire() {
-    throw new UnsupportedOperationException();
+  long weightedSizeAcquire() {
+    assert evicts() : "evicts must be enabled";
+    return (long) WEIGHTED_SIZE.getAcquire(this);
   }
 
   /** Returns the uncorrected combined weight of the values in the window space. */
-  protected long windowWeightedSize() {
-    throw new UnsupportedOperationException();
+  long windowWeightedSize() {
+    assert evicts() : "evicts must be enabled";
+    return windowWeightedSize;
   }
 
   /** Returns the uncorrected combined weight of the values in the main's protected space. */
-  protected long mainProtectedWeightedSize() {
-    throw new UnsupportedOperationException();
+  long mainProtectedWeightedSize() {
+    assert evicts() : "evicts must be enabled";
+    return mainProtectedWeightedSize;
   }
 
   @GuardedBy("evictionLock")
-  protected void setWeightedSize(long weightedSize) {
-    throw new UnsupportedOperationException();
+  void setWeightedSize(long weightedSize) {
+    assert evicts() : "evicts must be enabled";
+    WEIGHTED_SIZE.setRelease(this, weightedSize);
   }
 
   @GuardedBy("evictionLock")
-  protected void setWindowWeightedSize(long weightedSize) {
-    throw new UnsupportedOperationException();
+  void setWindowWeightedSize(long weightedSize) {
+    assert evicts() : "evicts must be enabled";
+    this.windowWeightedSize = weightedSize;
   }
 
   @GuardedBy("evictionLock")
-  protected void setMainProtectedWeightedSize(long weightedSize) {
-    throw new UnsupportedOperationException();
+  void setMainProtectedWeightedSize(long weightedSize) {
+    assert evicts() : "evicts must be enabled";
+    this.mainProtectedWeightedSize = weightedSize;
   }
 
   /**
@@ -687,14 +824,13 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     setWindowMaximum(window);
     setMainProtectedMaximum(mainProtected);
 
-    if (climber() != null) {
-      // null during the super constructor's initial sizing; the generated constructor replays this
-      climber().resized(maximum());
+    if (climber != null) {
+      climber.resized(max);
     }
 
-    if ((frequencySketch() != null) && !isWeighted() && (weightedSize() >= (max >>> 1))) {
+    if ((sketch != null) && !isWeighted() && (weightedSize() >= (max >>> 1))) {
       // Lazily initialize when close to the maximum size
-      frequencySketch().ensureCapacity(max);
+      sketch.ensureCapacity(max);
       recordReads();
     }
   }
@@ -708,7 +844,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     long maximum = maximum();
     if (size >= (maximum >>> 1)) {
       if (size > MAXIMUM_CAPACITY) {
-        evictEntries(expirationTicker().read());
+        evictEntries(readExpirationTicker());
       } else {
         // Lazily initialize when close to the maximum
         long capacity = isWeighted() ? data.mappingCount() : maximum;
@@ -966,7 +1102,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
       if ((now - accessTime) < duration) {
         // A ready value keeps the async sentinel until the cache finalizes the entry
         if (isComputingAsync(node.getValue())
-            || (isAsync && ((accessTime - now) > MAXIMUM_EXPIRY))) {
+            || (isAsync() && ((accessTime - now) > MAXIMUM_EXPIRY))) {
           accessOrderDeque.moveToBack(node);
           node = next;
           continue;
@@ -1012,7 +1148,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
         // A ready value keeps the async sentinel until the cache finalizes the entry
         if (stalePosition
             || isComputingAsync(node.getValue())
-            || (isAsync && ((writeTime - now) > MAXIMUM_EXPIRY))) {
+            || (isAsync() && ((writeTime - now) > MAXIMUM_EXPIRY))) {
           writeOrderDeque().moveToBack(node);
           node = next;
           continue;
@@ -1102,9 +1238,10 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
    * @param now the current time, used only if expiring
    * @return if the entry was evicted
    */
+  @Override
   @GuardedBy("evictionLock")
   @SuppressWarnings({"GuardedByChecker", "SynchronizationOnLocalVariableOrMethodParameter"})
-  boolean evictEntry(Node<K, V> node, RemovalCause cause, long now) {
+  public boolean evictEntry(Node<K, V> node, RemovalCause cause, long now) {
     K key = node.getKey();
     var ctx = new EvictContext<V>();
     var keyReference = node.getKeyReference();
@@ -1339,20 +1476,12 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
    * Performs the post-processing work required after a read.
    *
    * @param node the entry in the page replacement policy
-   * @param now the current time, in nanoseconds
-   * @param recordHit if the hit count should be incremented
-   * @return the refreshed value if immediately loaded, else null
    */
-  @Nullable V afterRead(Node<K, V> node, long now, boolean recordHit) {
-    if (recordHit) {
-      statsCounter().recordHits(1);
-    }
-
+  void afterRead(Node<K, V> node) {
     boolean delayable = (readBuffer.offer(node) != Buffer.FULL);
     if (shouldDrainBuffers(delayable)) {
       scheduleDrainBuffers();
     }
-    return refreshAfterWrite() ? refreshIfNeeded(node, now) : null;
   }
 
   /** Enables the read buffer (disabled if fastpath until the frequency sketch is initialized). */
@@ -1370,6 +1499,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
    * @param now the current time, in nanoseconds
    * @return the refreshed value if immediately loaded, else null
    */
+  @CanIgnoreReturnValue
   @Nullable V refreshIfNeeded(Node<K, V> node, long now) {
     long writeTime = node.getWriteTime();
     return ((now - writeTime) > refreshAfterWriteNanos()) ? tryRefresh(node, writeTime) : null;
@@ -1401,7 +1531,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
           }
           // no-op if the future's completion state was modified (e.g. obtrude methods)
           @SuppressWarnings("unchecked")
-          V value = isAsync ? Async.getIfReady((CompletableFuture<V>) oldValue) : oldValue;
+          V value = isAsync() ? Async.getIfReady((CompletableFuture<V>) oldValue) : oldValue;
           reloading[0] = value;
           return (value == null) ? null : pending;
         });
@@ -1438,7 +1568,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
         }
 
         @SuppressWarnings("unchecked")
-        V value = (isAsync && (newValue != null)) ? (V) refreshFuture : newValue;
+        V value = (isAsync() && (newValue != null)) ? (V) refreshFuture : newValue;
         @Nullable RemovalCause[] cause = new RemovalCause[1];
         var hints = new RemapHints();
         hints.quietly = true;
@@ -1468,15 +1598,15 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
             // same-instance reload is not a value change, so it is not notified. When a successor
             // refresh owns the registration, leave it intact so this by-key discard cannot steal
             // its token.
-            boolean sameInstance = (currentValue == value)
-                || (isAsync && (newValue == Async.getIfReady((CompletableFuture<?>) currentValue)));
+            boolean sameInstance = (currentValue == value) || (isAsync()
+                && (newValue == Async.getIfReady((CompletableFuture<?>) currentValue)));
             if ((value != null) && !sameInstance) {
               cause[0] = RemovalCause.REPLACED;
             }
             hints.preserveTimestamps = true;
             hints.preserveRefresh = !owned;
             return currentValue;
-          }, expiry(), /* recordLoad= */ false, hints);
+          }, readExpiry(), /* recordLoad= */ false, hints);
         } catch (Throwable t) {
           logger.log(Level.WARNING, "Exception thrown during refresh", t);
           refreshes.remove(keyReference, refreshFuture);
@@ -1549,11 +1679,12 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
    * @param now the current time, in nanoseconds
    * @return the expiration time
    */
-  long expireAfterRead(Node<K, V> node, K key, V value, Expiry<K, V> expiry, long now) {
+  long expireAfterRead(Node<K, V> node, K key, V value, @Nullable Expiry<K, V> expiry, long now) {
     if (expiresVariable()) {
+      requireNonNull(expiry);
       long variableTime = node.getVariableTime();
       long currentDuration = Math.max(0L, variableTime - now);
-      if (isAsync && (currentDuration > MAXIMUM_EXPIRY)) {
+      if (isAsync() && (currentDuration > MAXIMUM_EXPIRY)) {
         // expireAfterCreate has not yet set the duration after completion
         return variableTime;
       }
@@ -1572,14 +1703,16 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
    * @param expiry the calculator for the expiration time
    * @param now the current time, in nanoseconds
    */
-  void tryExpireAfterRead(Node<K, V> node, K key, V value, Expiry<K, V> expiry, long now) {
+  void tryExpireAfterRead(
+      Node<K, V> node, K key, V value, @Nullable Expiry<K, V> expiry, long now) {
     if (!expiresVariable()) {
       return;
     }
+    requireNonNull(expiry);
 
     long variableTime = node.getVariableTime();
     long currentDuration = Math.max(0L, variableTime - now);
-    if (isAsync && (currentDuration > MAXIMUM_EXPIRY)) {
+    if (isAsync() && (currentDuration > MAXIMUM_EXPIRY)) {
       // expireAfterCreate has not yet set the duration after completion
       return;
     }
@@ -1591,7 +1724,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     if ((extension != 0)
         && ((duration <= tolerance) || (extension < 0) || (extension > tolerance))) {
       VarHandle.loadLoadFence();
-      if ((node.getValue() == value) && ((expirationTicker().read() - variableTime) < 0)) {
+      if ((node.getValue() == value) && ((readExpirationTicker() - variableTime) < 0)) {
         node.casVariableTime(variableTime, expirationTime);
       }
     }
@@ -1619,7 +1752,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
       return;
     }
     long accessTime = node.getAccessTime();
-    if (isAsync && ((accessTime - now) > MAXIMUM_EXPIRY)) {
+    if (isAsync() && ((accessTime - now) > MAXIMUM_EXPIRY)) {
       return;
     }
     long tolerance = EXPIRE_TOLERANCE;
@@ -1664,14 +1797,12 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
 
   /** Returns the expiration time for a duration. */
   long expiresAt(long now, long duration) {
-    return isAsync ? (now + duration) : (now + Math.min(duration, MAXIMUM_EXPIRY));
+    return isAsync() ? (now + duration) : (now + Math.min(duration, MAXIMUM_EXPIRY));
   }
 
   /** Returns the time to record on the entry. */
   long expirationTimeFor(@Nullable V value, long now) {
-    return (expires() || refreshAfterWrite()) && isComputingAsync(value)
-        ? (now + ASYNC_EXPIRY)
-        : now;
+    return (hasExpirationTicker() && isComputingAsync(value)) ? (now + ASYNC_EXPIRY) : now;
   }
 
   /** Returns the time truncated to the write time's granularity. */
@@ -1867,7 +1998,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     if ((pacer != null) && !pacer.isScheduled() && evictionLock.tryLock()) {
       try {
         if ((drainStatusOpaque() == REQUIRED) && !pacer.isScheduled()) {
-          pacer.schedule(executor, drainBuffersTask, expirationTicker().read(), Pacer.TOLERANCE);
+          pacer.schedule(executor, drainBuffersTask, readExpirationTicker(), Pacer.TOLERANCE);
         }
       } finally {
         evictionLock.unlock();
@@ -1899,7 +2030,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
       drainKeyReferences();
       drainValueReferences();
 
-      long now = expirationTicker().read();
+      long now = readExpirationTicker();
       expireEntries(now);
       evictEntries(now);
 
@@ -2128,7 +2259,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
           accessOrderWindowDeque().offerLast(node);
         }
         if (weight > maximum()) {
-          evictEntry(node, RemovalCause.SIZE, expirationTicker().read());
+          evictEntry(node, RemovalCause.SIZE, readExpirationTicker());
         }
       } else if (expiresAfterAccess()) {
         accessOrderWindowDeque().offerLast(node);
@@ -2185,7 +2316,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
         if (node.inWindow()) {
           setWindowWeightedSize(windowWeightedSize() + weightDifference);
           if (node.getPolicyWeight() > maximum()) {
-            evictEntry(node, RemovalCause.SIZE, expirationTicker().read());
+            evictEntry(node, RemovalCause.SIZE, readExpirationTicker());
           } else if (node.getPolicyWeight() <= windowMaximum()) {
             onAccess(node, access);
           } else if (accessOrderWindowDeque().contains(node)) {
@@ -2195,14 +2326,14 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
           if (node.getPolicyWeight() <= maximum()) {
             onAccess(node, access);
           } else {
-            evictEntry(node, RemovalCause.SIZE, expirationTicker().read());
+            evictEntry(node, RemovalCause.SIZE, readExpirationTicker());
           }
         } else {
           setMainProtectedWeightedSize(mainProtectedWeightedSize() + weightDifference);
           if (node.getPolicyWeight() <= maximum()) {
             onAccess(node, access);
           } else {
-            evictEntry(node, RemovalCause.SIZE, expirationTicker().read());
+            evictEntry(node, RemovalCause.SIZE, readExpirationTicker());
           }
         }
 
@@ -2288,7 +2419,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
       }
 
       // Discard all entries, falling back to one-by-one to avoid excessive lock hold times
-      long now = expirationTicker().read();
+      long now = readExpirationTicker();
       int threshold = (WRITE_BUFFER_MAX / 2);
       entries = new ArrayDeque<>(data.values());
       while (writeBuffer.size() < threshold) {
@@ -2376,11 +2507,11 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
   public boolean containsKey(@Nullable Object key) {
     requireNonNull(key);
 
-    Node<K, V> node = data.get(nodeFactory.newLookupKey(key));
+    Node<K, V> node = collectKeys() ? getWeakNode(key) : data.get(key);
     if (node == null) {
       return false;
     }
-    boolean expired = hasExpired(node, expirationTicker().read());
+    boolean expired = hasExpired(node, readExpirationTicker());
     V value = node.getValue();
     if ((value == null) || (expired && !isComputingAsync(value)) || !node.isAlive()) {
       scheduleDrainBuffers();
@@ -2393,7 +2524,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
   public boolean containsValue(@Nullable Object value) {
     requireNonNull(value);
 
-    long now = expirationTicker().read();
+    long now = readExpirationTicker();
     for (Node<K, V> node : data.values()) {
       boolean expired = hasExpired(node, now);
       V nodeValue = node.getValue();
@@ -2415,45 +2546,71 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
 
   @Override
   public @Nullable V getIfPresent(Object key, boolean recordStats) {
-    Node<K, V> node = data.get(nodeFactory.newLookupKey(key));
+    Node<K, V> node = collectKeys() ? getWeakNode(key) : data.get(key);
     if (node == null) {
-      if (recordStats) {
-        statsCounter().recordMisses(1);
-      }
-      if (drainStatusOpaque() == REQUIRED) {
-        scheduleDrainBuffers();
-      }
-      return null;
+      return getIfPresentMiss(recordStats);
     }
+    if (hasExpirationTicker()) {
+      long now = expirationTicker().read();
+      boolean expired = hasExpired(node, now);
+      V value = node.getValue();
+      if ((value == null) || (expired && !isComputingAsync(value)) || !node.isAlive()) {
+        return getIfPresentInvalid(recordStats);
+      }
 
-    long now = expirationTicker().read();
-    boolean expired = hasExpired(node, now);
+      if (expiresAfterRead() && !isComputingAsync(value)) {
+        @SuppressWarnings("unchecked")
+        var castedKey = (K) key;
+        if (expiresAfterAccess()) {
+          setAccessTimeOnRead(node, now);
+        }
+        if (expiresVariable()) {
+          tryExpireAfterRead(node, castedKey, value, readExpiry(), now);
+        }
+      }
+      if (recordStats) {
+        statsCounter().recordHits(1);
+      }
+      afterRead(node);
+      V refreshed = refreshAfterWrite() ? refreshIfNeeded(node, now) : null;
+      return (refreshed == null) ? value : refreshed;
+    }
     V value = node.getValue();
-    if ((value == null) || (expired && !isComputingAsync(value)) || !node.isAlive()) {
-      if (recordStats) {
-        statsCounter().recordMisses(1);
-      }
-      scheduleDrainBuffers();
-      return null;
+    if ((value == null) || !node.isAlive()) {
+      return getIfPresentInvalid(recordStats);
     }
+    if (recordStats) {
+      statsCounter().recordHits(1);
+    }
+    afterRead(node);
+    return value;
+  }
 
-    if (expiresAfterRead() && !isComputingAsync(value)) {
-      @SuppressWarnings("unchecked")
-      var castedKey = (K) key;
-      setAccessTimeOnRead(node, now);
-      tryExpireAfterRead(node, castedKey, value, expiry(), now);
+  private @Nullable V getIfPresentMiss(boolean recordStats) {
+    if (recordStats) {
+      statsCounter().recordMisses(1);
     }
-    V refreshed = afterRead(node, now, recordStats);
-    return (refreshed == null) ? value : refreshed;
+    if (drainStatusOpaque() == REQUIRED) {
+      scheduleDrainBuffers();
+    }
+    return null;
+  }
+
+  private @Nullable V getIfPresentInvalid(boolean recordStats) {
+    if (recordStats) {
+      statsCounter().recordMisses(1);
+    }
+    scheduleDrainBuffers();
+    return null;
   }
 
   @Override
   public @Nullable V getIfPresentQuietly(Object key) {
-    Node<K, V> node = data.get(nodeFactory.newLookupKey(key));
+    Node<K, V> node = collectKeys() ? getWeakNode(key) : data.get(key);
     if (node == null) {
       return null;
     }
-    boolean expired = hasExpired(node, expirationTicker().read());
+    boolean expired = hasExpired(node, readExpirationTicker());
     V value = node.getValue();
     if ((value == null) || (expired && !isComputingAsync(value)) || !node.isAlive()) {
       return null;
@@ -2470,14 +2627,17 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
    * @throws NullPointerException if the specified key is null
    */
   public @Nullable K getKey(K key) {
-    Node<K, V> node = data.get(nodeFactory.newLookupKey(key));
+    Node<K, V> node = getNode(key);
     if (node == null) {
       if (drainStatusOpaque() == REQUIRED) {
         scheduleDrainBuffers();
       }
       return null;
     }
-    afterRead(node, /* now= */ 0L, /* recordHit= */ false);
+    afterRead(node);
+    if (refreshAfterWrite()) {
+      refreshIfNeeded(node, /* now= */ 0L);
+    }
     return node.getKey();
   }
 
@@ -2486,17 +2646,18 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     @Var int absent = 0;
     @Var boolean drain = false;
     int uniqueKeys = result.size();
-    long now = expirationTicker().read();
-    for (var iter = result.entrySet().iterator(); iter.hasNext();) {
+    long now = readExpirationTicker();
+    for (var iter = result.entrySet().iterator(); iter.hasNext(); ) {
       var entry = iter.next();
-      Node<K, V> node = data.get(nodeFactory.newLookupKey(entry.getKey()));
+      Node<K, V> node = getNode(entry.getKey());
       if (node != null) {
         boolean expired = hasExpired(node, now);
         V value = node.getValue();
         if ((value != null) && !expired && node.isAlive()) {
           setAccessTimeOnRead(node, now);
-          tryExpireAfterRead(node, entry.getKey(), value, expiry(), now);
-          V refreshed = afterRead(node, now, /* recordHit= */ false);
+          tryExpireAfterRead(node, entry.getKey(), value, readExpiry(), now);
+          afterRead(node);
+          V refreshed = refreshAfterWrite() ? refreshIfNeeded(node, now) : null;
           entry.setValue((refreshed == null) ? value : refreshed);
           continue;
         }
@@ -2522,12 +2683,12 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
 
   @Override
   public @Nullable V put(K key, V value) {
-    return put(key, value, expiry(), /* onlyIfAbsent= */ false);
+    return put(key, value, readExpiry(), /* onlyIfAbsent= */ false);
   }
 
   @Override
   public @Nullable V putIfAbsent(K key, V value) {
-    return put(key, value, expiry(), /* onlyIfAbsent= */ true);
+    return put(key, value, readExpiry(), /* onlyIfAbsent= */ true);
   }
 
   /**
@@ -2541,24 +2702,24 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
    * @return the prior value in or null if no mapping was found
    */
   @SuppressWarnings("SynchronizationOnLocalVariableOrMethodParameter")
-  @Nullable V put(K key, V value, Expiry<K, V> expiry, boolean onlyIfAbsent) {
+  @Nullable V put(K key, V value, @Nullable Expiry<K, V> expiry, boolean onlyIfAbsent) {
     requireNonNull(key);
     requireNonNull(value);
 
     @Var int newWeight = -1;
     @Var Object keyRef = null;
     @Var Node<K, V> node = null;
-    Object lookupKey = nodeFactory.newLookupKey(key);
+    @Var Object lookupKey = null;
     for (int attempts = 1; ; attempts++) {
-      @Var Node<K, V> prior = data.get(lookupKey);
+      @Var Node<K, V> prior = collectKeys() ? getWeakNode(key) : data.get(key);
       if (prior == null) {
         if (node == null) {
           if (newWeight < 0) {
             newWeight = weigher.weigh(key, value);
           }
-          long now = expirationTicker().read();
-          keyRef = nodeFactory.newReferenceKey(key, keyReferenceQueue());
-          node = nodeFactory.newNode(keyRef, value, valueReferenceQueue(), newWeight, now);
+          long now = readExpirationTicker();
+          keyRef = referenceKeyForInsertion(key);
+          node = nodeFactory.newNode(keyRef, value, readValueReferenceQueue(), newWeight, now);
           long expirationTime = expirationTimeFor(value, now);
           setVariableTime(node, expireAfterCreate(key, value, expiry, now));
           setAccessTime(node, expirationTime);
@@ -2579,7 +2740,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
       }
       if (onlyIfAbsent) {
         // An optimistic fast path to avoid unnecessary locking
-        long now = expirationTicker().read();
+        long now = readExpirationTicker();
         boolean expired = hasExpired(prior, now);
         V currentValue = prior.getValue();
         if ((currentValue != null) && (!expired || isComputingAsync(currentValue))
@@ -2588,7 +2749,10 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
             tryExpireAfterRead(prior, key, currentValue, expiry, now);
             setAccessTimeOnRead(prior, now);
           }
-          afterRead(prior, now, /* recordHit= */ false);
+          afterRead(prior);
+          if (refreshAfterWrite()) {
+            refreshIfNeeded(prior, now);
+          }
           return currentValue;
         }
       }
@@ -2610,6 +2774,9 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
         // corrupted, where the cache holds an evicted (dead) entry that could not be removed.
         // That is a violation of the Map contract, so we check that the mapping is in the "alive"
         // state while in the computation.
+        if (lookupKey == null) {
+          lookupKey = lookupKey(key);
+        }
         data.computeIfPresent(lookupKey, (k, n) -> {
           requireIsAlive(key, n);
           return n;
@@ -2633,7 +2800,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
         }
         oldValue = prior.getValue();
         oldWeight = prior.getWeight();
-        now = expirationTicker().read();
+        now = readExpirationTicker();
         if (oldValue == null) {
           varTime = expireAfterCreate(key, value, expiry, now);
           notifyEviction(key, null, RemovalCause.COLLECTED);
@@ -2657,7 +2824,12 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
             setWriteTime(prior, expirationTime);
           }
 
-          discardRefresh(lookupKey);
+          if (refreshes != null) {
+            if (lookupKey == null) {
+              lookupKey = lookupKey(key);
+            }
+            discardRefresh(lookupKey);
+          }
         }
 
         setVariableTime(prior, varTime);
@@ -2685,7 +2857,10 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
       } else if (!onlyIfAbsent && exceedsTolerance) {
         afterWrite(new UpdateTask(prior, weightedDifference));
       } else {
-        afterRead(prior, now, /* recordHit= */ false);
+        afterRead(prior);
+        if (refreshAfterWrite()) {
+          refreshIfNeeded(prior, now);
+        }
       }
 
       return expired ? null : oldValue;
@@ -2698,35 +2873,37 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     requireNonNull(key);
 
     var ctx = new RemoveContext<K, V>();
-    Object lookupKey = nodeFactory.newLookupKey(key);
-    data.compute(lookupKey, (k, n) -> {
-      if (n == null) {
-        discardRefresh(k);
-        return null;
-      }
-      synchronized (n) {
-        requireIsAlive(key, n);
-        ctx.oldKey = n.getKey();
-        ctx.oldValue = n.getValue();
-        ctx.oldWeight = n.getWeight();
-        RemovalCause actualCause;
-        if ((ctx.oldKey == null) || (ctx.oldValue == null)) {
-          actualCause = RemovalCause.COLLECTED;
-        } else if (hasExpired(n, expirationTicker().read()) && !isComputingAsync(ctx.oldValue)) {
-          actualCause = RemovalCause.EXPIRED;
-        } else {
-          actualCause = RemovalCause.EXPLICIT;
-        }
-        if (actualCause.wasEvicted()) {
-          notifyEviction(ctx.oldKey, ctx.oldValue, actualCause);
-        }
-        ctx.cause = actualCause;
-        discardRefresh(k);
-        ctx.node = n;
-        n.retire();
-        return null;
-      }
-    });
+    Object lookupKey = lookupKey(key);
+    data.compute(
+        lookupKey,
+        (k, n) -> {
+          if (n == null) {
+            discardRefresh(k);
+            return null;
+          }
+          synchronized (n) {
+            requireIsAlive(key, n);
+            ctx.oldKey = n.getKey();
+            ctx.oldValue = n.getValue();
+            ctx.oldWeight = n.getWeight();
+            RemovalCause actualCause;
+            if ((ctx.oldKey == null) || (ctx.oldValue == null)) {
+              actualCause = RemovalCause.COLLECTED;
+            } else if (hasExpired(n, readExpirationTicker()) && !isComputingAsync(ctx.oldValue)) {
+              actualCause = RemovalCause.EXPIRED;
+            } else {
+              actualCause = RemovalCause.EXPLICIT;
+            }
+            if (actualCause.wasEvicted()) {
+              notifyEviction(ctx.oldKey, ctx.oldValue, actualCause);
+            }
+            ctx.cause = actualCause;
+            discardRefresh(k);
+            ctx.node = n;
+            n.retire();
+            return null;
+          }
+        });
 
     if (ctx.cause != null) {
       afterWrite(new RemovalTask(requireNonNull(ctx.node)));
@@ -2747,31 +2924,34 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     }
 
     var ctx = new RemoveContext<K, V>();
-    Object lookupKey = nodeFactory.newLookupKey(key);
-    data.computeIfPresent(lookupKey, (kR, node) -> {
-      synchronized (node) {
-        requireIsAlive(key, node);
-        ctx.oldKey = node.getKey();
-        ctx.oldValue = node.getValue();
-        ctx.oldWeight = node.getWeight();
-        if ((ctx.oldKey == null) || (ctx.oldValue == null)) {
-          ctx.cause = RemovalCause.COLLECTED;
-        } else if (hasExpired(node, expirationTicker().read()) && !isComputingAsync(ctx.oldValue)) {
-          ctx.cause = RemovalCause.EXPIRED;
-        } else if (node.containsValue(value)) {
-          ctx.cause = RemovalCause.EXPLICIT;
-        } else {
-          return node;
-        }
-        if (ctx.cause.wasEvicted()) {
-          notifyEviction(ctx.oldKey, ctx.oldValue, ctx.cause);
-        }
-        discardRefresh(kR);
-        ctx.node = node;
-        node.retire();
-        return null;
-      }
-    });
+    Object lookupKey = lookupKey(key);
+    data.computeIfPresent(
+        lookupKey,
+        (kR, node) -> {
+          synchronized (node) {
+            requireIsAlive(key, node);
+            ctx.oldKey = node.getKey();
+            ctx.oldValue = node.getValue();
+            ctx.oldWeight = node.getWeight();
+            if ((ctx.oldKey == null) || (ctx.oldValue == null)) {
+              ctx.cause = RemovalCause.COLLECTED;
+            } else if (hasExpired(node, readExpirationTicker())
+                && !isComputingAsync(ctx.oldValue)) {
+              ctx.cause = RemovalCause.EXPIRED;
+            } else if (node.containsValue(value)) {
+              ctx.cause = RemovalCause.EXPLICIT;
+            } else {
+              return node;
+            }
+            if (ctx.cause.wasEvicted()) {
+              notifyEviction(ctx.oldKey, ctx.oldValue, ctx.cause);
+            }
+            discardRefresh(kR);
+            ctx.node = node;
+            node.retire();
+            return null;
+          }
+        });
 
     if (ctx.node == null) {
       return false;
@@ -2793,21 +2973,21 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     requireNonNull(value);
     var ctx = new ReplaceContext<K, V>();
     int weight = weigher.weigh(key, value);
-    Node<K, V> node = data.computeIfPresent(nodeFactory.newLookupKey(key), (k, n) -> {
+    Node<K, V> node = data.computeIfPresent(lookupKey(key), (k, n) -> {
       synchronized (n) {
         requireIsAlive(key, n);
         ctx.nodeKey = n.getKey();
         ctx.oldValue = n.getValue();
         ctx.oldWeight = n.getWeight();
         if ((ctx.nodeKey == null) || (ctx.oldValue == null)
-            || (hasExpired(n, ctx.now = expirationTicker().read())
+            || (hasExpired(n, ctx.now = readExpirationTicker())
                 && !isComputingAsync(ctx.oldValue))) {
           ctx.oldValue = null;
           ctx.garbage = true;
           return n;
         }
 
-        long varTime = expireAfterUpdate(n, key, value, expiry(), ctx.now);
+        long varTime = expireAfterUpdate(n, key, value, readExpiry(), ctx.now);
         n.setValue(value, valueReferenceQueue());
         n.setWeight(weight);
 
@@ -2834,7 +3014,10 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     if (ctx.exceedsTolerance || (weightedDifference != 0)) {
       afterWrite(new UpdateTask(node, weightedDifference));
     } else {
-      afterRead(node, ctx.now, /* recordHit= */ false);
+      afterRead(node);
+      if (refreshAfterWrite()) {
+        refreshIfNeeded(node, ctx.now);
+      }
     }
 
     notifyOnReplace(ctx.nodeKey, ctx.oldValue, value);
@@ -2850,14 +3033,14 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     requireNonNull(newValue);
     var ctx = new ReplaceContext<K, V>();
     int weight = weigher.weigh(key, newValue);
-    Node<K, V> node = data.computeIfPresent(nodeFactory.newLookupKey(key), (k, n) -> {
+    Node<K, V> node = data.computeIfPresent(lookupKey(key), (k, n) -> {
       synchronized (n) {
         requireIsAlive(key, n);
         ctx.nodeKey = n.getKey();
         ctx.oldValue = n.getValue();
         ctx.oldWeight = n.getWeight();
         if ((ctx.nodeKey == null) || (ctx.oldValue == null)
-            || (hasExpired(n, ctx.now = expirationTicker().read())
+            || (hasExpired(n, ctx.now = readExpirationTicker())
                 && !isComputingAsync(ctx.oldValue))) {
           ctx.oldValue = null;
           ctx.garbage = true;
@@ -2872,7 +3055,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
         // the insertion, and evaluating it again would charge that creation as an update.
         long varTime = (quietly && !isExpirationDeferred(n, ctx.now))
             ? n.getVariableTime()
-            : expireAfterUpdate(n, key, newValue, expiry(), ctx.now);
+            : expireAfterUpdate(n, key, newValue, readExpiry(), ctx.now);
         n.setValue(newValue, valueReferenceQueue());
         n.setWeight(weight);
 
@@ -2902,7 +3085,10 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     if (ctx.exceedsTolerance || (weightedDifference != 0)) {
       afterWrite(new UpdateTask(node, weightedDifference, quietly ? Access.QUIET : Access.HIT));
     } else if (!quietly) {
-      afterRead(node, ctx.now, /* recordHit= */ false);
+      afterRead(node);
+      if (refreshAfterWrite()) {
+        refreshIfNeeded(node, ctx.now);
+      }
     }
 
     notifyOnReplace(ctx.nodeKey, ctx.oldValue, newValue);
@@ -2916,38 +3102,93 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     BiFunction<K, @Nullable V, V> remappingFunction = (key, oldValue) ->
         requireNonNull(function.apply(key, requireNonNull(oldValue)));
     for (K key : keySet()) {
-      Object lookupKey = nodeFactory.newLookupKey(key);
-      remap(key, lookupKey, remappingFunction, expiry(),
-          new ComputeContext<>(), /* computeIfAbsent= */ false);
+      Object lookupKey = lookupKey(key);
+      remap(
+          key,
+          lookupKey,
+          remappingFunction,
+          readExpiry(),
+          new ComputeContext<>(),
+          /* computeIfAbsent= */ false);
     }
   }
 
   @Override
-  public @Nullable V computeIfAbsent(K key,
-      @Var Function<? super K, ? extends @Nullable V> mappingFunction,
-      boolean recordStats, boolean recordLoad) {
+  public @Nullable V computeIfAbsent(
+      K key,
+      Function<? super K, ? extends @Nullable V> mappingFunction,
+      boolean recordStats,
+      boolean recordLoad) {
     requireNonNull(key);
     requireNonNull(mappingFunction);
+    if (hasExpirationTicker()) {
+      return computeIfAbsentWithTicker(key, mappingFunction, recordStats, recordLoad);
+    }
+    V hit = lookupComputeIfAbsentHit(key, recordStats);
+    if (hit != null) {
+      return hit;
+    }
+    return computeIfAbsentSlow(key, mappingFunction, recordStats, recordLoad);
+  }
 
-    // An optimistic fast path to avoid unnecessary locking
-    Node<K, V> node = data.get(nodeFactory.newLookupKey(key));
+  private @Nullable V lookupComputeIfAbsentHit(K key, boolean recordStats) {
+    Node<K, V> node = collectKeys() ? getWeakNode(key) : data.get(key);
+    if (node != null) {
+      V value = node.getValue();
+      if ((value != null) && node.isAlive()) {
+        if (recordStats) {
+          statsCounter().recordHits(1);
+        }
+        afterRead(node);
+        return value;
+      }
+    }
+    return null;
+  }
+
+  private @Nullable V computeIfAbsentWithTicker(
+      K key,
+      Function<? super K, ? extends @Nullable V> mappingFunction,
+      boolean recordStats,
+      boolean recordLoad) {
+    V hit = lookupComputeIfAbsentHitWithTicker(key, recordStats);
+    if (hit != null) {
+      return hit;
+    }
+    return computeIfAbsentSlow(key, mappingFunction, recordStats, recordLoad);
+  }
+
+  private @Nullable V lookupComputeIfAbsentHitWithTicker(K key, boolean recordStats) {
+    Node<K, V> node = collectKeys() ? getWeakNode(key) : data.get(key);
     if (node != null) {
       long now = expirationTicker().read();
       boolean expired = hasExpired(node, now);
       V value = node.getValue();
       if ((value != null) && (!expired || isComputingAsync(value)) && node.isAlive()) {
         if (expiresAfterRead() && !isComputingAsync(value)) {
-          tryExpireAfterRead(node, key, value, expiry(), now);
+          tryExpireAfterRead(node, key, value, readExpiry(), now);
           setAccessTimeOnRead(node, now);
         }
-        var refreshed = afterRead(node, now, /* recordHit= */ recordStats);
+        if (recordStats) {
+          statsCounter().recordHits(1);
+        }
+        afterRead(node);
+        V refreshed = refreshAfterWrite() ? refreshIfNeeded(node, now) : null;
         return (refreshed == null) ? value : refreshed;
       }
     }
+    return null;
+  }
+
+  private @Nullable V computeIfAbsentSlow(
+      K key,
+      @Var Function<? super K, ? extends @Nullable V> mappingFunction,
+      boolean recordStats,
+      boolean recordLoad) {
     if (recordStats) {
       mappingFunction = statsAware(mappingFunction, recordLoad);
     }
-    Object keyRef = nodeFactory.newReferenceKey(key, keyReferenceQueue());
+    Object keyRef = referenceKeyForInsertion(key);
     return doComputeIfAbsent(key, keyRef, mappingFunction, new ComputeContext<>(), recordStats);
   }
 
@@ -2963,14 +3204,16 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
           discardRefresh(k);
           return null;
         }
-        ctx.now = expirationTicker().read();
+        ctx.now = readExpirationTicker();
         ctx.newWeight = weigher.weigh(key, ctx.newValue);
         var created = nodeFactory.newNode(k, ctx.newValue,
-            valueReferenceQueue(), ctx.newWeight, ctx.now);
-        long expirationTime = expirationTimeFor(ctx.newValue, ctx.now);
-        setVariableTime(created, expireAfterCreate(key, ctx.newValue, expiry(), ctx.now));
-        setAccessTime(created, expirationTime);
-        setWriteTime(created, expirationTime);
+            readValueReferenceQueue(), ctx.newWeight, ctx.now);
+        if (hasExpirationTicker()) {
+          long expirationTime = expirationTimeFor(ctx.newValue, ctx.now);
+          setVariableTime(created, expireAfterCreate(key, ctx.newValue, readExpiry(), ctx.now));
+          setAccessTime(created, expirationTime);
+          setWriteTime(created, expirationTime);
+        }
         discardRefresh(k);
         return created;
       }
@@ -2983,7 +3226,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
         RemovalCause actualCause;
         if ((ctx.nodeKey == null) || (ctx.oldValue == null)) {
           actualCause = RemovalCause.COLLECTED;
-        } else if (hasExpired(n, ctx.now = expirationTicker().read())
+        } else if (hasExpired(n, ctx.now = readExpirationTicker())
             && !isComputingAsync(ctx.oldValue)) {
           actualCause = RemovalCause.EXPIRED;
         } else {
@@ -3001,17 +3244,19 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
             n.retire();
             return null;
           }
-          ctx.now = expirationTicker().read();
+          ctx.now = readExpirationTicker();
           ctx.newWeight = weigher.weigh(key, ctx.newValue);
-          long varTime = expireAfterCreate(key, ctx.newValue, expiry(), ctx.now);
+          long varTime = expireAfterCreate(key, ctx.newValue, readExpiry(), ctx.now);
 
           n.setValue(ctx.newValue, valueReferenceQueue());
           n.setWeight(ctx.newWeight);
 
-          long expirationTime = expirationTimeFor(ctx.newValue, ctx.now);
-          setAccessTime(n, expirationTime);
-          setWriteTime(n, expirationTime);
-          setVariableTime(n, varTime);
+          if (hasExpirationTicker()) {
+            long expirationTime = expirationTimeFor(ctx.newValue, ctx.now);
+            setAccessTime(n, expirationTime);
+            setWriteTime(n, expirationTime);
+            setVariableTime(n, varTime);
+          }
           discardRefresh(k);
           return n;
         } catch (Throwable e) {
@@ -3040,11 +3285,15 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     }
     if ((ctx.oldValue != null) && (ctx.newValue == null)) {
       if (expiresAfterRead() && !isComputingAsync(ctx.oldValue)) {
-        tryExpireAfterRead(node, key, ctx.oldValue, expiry(), ctx.now);
+        tryExpireAfterRead(node, key, ctx.oldValue, readExpiry(), ctx.now);
         setAccessTimeOnRead(node, ctx.now);
       }
 
-      var refreshed = afterRead(node, ctx.now, /* recordHit= */ recordStats);
+      if (recordStats) {
+        statsCounter().recordHits(1);
+      }
+      afterRead(node);
+      V refreshed = refreshAfterWrite() ? refreshIfNeeded(node, ctx.now) : null;
       return (refreshed == null) ? ctx.oldValue : refreshed;
     }
     if ((ctx.oldValue == null) && (ctx.cause == null)) {
@@ -3064,12 +3313,11 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     requireNonNull(remappingFunction);
 
     // An optimistic fast path to avoid unnecessary locking
-    Object lookupKey = nodeFactory.newLookupKey(key);
-    var node = data.get(lookupKey);
+    Node<K, V> node = collectKeys() ? getWeakNode(key) : data.get(key);
     if (node == null) {
       return null;
     }
-    boolean expired = hasExpired(node, expirationTicker().read());
+    boolean expired = hasExpired(node, readExpirationTicker());
     V value = node.getValue();
     if ((value == null) || expired) {
       scheduleDrainBuffers();
@@ -3079,8 +3327,13 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     @SuppressWarnings("NullAway")
     BiFunction<? super K, ? super @Nullable V, ? extends @Nullable V> statsAwareRemappingFunction =
         statsAware(remappingFunction, /* recordLoad= */ true);
-    return remap(key, lookupKey, statsAwareRemappingFunction,
-        expiry(), new ComputeContext<>(), /* computeIfAbsent= */ false);
+    return remap(
+        key,
+        lookupKey(key),
+        statsAwareRemappingFunction,
+        readExpiry(),
+        new ComputeContext<>(),
+        /* computeIfAbsent= */ false);
   }
 
   @Override
@@ -3091,7 +3344,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     requireNonNull(key);
     requireNonNull(remappingFunction);
 
-    Object keyRef = nodeFactory.newReferenceKey(key, keyReferenceQueue());
+    Object keyRef = referenceKeyForInsertion(key);
     var ctx = new ComputeContext<K, V>();
     ctx.hints = hints;
     return remap(key, keyRef, statsAware(remappingFunction, recordLoad),
@@ -3105,11 +3358,15 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     requireNonNull(value);
     requireNonNull(remappingFunction);
 
-    Object keyRef = nodeFactory.newReferenceKey(key, keyReferenceQueue());
+    Object keyRef = referenceKeyForInsertion(key);
     BiFunction<? super V, ? super V, ? extends @Nullable V> f = statsAware(remappingFunction);
-    return remap(key, keyRef,
-        (k, oldValue) -> (oldValue == null) ? value : f.apply(oldValue, value), expiry(),
-        new ComputeContext<>(), /* computeIfAbsent= */ true);
+    return remap(
+        key,
+        keyRef,
+        (k, oldValue) -> (oldValue == null) ? value : f.apply(oldValue, value),
+        readExpiry(),
+        new ComputeContext<>(),
+        /* computeIfAbsent= */ true);
   }
 
   /**
@@ -3147,16 +3404,20 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
           return null;
         }
         try {
-          ctx.now = expirationTicker().read();
+          ctx.now = readExpirationTicker();
           ctx.newWeight = weigher.weigh(key, ctx.newValue);
-          long varTime = expireAfterCreate(key, ctx.newValue, expiry, ctx.now);
+          long varTime = hasExpirationTicker()
+              ? expireAfterCreate(key, ctx.newValue, expiry, ctx.now)
+              : 0L;
           var created = nodeFactory.newNode(keyRef, ctx.newValue,
-              valueReferenceQueue(), ctx.newWeight, ctx.now);
+              readValueReferenceQueue(), ctx.newWeight, ctx.now);
 
-          long expirationTime = expirationTimeFor(ctx.newValue, ctx.now);
-          setAccessTime(created, expirationTime);
-          setWriteTime(created, expirationTime);
-          setVariableTime(created, varTime);
+          if (hasExpirationTicker()) {
+            long expirationTime = expirationTimeFor(ctx.newValue, ctx.now);
+            setAccessTime(created, expirationTime);
+            setWriteTime(created, expirationTime);
+            setVariableTime(created, varTime);
+          }
           return created;
         } finally {
           discardRefresh(kr);
@@ -3170,7 +3431,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
         ctx.oldWeight = n.getWeight();
         if ((ctx.nodeKey == null) || (ctx.oldValue == null)) {
           ctx.cause = RemovalCause.COLLECTED;
-        } else if (hasExpired(n, expirationTicker().read()) && !isComputingAsync(ctx.oldValue)) {
+        } else if (hasExpired(n, readExpirationTicker()) && !isComputingAsync(ctx.oldValue)) {
           ctx.cause = RemovalCause.EXPIRED;
         }
         if (ctx.cause != null) {
@@ -3213,15 +3474,17 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
             return n;
           }
 
-          long varTime;
+          @Var long varTime = 0L;
           ctx.newWeight = weigher.weigh(key, ctx.newValue);
-          ctx.now = expirationTicker().read();
+          ctx.now = readExpirationTicker();
           if (ctx.cause == null) {
             if (ctx.newValue != ctx.oldValue) {
               ctx.cause = RemovalCause.REPLACED;
             }
-            varTime = expireAfterUpdate(n, key, ctx.newValue, expiry, ctx.now);
-          } else {
+            if (hasExpirationTicker()) {
+              varTime = expireAfterUpdate(n, key, ctx.newValue, expiry, ctx.now);
+            }
+          } else if (hasExpirationTicker()) {
             varTime = expireAfterCreate(key, ctx.newValue, expiry, ctx.now);
           }
 
@@ -3230,13 +3493,15 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
           }
           n.setWeight(ctx.newWeight);
 
-          long expirationTime = expirationTimeFor(ctx.newValue, ctx.now);
-          ctx.exceedsTolerance = exceedsWriteTimeTolerance(n, varTime, expirationTime);
-          if (((ctx.cause != null) && ctx.cause.wasEvicted()) || ctx.exceedsTolerance) {
-            setWriteTime(n, expirationTime);
+          if (hasExpirationTicker()) {
+            long expirationTime = expirationTimeFor(ctx.newValue, ctx.now);
+            ctx.exceedsTolerance = exceedsWriteTimeTolerance(n, varTime, expirationTime);
+            if (((ctx.cause != null) && ctx.cause.wasEvicted()) || ctx.exceedsTolerance) {
+              setWriteTime(n, expirationTime);
+            }
+            setAccessTime(n, expirationTime);
+            setVariableTime(n, varTime);
           }
-          setAccessTime(n, expirationTime);
-          setVariableTime(n, varTime);
           discardRefresh(kr);
           return n;
         } catch (Throwable e) {
@@ -3284,7 +3549,10 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
         afterWrite(new UpdateTask(node, weightedDifference, access));
       } else {
         if (!quietly) {
-          afterRead(node, ctx.now, /* recordHit= */ false);
+          afterRead(node);
+          if (refreshAfterWrite()) {
+            refreshIfNeeded(node, ctx.now);
+          }
         }
         if (reload) {
           scheduleDrainBuffers();
@@ -3367,7 +3635,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
 
     try {
       @Var int count = 0;
-      long now = expirationTicker().read();
+      long now = readExpirationTicker();
       for (var node : data.values()) {
         boolean expired = hasExpired(node, now);
         K key = node.getKey();
@@ -3394,7 +3662,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
   public int hashCode() {
     @Var int hash = 0;
     @Var boolean drain = false;
-    long now = expirationTicker().read();
+    long now = readExpirationTicker();
     for (var node : data.values()) {
       boolean expired = hasExpired(node, now);
       K key = node.getKey();
@@ -3415,7 +3683,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
   @Override
   public String toString() {
     @Var boolean drain = false;
-    long now = expirationTicker().read();
+    long now = readExpirationTicker();
     var result = new StringBuilder(32).append('{');
     for (var node : data.values()) {
       boolean expired = hasExpired(node, now);
@@ -3558,7 +3826,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
    */
   @Nullable CacheEntry<K, V> nodeToCacheEntry(
       Node<K, V> node, Function<@Nullable V, @Nullable V> transformer, int weight) {
-    long now = expirationTicker().read();
+    long now = readExpirationTicker();
     boolean expired = hasExpired(node, now);
     V rawValue = node.getValue();
     if (rawValue == null) {
@@ -3587,7 +3855,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
         ? refreshAfterWriteNanos() - Math.max(0L, now - writeTimeOf(node))
         : Long.MAX_VALUE;
     return SnapshotEntry.forEntry(key, value, now,
-        isWeighted ? weight : 1, now + expiresAfter, now + refreshableAfter);
+        hasConfiguredWeigher() ? weight : 1, now + expiresAfter, now + refreshableAfter);
   }
 
   /** Creates a serialization proxy based on the common configuration shared by all cache types. */
@@ -3613,7 +3881,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
       proxy.refreshAfterWriteNanos = cache.refreshAfterWriteNanos();
     }
     if (cache.evicts()) {
-      if (cache.isWeighted) {
+      if (cache.hasConfiguredWeigher()) {
         proxy.weigher = cache.weigher;
         proxy.maximumWeight = cache.maximumAcquire();
       } else {
@@ -3621,7 +3889,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
       }
     }
     proxy.cacheLoader = cache.cacheLoader;
-    proxy.async = cache.isAsync;
+    proxy.async = cache.isAsync();
     return proxy;
   }
 
@@ -3851,17 +4119,18 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     @Override
     public void forEachRemaining(Consumer<? super K> action) {
       requireNonNull(action);
-      Consumer<Node<K, V>> consumer = node -> {
-        long now = cache.expirationTicker().read();
-        boolean expired = cache.hasExpired(node, now);
-        K key = node.getKey();
-        V value = node.getValue();
-        if ((key == null) || (value == null) || (expired && !cache.isComputingAsync(value))) {
-          cache.scheduleDrainBuffers();
-        } else if (node.isAlive()) {
-          action.accept(key);
-        }
-      };
+      Consumer<Node<K, V>> consumer =
+          node -> {
+            long now = cache.readExpirationTicker();
+            boolean expired = cache.hasExpired(node, now);
+            K key = node.getKey();
+            V value = node.getValue();
+            if ((key == null) || (value == null) || (expired && !cache.isComputingAsync(value))) {
+              cache.scheduleDrainBuffers();
+            } else if (node.isAlive()) {
+              action.accept(key);
+            }
+          };
       spliterator.forEachRemaining(consumer);
     }
 
@@ -3869,18 +4138,19 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     public boolean tryAdvance(Consumer<? super K> action) {
       requireNonNull(action);
       boolean[] advanced = { false };
-      Consumer<Node<K, V>> consumer = node -> {
-        long now = cache.expirationTicker().read();
-        boolean expired = cache.hasExpired(node, now);
-        K key = node.getKey();
-        V value = node.getValue();
-        if ((key == null) || (value == null) || (expired && !cache.isComputingAsync(value))) {
-          cache.scheduleDrainBuffers();
-        } else if (node.isAlive()) {
-          action.accept(key);
-          advanced[0] = true;
-        }
-      };
+      Consumer<Node<K, V>> consumer =
+          node -> {
+            long now = cache.readExpirationTicker();
+            boolean expired = cache.hasExpired(node, now);
+            K key = node.getKey();
+            V value = node.getValue();
+            if ((key == null) || (value == null) || (expired && !cache.isComputingAsync(value))) {
+              cache.scheduleDrainBuffers();
+            } else if (node.isAlive()) {
+              action.accept(key);
+              advanced[0] = true;
+            }
+          };
       while (spliterator.tryAdvance(consumer)) {
         if (advanced[0]) {
           return true;
@@ -4057,17 +4327,18 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     @Override
     public void forEachRemaining(Consumer<? super V> action) {
       requireNonNull(action);
-      Consumer<Node<K, V>> consumer = node -> {
-        long now = cache.expirationTicker().read();
-        boolean expired = cache.hasExpired(node, now);
-        K key = node.getKey();
-        V value = node.getValue();
-        if ((key == null) || (value == null) || (expired && !cache.isComputingAsync(value))) {
-          cache.scheduleDrainBuffers();
-        } else if (node.isAlive()) {
-          action.accept(value);
-        }
-      };
+      Consumer<Node<K, V>> consumer =
+          node -> {
+            long now = cache.readExpirationTicker();
+            boolean expired = cache.hasExpired(node, now);
+            K key = node.getKey();
+            V value = node.getValue();
+            if ((key == null) || (value == null) || (expired && !cache.isComputingAsync(value))) {
+              cache.scheduleDrainBuffers();
+            } else if (node.isAlive()) {
+              action.accept(value);
+            }
+          };
       spliterator.forEachRemaining(consumer);
     }
 
@@ -4075,18 +4346,19 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     public boolean tryAdvance(Consumer<? super V> action) {
       requireNonNull(action);
       boolean[] advanced = { false };
-      Consumer<Node<K, V>> consumer = node -> {
-        long now = cache.expirationTicker().read();
-        boolean expired = cache.hasExpired(node, now);
-        K key = node.getKey();
-        V value = node.getValue();
-        if ((key == null) || (value == null) || (expired && !cache.isComputingAsync(value))) {
-          cache.scheduleDrainBuffers();
-        } else if (node.isAlive()) {
-          action.accept(value);
-          advanced[0] = true;
-        }
-      };
+      Consumer<Node<K, V>> consumer =
+          node -> {
+            long now = cache.readExpirationTicker();
+            boolean expired = cache.hasExpired(node, now);
+            K key = node.getKey();
+            V value = node.getValue();
+            if ((key == null) || (value == null) || (expired && !cache.isComputingAsync(value))) {
+              cache.scheduleDrainBuffers();
+            } else if (node.isAlive()) {
+              action.accept(value);
+              advanced[0] = true;
+            }
+          };
       while (spliterator.tryAdvance(consumer)) {
         if (advanced[0]) {
           return true;
@@ -4141,11 +4413,11 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
       if ((key == null) || (value == null)) {
         return false;
       }
-      Node<K, V> node = cache.data.get(cache.nodeFactory.newLookupKey(key));
+      Node<K, V> node = cache.getNode(key);
       if (node == null) {
         return false;
       }
-      boolean expired = cache.hasExpired(node, cache.expirationTicker().read());
+      boolean expired = cache.hasExpired(node, cache.readExpirationTicker());
       V nodeValue = node.getValue();
       return (nodeValue != null) && node.containsValue(value)
           && (!expired || cache.isComputingAsync(nodeValue)) && node.isAlive();
@@ -4253,7 +4525,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
         return true;
       }
 
-      long now = cache.expirationTicker().read();
+      long now = cache.readExpirationTicker();
       while (iterator.hasNext()) {
         next = iterator.next();
         boolean expired = cache.hasExpired(next, now);
@@ -4339,17 +4611,18 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     @Override
     public void forEachRemaining(Consumer<? super Entry<K, V>> action) {
       requireNonNull(action);
-      Consumer<Node<K, V>> consumer = node -> {
-        long now = cache.expirationTicker().read();
-        boolean expired = cache.hasExpired(node, now);
-        K key = node.getKey();
-        V value = node.getValue();
-        if ((key == null) || (value == null) || (expired && !cache.isComputingAsync(value))) {
-          cache.scheduleDrainBuffers();
-        } else if (node.isAlive()) {
-          action.accept(new WriteThroughEntry<>(cache, key, value));
-        }
-      };
+      Consumer<Node<K, V>> consumer =
+          node -> {
+            long now = cache.readExpirationTicker();
+            boolean expired = cache.hasExpired(node, now);
+            K key = node.getKey();
+            V value = node.getValue();
+            if ((key == null) || (value == null) || (expired && !cache.isComputingAsync(value))) {
+              cache.scheduleDrainBuffers();
+            } else if (node.isAlive()) {
+              action.accept(new WriteThroughEntry<>(cache, key, value));
+            }
+          };
       spliterator.forEachRemaining(consumer);
     }
 
@@ -4357,18 +4630,19 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     public boolean tryAdvance(Consumer<? super Entry<K, V>> action) {
       requireNonNull(action);
       boolean[] advanced = { false };
-      Consumer<Node<K, V>> consumer = node -> {
-        long now = cache.expirationTicker().read();
-        boolean expired = cache.hasExpired(node, now);
-        K key = node.getKey();
-        V value = node.getValue();
-        if ((key == null) || (value == null) || (expired && !cache.isComputingAsync(value))) {
-          cache.scheduleDrainBuffers();
-        } else if (node.isAlive()) {
-          action.accept(new WriteThroughEntry<>(cache, key, value));
-          advanced[0] = true;
-        }
-      };
+      Consumer<Node<K, V>> consumer =
+          node -> {
+            long now = cache.readExpirationTicker();
+            boolean expired = cache.hasExpired(node, now);
+            K key = node.getKey();
+            V value = node.getValue();
+            if ((key == null) || (value == null) || (expired && !cache.isComputingAsync(value))) {
+              cache.scheduleDrainBuffers();
+            } else if (node.isAlive()) {
+              action.accept(new WriteThroughEntry<>(cache, key, value));
+              advanced[0] = true;
+            }
+          };
       while (spliterator.tryAdvance(consumer)) {
         if (advanced[0]) {
           return true;
@@ -4433,13 +4707,25 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
       this(builder, null);
     }
 
+    @SuppressWarnings("unchecked")
     BoundedLocalManualCache(Caffeine<K, V> builder, @Nullable CacheLoader<? super K, V> loader) {
-      cache = LocalCacheFactory.newBoundedLocalCache(builder, loader, /* isAsync= */ false);
+      cache = new BoundedLocalCache<>(
+          builder, (AsyncCacheLoader<K, V>) loader, /* isAsync= */ false);
     }
 
     @Override
     public final BoundedLocalCache<K, V> cache() {
       return cache;
+    }
+
+    @Override
+    public @Nullable V getIfPresent(K key) {
+      return cache.getIfPresent(key, /* recordStats= */ true);
+    }
+
+    @Override
+    public void put(K key, V value) {
+      cache.put(key, value);
     }
 
     @Override
@@ -4487,7 +4773,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     }
     @SuppressWarnings("GuardedByChecker")
     @Override public @Nullable CacheEntry<K, V> getEntryIfPresentQuietly(K key) {
-      Node<K, V> node = cache.data.get(cache.nodeFactory.newLookupKey(key));
+      Node<K, V> node = cache.getNode(key);
       return (node == null) ? null : cache.nodeToCacheEntry(node, transformer, node.getWeight());
     }
     @SuppressWarnings("Java9CollectionFactory")
@@ -4562,18 +4848,18 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
 
     final class BoundedEviction implements Eviction<K, V> {
       @Override public boolean isWeighted() {
-        return cache.isWeighted;
+        return cache.hasConfiguredWeigher();
       }
       @Override public OptionalInt weightOf(K key) {
         requireNonNull(key);
-        if (!cache.isWeighted) {
+        if (!cache.hasConfiguredWeigher()) {
           return OptionalInt.empty();
         }
-        Node<K, V> node = cache.data.get(cache.nodeFactory.newLookupKey(key));
+        Node<K, V> node = cache.getNode(key);
         if (node == null) {
           return OptionalInt.empty();
         }
-        boolean expired = cache.hasExpired(node, cache.expirationTicker().read());
+        boolean expired = cache.hasExpired(node, cache.readExpirationTicker());
         if (expired) {
           return OptionalInt.empty();
         }
@@ -4585,7 +4871,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
         }
       }
       @Override public OptionalLong weightedSize() {
-        return cache.isWeighted
+        return cache.hasConfiguredWeigher()
             ? OptionalLong.of(Math.max(0, cache.weightedSizeAcquire()))
             : OptionalLong.empty();
       }
@@ -4644,12 +4930,11 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
       @Override public OptionalLong ageOf(K key, TimeUnit unit) {
         requireNonNull(key);
         requireNonNull(unit);
-        Object lookupKey = cache.nodeFactory.newLookupKey(key);
-        Node<K, V> node = cache.data.get(lookupKey);
+        Node<K, V> node = cache.getNode(key);
         if (node == null) {
           return OptionalLong.empty();
         }
-        long now = cache.expirationTicker().read();
+        long now = cache.readExpirationTicker();
         boolean expired = cache.hasExpired(node, now);
         V value = node.getValue();
         if ((value == null) || expired || cache.isComputingAsync(value)) {
@@ -4695,12 +4980,11 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
       @Override public OptionalLong ageOf(K key, TimeUnit unit) {
         requireNonNull(key);
         requireNonNull(unit);
-        Object lookupKey = cache.nodeFactory.newLookupKey(key);
-        Node<K, V> node = cache.data.get(lookupKey);
+        Node<K, V> node = cache.getNode(key);
         if (node == null) {
           return OptionalLong.empty();
         }
-        long now = cache.expirationTicker().read();
+        long now = cache.readExpirationTicker();
         boolean expired = cache.hasExpired(node, now);
         V value = node.getValue();
         if ((value == null) || expired || cache.isComputingAsync(value)) {
@@ -4749,19 +5033,18 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
       @Override public OptionalLong getExpiresAfter(K key, TimeUnit unit) {
         requireNonNull(key);
         requireNonNull(unit);
-        Object lookupKey = cache.nodeFactory.newLookupKey(key);
-        Node<K, V> node = cache.data.get(lookupKey);
+        Node<K, V> node = cache.getNode(key);
         if (node == null) {
           return OptionalLong.empty();
         }
-        long now = cache.expirationTicker().read();
+        long now = cache.readExpirationTicker();
         boolean expired = cache.hasExpired(node, now);
         V value = node.getValue();
         if ((value == null) || expired || cache.isComputingAsync(value)) {
           return OptionalLong.empty();
         }
         long duration = node.getVariableTime() - now;
-        return (cache.isAsync && (duration > MAXIMUM_EXPIRY))
+        return (cache.isAsync() && (duration > MAXIMUM_EXPIRY))
             ? OptionalLong.empty()
             : OptionalLong.of(unit.convert(duration, TimeUnit.NANOSECONDS));
       }
@@ -4769,13 +5052,12 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
         requireNonNull(key);
         requireNonNull(unit);
         requireArgument(duration >= 0, "duration cannot be negative: %s %s", duration, unit);
-        Object lookupKey = cache.nodeFactory.newLookupKey(key);
-        Node<K, V> node = cache.data.get(lookupKey);
+        Node<K, V> node = cache.getNode(key);
         if (node != null) {
           long extension;
           long durationNanos = TimeUnit.NANOSECONDS.convert(duration, unit);
           synchronized (node) {
-            long now = cache.expirationTicker().read();
+            long now = cache.readExpirationTicker();
             V value = node.getValue();
             if ((value == null) || cache.isComputingAsync(value)
                 || cache.hasExpired(node, now)) {
@@ -4794,7 +5076,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
         requireNonNull(unit);
         requireNonNull(value);
         requireArgument(duration >= 0, "duration cannot be negative: %s %s", duration, unit);
-        return cache.isAsync
+        return cache.isAsync()
             ? putAsync(key, value, duration, unit)
             : putSync(key, value, duration, unit, /* onlyIfAbsent= */ false);
       }
@@ -4802,7 +5084,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
         requireNonNull(unit);
         requireNonNull(value);
         requireArgument(duration >= 0, "duration cannot be negative: %s %s", duration, unit);
-        return cache.isAsync
+        return cache.isAsync()
             ? putIfAbsentAsync(key, value, duration, unit)
             : putSync(key, value, duration, unit, /* onlyIfAbsent= */ true);
       }
@@ -4880,7 +5162,7 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
         var expiry = new FixedExpireAfterWrite<K, V>(
             toNanosSaturated(duration), TimeUnit.NANOSECONDS);
 
-        return cache.isAsync
+        return cache.isAsync()
             ? computeAsync(key, remappingFunction, expiry)
             : cache.compute(key, remappingFunction, expiry, /* recordLoad= */ true);
       }
@@ -4963,12 +5245,11 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
       @Override public OptionalLong ageOf(K key, TimeUnit unit) {
         requireNonNull(key);
         requireNonNull(unit);
-        Object lookupKey = cache.nodeFactory.newLookupKey(key);
-        Node<K, V> node = cache.data.get(lookupKey);
+        Node<K, V> node = cache.getNode(key);
         if (node == null) {
           return OptionalLong.empty();
         }
-        long now = cache.expirationTicker().read();
+        long now = cache.readExpirationTicker();
         boolean expired = cache.hasExpired(node, now);
         V value = node.getValue();
         if ((value == null) || expired || cache.isComputingAsync(value)) {
@@ -5045,8 +5326,8 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
 
     @SuppressWarnings("unchecked")
     BoundedLocalAsyncCache(Caffeine<K, V> builder) {
-      cache = (BoundedLocalCache<K, CompletableFuture<V>>) LocalCacheFactory
-          .newBoundedLocalCache(builder, /* cacheLoader= */ null, /* isAsync= */ true);
+      cache = (BoundedLocalCache<K, CompletableFuture<V>>) (BoundedLocalCache<?, ?>)
+          new BoundedLocalCache<>(builder, /* cacheLoader= */ null, /* isAsync= */ true);
     }
 
     @Override
@@ -5104,8 +5385,8 @@ abstract class BoundedLocalCache<K, V> extends BLCHeader.DrainStatusRef
     @SuppressWarnings("unchecked")
     BoundedLocalAsyncLoadingCache(Caffeine<K, V> builder, AsyncCacheLoader<? super K, V> loader) {
       super(loader);
-      cache = (BoundedLocalCache<K, CompletableFuture<V>>) LocalCacheFactory
-          .newBoundedLocalCache(builder, loader, /* isAsync= */ true);
+      cache = (BoundedLocalCache<K, CompletableFuture<V>>) (BoundedLocalCache<?, ?>)
+          new BoundedLocalCache<>(builder, (AsyncCacheLoader<K, V>) loader, /* isAsync= */ true);
     }
 
     @Override
@@ -5151,8 +5432,163 @@ final class BLCHeader {
 
   private BLCHeader() {}
 
+  static class ReadMostlyHeader<K, V> {
+    final ConcurrentHashMap<Object, Node<K, V>> data;
+    final NodeFactory<K, V> nodeFactory;
+    final MpscGrowableArrayQueue<Runnable> writeBuffer;
+    final ReentrantLock evictionLock;
+    final Executor executor;
+    final Weigher<K, V> weigher;
+    final Ticker expirationTicker;
+    final StatsCounter statsCounter;
+    final BoundedLocalCache.PerformCleanupTask drainBuffersTask;
+
+    final int features;
+
+    volatile Buffer<Node<K, V>> readBuffer;
+
+    ReadMostlyHeader(Caffeine<K, V> builder, boolean isAsync) {
+      executor = builder.getExecutor();
+      features = BoundedLocalCache.featuresFor(builder, isAsync);
+      evictionLock = new ReentrantLock();
+      weigher = builder.getWeigher(isAsync);
+      nodeFactory = NodeFactory.newFactory(builder, isAsync);
+      data = new ConcurrentHashMap<>(builder.getInitialCapacity());
+      writeBuffer =
+          new MpscGrowableArrayQueue<>(
+              BoundedLocalCache.WRITE_BUFFER_MIN, BoundedLocalCache.WRITE_BUFFER_MAX);
+      expirationTicker =
+          ((features & BoundedLocalCache.FEATURE_EXPIRATION_TICKER) == 0)
+              ? Ticker.disabledTicker()
+              : builder.getTicker();
+      statsCounter =
+          builder.isRecordingStats()
+              ? builder.getStatsCounterSupplier().get()
+              : StatsCounter.disabledStatsCounter();
+      drainBuffersTask = new BoundedLocalCache.PerformCleanupTask((BoundedLocalCache<?, ?>) this);
+      if ((features
+              & (BoundedLocalCache.FEATURE_EVICTS
+                  | BoundedLocalCache.FEATURE_EXPIRES_AFTER_READ_MASK))
+          == 0) {
+        readBuffer =
+            ((features
+                    & (BoundedLocalCache.FEATURE_COLLECT_KEYS
+                        | BoundedLocalCache.FEATURE_COLLECT_VALUES))
+                == 0)
+                ? Buffer.disabled()
+                : Buffer.sampled();
+      } else {
+        readBuffer =
+            ((features & BoundedLocalCache.FEATURE_FASTPATH) == 0)
+                ? new BoundedBuffer<>()
+                : Buffer.disabled();
+      }
+    }
+  }
+
+  abstract static class ColdReadMostlyHeader<K, V> extends ReadMostlyHeader<K, V> {
+    static final VarHandle EXPIRES_AFTER_ACCESS_NANOS =
+        fieldVarHandle(
+            MethodHandles.lookup(),
+            "expiresAfterAccessNanos",
+            VarHandle.class,
+            ColdReadMostlyHeader.class,
+            long.class);
+    static final VarHandle EXPIRES_AFTER_WRITE_NANOS =
+        fieldVarHandle(
+            MethodHandles.lookup(),
+            "expiresAfterWriteNanos",
+            VarHandle.class,
+            ColdReadMostlyHeader.class,
+            long.class);
+    static final VarHandle REFRESH_AFTER_WRITE_NANOS =
+        fieldVarHandle(
+            MethodHandles.lookup(),
+            "refreshAfterWriteNanos",
+            VarHandle.class,
+            ColdReadMostlyHeader.class,
+            long.class);
+    static final VarHandle REFRESHES =
+        fieldVarHandle(
+            MethodHandles.lookup(),
+            "refreshes",
+            VarHandle.class,
+            ColdReadMostlyHeader.class,
+            ConcurrentMap.class);
+
+    final @Nullable RemovalListener<K, V> evictionListener;
+    final @Nullable RemovalListener<K, V> removalListener;
+    final @Nullable AsyncCacheLoader<K, V> cacheLoader;
+    final @Nullable ReferenceQueue<K> keyReferenceQueue;
+    final @Nullable ReferenceQueue<V> valueReferenceQueue;
+    final @Nullable Expiry<K, V> expiry;
+    final @Nullable WriteOrderDeque<Node<K, V>> writeOrderDeque;
+    final @Nullable AccessOrderDeque<Node<K, V>> accessOrderWindowDeque;
+    final @Nullable AccessOrderDeque<Node<K, V>> accessOrderProbationDeque;
+    final @Nullable AccessOrderDeque<Node<K, V>> accessOrderProtectedDeque;
+    final @Nullable WindowClimber climber;
+    final @Nullable FrequencySketch sketch;
+    final @Nullable TimerWheel<K, V> timerWheel;
+    final @Nullable Pacer pacer;
+    final Consumer<Node<K, V>> accessPolicy;
+
+    volatile long expiresAfterAccessNanos;
+    volatile long expiresAfterWriteNanos;
+    volatile long refreshAfterWriteNanos;
+    volatile @Nullable ConcurrentMap<Object, CompletableFuture<?>> refreshes;
+
+    @Nullable Set<K> keySet;
+    @Nullable Collection<V> values;
+    @Nullable Set<Map.Entry<K, V>> entrySet;
+
+    @SuppressWarnings("GuardedBy")
+    ColdReadMostlyHeader(
+        Caffeine<K, V> builder, @Nullable AsyncCacheLoader<K, V> cacheLoader, boolean isAsync) {
+      super(builder, isAsync);
+      this.cacheLoader = cacheLoader;
+      evictionListener = builder.getEvictionListener(isAsync);
+      removalListener =
+          (builder.removalListener != null) ? builder.getRemovalListener(isAsync) : null;
+      keyReferenceQueue = builder.isStrongKeys() ? null : new ReferenceQueue<>();
+      valueReferenceQueue = builder.isStrongValues() ? null : new ReferenceQueue<>();
+      expiry = builder.expiresVariable() ? builder.getExpiry(isAsync) : null;
+      boolean evicts = (features & BoundedLocalCache.FEATURE_EVICTS) != 0;
+      boolean expiresAfterAccess = (features & BoundedLocalCache.FEATURE_EXPIRES_AFTER_ACCESS) != 0;
+      boolean expiresAfterWrite = (features & BoundedLocalCache.FEATURE_EXPIRES_AFTER_WRITE) != 0;
+      boolean expiresVariable = (features & BoundedLocalCache.FEATURE_EXPIRES_VARIABLE) != 0;
+      boolean expires = (features & BoundedLocalCache.FEATURE_EXPIRES_MASK) != 0;
+      writeOrderDeque = expiresAfterWrite ? new WriteOrderDeque<>() : null;
+      accessOrderWindowDeque = (evicts || expiresAfterAccess) ? new AccessOrderDeque<>() : null;
+      accessOrderProbationDeque = evicts ? new AccessOrderDeque<>() : null;
+      accessOrderProtectedDeque = evicts ? new AccessOrderDeque<>() : null;
+      climber = evicts ? new WindowClimber() : null;
+      sketch = evicts ? new FrequencySketch() : null;
+      timerWheel = expiresVariable ? new TimerWheel<>() : null;
+      Scheduler scheduler = builder.getScheduler();
+      pacer =
+          (expires && (scheduler != Scheduler.disabledScheduler())) ? new Pacer(scheduler) : null;
+      @SuppressWarnings("unchecked")
+      var self = (BoundedLocalCache<K, V>) this;
+      accessPolicy = node -> self.onAccess(node, BoundedLocalCache.Access.HIT);
+      if (builder.expiresAfterAccess()) {
+        EXPIRES_AFTER_ACCESS_NANOS.setRelease(this, builder.getExpiresAfterAccessNanos());
+      }
+      if (builder.expiresAfterWrite()) {
+        EXPIRES_AFTER_WRITE_NANOS.setRelease(this, builder.getExpiresAfterWriteNanos());
+      }
+      if (builder.refreshAfterWrite()) {
+        REFRESH_AFTER_WRITE_NANOS.setRelease(this, builder.getRefreshAfterWriteNanos());
+      }
+    }
+  }
+
+  /**
+   * Pads {@code drainStatus} from read-mostly fields using {@code byte} fields so HotSpot's
+   * {@code FieldLayoutBuilder} fills any 4-byte alignment gap in parent classes rather than
+   * backfilling {@code drainStatus} into a read-mostly cache line.
+   */
   @SuppressWarnings({"PMD.OneDeclarationPerLine", "unused"})
-  static class PadDrainStatus {
+  static class PadDrainStatus<K, V> extends ColdReadMostlyHeader<K, V> {
     byte p000, p001, p002, p003, p004, p005, p006, p007;
     byte p008, p009, p010, p011, p012, p013, p014, p015;
     byte p016, p017, p018, p019, p020, p021, p022, p023;
@@ -5168,12 +5604,28 @@ final class BLCHeader {
     byte p096, p097, p098, p099, p100, p101, p102, p103;
     byte p104, p105, p106, p107, p108, p109, p110, p111;
     byte p112, p113, p114, p115, p116, p117, p118, p119;
+    byte p120, p121, p122, p123, p124, p125, p126, p127;
+
+    PadDrainStatus(
+        Caffeine<K, V> builder, @Nullable AsyncCacheLoader<K, V> cacheLoader, boolean isAsync) {
+      super(builder, cacheLoader, isAsync);
+    }
   }
 
   /** Enforces a memory layout to avoid false sharing by padding the drain status. */
-  abstract static class DrainStatusRef extends PadDrainStatus {
-    static final VarHandle DRAIN_STATUS = fieldVarHandle(MethodHandles.lookup(),
-        "drainStatus", VarHandle.class, DrainStatusRef.class, int.class);
+  abstract static class DrainStatusRef<K, V> extends PadDrainStatus<K, V> {
+    static final VarHandle DRAIN_STATUS =
+        fieldVarHandle(
+            MethodHandles.lookup(),
+            "drainStatus",
+            VarHandle.class,
+            DrainStatusRef.class,
+            int.class);
+
+    DrainStatusRef(
+        Caffeine<K, V> builder, @Nullable AsyncCacheLoader<K, V> cacheLoader, boolean isAsync) {
+      super(builder, cacheLoader, isAsync);
+    }
 
     /** A drain is not taking place. */
     static final int IDLE = 0;
@@ -5225,6 +5677,32 @@ final class BLCHeader {
 
     boolean casDrainStatus(int expect, int update) {
       return DRAIN_STATUS.compareAndSet(this, expect, update);
+    }
+  }
+
+  /** Pads eviction-state fields 128 bytes past {@code drainStatus} (4B + 124B). */
+  @SuppressWarnings({"PMD.OneDeclarationPerLine", "unused"})
+  static class PadEvictionState<K, V> extends DrainStatusRef<K, V> {
+    byte p128, p129, p130, p131, p132, p133, p134, p135;
+    byte p136, p137, p138, p139, p140, p141, p142, p143;
+    byte p144, p145, p146, p147, p148, p149, p150, p151;
+    byte p152, p153, p154, p155, p156, p157, p158, p159;
+    byte p160, p161, p162, p163, p164, p165, p166, p167;
+    byte p168, p169, p170, p171, p172, p173, p174, p175;
+    byte p176, p177, p178, p179, p180, p181, p182, p183;
+    byte p184, p185, p186, p187, p188, p189, p190, p191;
+    byte p192, p193, p194, p195, p196, p197, p198, p199;
+    byte p200, p201, p202, p203, p204, p205, p206, p207;
+    byte p208, p209, p210, p211, p212, p213, p214, p215;
+    byte p216, p217, p218, p219, p220, p221, p222, p223;
+    byte p224, p225, p226, p227, p228, p229, p230, p231;
+    byte p232, p233, p234, p235, p236, p237, p238, p239;
+    byte p240, p241, p242, p243, p244, p245, p246, p247;
+    byte p248, p249, p250, p251;
+
+    PadEvictionState(
+        Caffeine<K, V> builder, @Nullable AsyncCacheLoader<K, V> cacheLoader, boolean isAsync) {
+      super(builder, cacheLoader, isAsync);
     }
   }
 }

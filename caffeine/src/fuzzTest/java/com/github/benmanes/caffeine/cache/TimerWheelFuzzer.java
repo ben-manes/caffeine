@@ -18,9 +18,6 @@ package com.github.benmanes.caffeine.cache;
 import static com.github.benmanes.caffeine.cache.TimerWheel.SPANS;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.Mockito.when;
 
 import java.lang.ref.ReferenceQueue;
 import java.util.ArrayList;
@@ -31,10 +28,10 @@ import java.util.Set;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.NullUnmarked;
 import org.jspecify.annotations.Nullable;
-import org.mockito.Mockito;
 
 import com.code_intelligence.jazzer.api.FuzzedDataProvider;
 import com.code_intelligence.jazzer.junit.FuzzTest;
+import com.github.benmanes.caffeine.cache.TimerWheel.Evictor;
 import com.google.errorprone.annotations.Var;
 
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
@@ -63,34 +60,32 @@ final class TimerWheelFuzzer {
     var allTimers = new ArrayList<Timer>();
     var inWheel = new HashSet<Timer>();
 
-    // The previous input's mock is reachable from its own stubbing, so Mockito never releases it
-    Mockito.framework().clearInlineMocks();
-    BoundedLocalCache<Object, Object> cache = Mockito.mock();
-
     // An eviction notifies a removal listener, which may run on the caller's thread and re-enter
     // the cache. The wheel is then observed while a bucket is detached, so a nested operation must
     // leave the structure well-formed and must not strand the entries being processed
-    var suppressed = new boolean[1];
-    when(cache.evictEntry(any(), any(), anyLong())).then(invocation -> {
-      Node<Object, Object> node = invocation.getArgument(0);
-      long now = invocation.getArgument(2);
-      if (node.getVariableTime() - now > 0) {
-        throw new AssertionError("Expired entry should not be in the future (time="
-            + node.getVariableTime() + ", clock=" + now + ")");
-      }
+    var evictor = new Evictor<Object, Object>() {
+      boolean suppressed;
 
-      inWheel.remove(node);
-
-      if (!suppressed[0]) {
-        suppressed[0] = true;
-        try {
-          reenter(data, timerWheel, allTimers, inWheel, cache);
-        } finally {
-          suppressed[0] = false;
+      @Override public boolean evictEntry(
+          Node<Object, Object> node, RemovalCause cause, long now) {
+        if (node.getVariableTime() - now > 0) {
+          throw new AssertionError("Expired entry should not be in the future (time="
+              + node.getVariableTime() + ", clock=" + now + ")");
         }
+
+        inWheel.remove(node);
+
+        if (!suppressed) {
+          suppressed = true;
+          try {
+            reenter(data, timerWheel, allTimers, inWheel, this);
+          } finally {
+            suppressed = false;
+          }
+        }
+        return true;
       }
-      return true;
-    });
+    };
 
     int operations = data.consumeInt(0, 200);
     for (int i = 0; i < operations; i++) {
@@ -106,7 +101,7 @@ final class TimerWheelFuzzer {
           break;
         }
         case ADVANCE: {
-          clock = advance(data, clock, timerWheel, cache, maxOffset);
+          clock = advance(data, clock, timerWheel, evictor, maxOffset);
           break;
         }
       }
@@ -126,8 +121,8 @@ final class TimerWheelFuzzer {
     // completeness when there's enough room for a full MAX_SPAN advance, since the wheel
     // needs a full rotation to cascade and expire all levels.
     if (!inWheel.isEmpty() && (maxSafeOffset(clock) >= MAX_SPAN)) {
-      suppressed[0] = true;
-      timerWheel.advance(cache, clock + MAX_SPAN, Integer.MAX_VALUE);
+      evictor.suppressed = true;
+      timerWheel.advance(evictor, clock + MAX_SPAN, Integer.MAX_VALUE);
 
       assertWithMessage("All entries should be expired after advancing past MAX_SPAN")
           .that(inWheel).isEmpty();
@@ -138,7 +133,7 @@ final class TimerWheelFuzzer {
   }
 
   private static long advance(FuzzedDataProvider data, long clock,
-      TimerWheel<Object, Object> timerWheel, BoundedLocalCache<Object, Object> cache,
+      TimerWheel<Object, Object> timerWheel, Evictor<Object, Object> evictor,
       long maxOffset) {
     long advance = data.consumeLong(0, maxOffset);
     long newClock = clock + advance;
@@ -148,7 +143,7 @@ final class TimerWheelFuzzer {
 
     // The eviction callback validates each entry against the clock that it expired at and updates
     // the reference model, so that a nested advance is accounted for at its own clock
-    timerWheel.advance(cache, newClock, limit);
+    timerWheel.advance(evictor, newClock, limit);
     return newClock;
   }
 
@@ -158,7 +153,7 @@ final class TimerWheelFuzzer {
    * holds, so descheduling one must splice its neighbors rather than strand the chain.
    */
   private static void reenter(FuzzedDataProvider data, TimerWheel<Object, Object> timerWheel,
-      List<Timer> allTimers, Set<Timer> inWheel, BoundedLocalCache<Object, Object> cache) {
+      List<Timer> allTimers, Set<Timer> inWheel, Evictor<Object, Object> evictor) {
     long clock = timerWheel.nanos;
     var reentry = REENTRIES[data.consumeInt(0, REENTRIES.length - 1)];
     switch (reentry) {
@@ -174,7 +169,7 @@ final class TimerWheelFuzzer {
         break;
       }
       case ADVANCE: {
-        timerWheel.advance(cache, clock + data.consumeLong(0, maxSafeOffset(clock)),
+        timerWheel.advance(evictor, clock + data.consumeLong(0, maxSafeOffset(clock)),
             Integer.MAX_VALUE);
         break;
       }
