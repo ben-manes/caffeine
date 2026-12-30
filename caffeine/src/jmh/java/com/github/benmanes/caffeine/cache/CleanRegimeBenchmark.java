@@ -135,7 +135,7 @@ public class CleanRegimeBenchmark {
     return pool;
   }
 
-  private static int[] buildZipfTrace(int len, int domainSize, double skew, long seed) {
+  private static int[] buildZipfianTrace(int len, int domainSize, double skew, long seed) {
     double[] cumulative = new double[domainSize];
     @Var double sum = 0.0;
     for (int i = 1; i <= domainSize; i++) {
@@ -178,7 +178,7 @@ public class CleanRegimeBenchmark {
   @SuppressWarnings("PMD.AvoidArrayLoops")
   private static int[] buildScanTrace(
       int len, int hotDomain, int totalKeys, int scanPercent, double skew, long seed) {
-    int[] hot = buildZipfTrace(len, hotDomain, skew, seed);
+    int[] hot = buildZipfianTrace(len, hotDomain, skew, seed);
     int[] trace = new int[len];
     int coldSpan = totalKeys - hotDomain;
     @Var long state = seed ^ 0x123456789ABCDEF0L;
@@ -364,17 +364,17 @@ public class CleanRegimeBenchmark {
   /* ========================================================================================== */
 
   @State(Scope.Benchmark)
-  public static class ReadOnly1CState {
+  public static class ReadOnlySingleCacheState {
     Integer[] keys;
     Integer[] valuesA;
-    int[] zipfTrace;
+    int[] zipfianTrace;
     Cache<Integer, Integer> cache;
 
     @Setup(Level.Trial)
     public void setup() {
       keys = buildIntegerPool(GET_PUT_DOMAIN, 0);
       valuesA = buildIntegerPool(GET_PUT_DOMAIN, 0);
-      zipfTrace = buildZipfTrace(TRACE_LEN, GET_PUT_DOMAIN, 0.99, 101L);
+      zipfianTrace = buildZipfianTrace(TRACE_LEN, GET_PUT_DOMAIN, 0.99, 101L);
       cache = Caffeine.newBuilder().maximumSize(GET_PUT_CAP).build();
       primeAndPopulateGetPut(cache, GET_PUT_CAP, GET_PUT_DOMAIN, keys, valuesA);
     }
@@ -387,16 +387,16 @@ public class CleanRegimeBenchmark {
 
   @Benchmark
   @Threads(8)
-  public @Nullable Integer getPut1C_readOnly8T(ReadOnly1CState s, ThreadState t) {
-    return s.cache.getIfPresent(s.keys[s.zipfTrace[t.nextPosition()]]);
+  public @Nullable Integer getPut1C_readOnly8T(ReadOnlySingleCacheState s, ThreadState t) {
+    return s.cache.getIfPresent(s.keys[s.zipfianTrace[t.nextPosition()]]);
   }
 
   @State(Scope.Benchmark)
-  public static class ReadWrite1CState {
+  public static class ReadWriteSingleCacheState {
     Integer[] keys;
     Integer[] valuesA;
     Integer[] valuesB;
-    int[] zipfTrace;
+    int[] zipfianTrace;
     byte[] writeMask25;
     Cache<Integer, Integer> cache;
 
@@ -405,7 +405,7 @@ public class CleanRegimeBenchmark {
       keys = buildIntegerPool(GET_PUT_DOMAIN, 0);
       valuesA = buildIntegerPool(GET_PUT_DOMAIN, 0);
       valuesB = buildIntegerPool(GET_PUT_DOMAIN, ALT_OFFSET);
-      zipfTrace = buildZipfTrace(TRACE_LEN, GET_PUT_DOMAIN, 0.99, 102L);
+      zipfianTrace = buildZipfianTrace(TRACE_LEN, GET_PUT_DOMAIN, 0.99, 102L);
       writeMask25 = buildPercentMask(TRACE_LEN, 25, 202L);
       cache = Caffeine.newBuilder().maximumSize(GET_PUT_CAP).build();
       primeAndPopulateGetPut(cache, GET_PUT_CAP, GET_PUT_DOMAIN, keys, valuesA);
@@ -419,9 +419,9 @@ public class CleanRegimeBenchmark {
 
   @Benchmark
   @Threads(8)
-  public @Nullable Integer getPut1C_readWrite8T(ReadWrite1CState s, ThreadState t) {
+  public @Nullable Integer getPut1C_readWrite8T(ReadWriteSingleCacheState s, ThreadState t) {
     int position = t.nextPosition();
-    int id = s.zipfTrace[position];
+    int id = s.zipfianTrace[position];
     Integer key = s.keys[id];
     if (s.writeMask25[position] == 0) {
       return s.cache.getIfPresent(key);
@@ -433,11 +433,11 @@ public class CleanRegimeBenchmark {
   }
 
   @State(Scope.Benchmark)
-  public static class ReadHeavy1CState {
+  public static class ReadHeavySingleCacheState {
     Integer[] keys;
     Integer[] valuesA;
     Integer[] valuesB;
-    int[] zipfTrace;
+    int[] zipfianTrace;
     byte[] writeMask5;
     Cache<Integer, Integer> cache;
 
@@ -446,7 +446,7 @@ public class CleanRegimeBenchmark {
       keys = buildIntegerPool(GET_PUT_DOMAIN, 0);
       valuesA = buildIntegerPool(GET_PUT_DOMAIN, 0);
       valuesB = buildIntegerPool(GET_PUT_DOMAIN, ALT_OFFSET);
-      zipfTrace = buildZipfTrace(TRACE_LEN, GET_PUT_DOMAIN, 0.99, 103L);
+      zipfianTrace = buildZipfianTrace(TRACE_LEN, GET_PUT_DOMAIN, 0.99, 103L);
       writeMask5 = buildPercentMask(TRACE_LEN, 5, 203L);
       cache = Caffeine.newBuilder().maximumSize(GET_PUT_CAP).build();
       primeAndPopulateGetPut(cache, GET_PUT_CAP, GET_PUT_DOMAIN, keys, valuesA);
@@ -460,9 +460,9 @@ public class CleanRegimeBenchmark {
 
   @Benchmark
   @Threads(1)
-  public @Nullable Integer getPut1C_readHeavy1T(ReadHeavy1CState s, ThreadState t) {
+  public @Nullable Integer getPut1C_readHeavy1T(ReadHeavySingleCacheState s, ThreadState t) {
     int position = t.nextPosition();
-    int id = s.zipfTrace[position];
+    int id = s.zipfianTrace[position];
     Integer key = s.keys[id];
     if (s.writeMask5[position] == 0) {
       return s.cache.getIfPresent(key);
@@ -474,7 +474,7 @@ public class CleanRegimeBenchmark {
   }
 
   @State(Scope.Benchmark)
-  public static class EvictScan1CState {
+  public static class EvictScanSingleCacheState {
     Integer[] keys;
     Integer[] valuesA;
     Integer[] valuesB;
@@ -504,7 +504,7 @@ public class CleanRegimeBenchmark {
 
   @Benchmark
   @Threads(1)
-  public Integer evict1C_scan1T(EvictScan1CState s, ThreadState t) {
+  public Integer evict1C_scan1T(EvictScanSingleCacheState s, ThreadState t) {
     int position = t.nextPosition();
     int id = s.scanTrace[position];
     Integer key = s.keys[id];
@@ -519,11 +519,11 @@ public class CleanRegimeBenchmark {
   }
 
   @State(Scope.Benchmark)
-  public static class ExpiryWrite1CState {
+  public static class ExpiryWriteSingleCacheState {
     Integer[] keys;
     Integer[] valuesA;
     Integer[] valuesB;
-    int[] zipfTrace;
+    int[] zipfianTrace;
     byte[] writeMask50;
     LocalTicker ticker;
     Cache<Integer, Integer> cache;
@@ -533,7 +533,7 @@ public class CleanRegimeBenchmark {
       keys = buildIntegerPool(SMALL_CAP, 0);
       valuesA = buildIntegerPool(SMALL_CAP, 0);
       valuesB = buildIntegerPool(SMALL_CAP, ALT_OFFSET);
-      zipfTrace = buildZipfTrace(TRACE_LEN, SMALL_CAP, 0.99, 105L);
+      zipfianTrace = buildZipfianTrace(TRACE_LEN, SMALL_CAP, 0.99, 105L);
       writeMask50 = buildPercentMask(TRACE_LEN, 50, 205L);
       ticker = new LocalTicker();
       // Uses Runnable::run so logical-ticker UpdateTask/WriteOrderDeque reordering is synchronous.
@@ -558,12 +558,12 @@ public class CleanRegimeBenchmark {
 
   @Benchmark
   @Threads(1)
-  public @Nullable Integer expiryWrite1C_1T(ExpiryWrite1CState s, ThreadState t) {
+  public @Nullable Integer expiryWrite1C_1T(ExpiryWriteSingleCacheState s, ThreadState t) {
     int position = t.nextPosition();
     if ((t.step & 255) == 0) {
       s.ticker.advance(EXPIRY_TICK_STEP_NANOS);
     }
-    int id = s.zipfTrace[position];
+    int id = s.zipfianTrace[position];
     Integer key = s.keys[id];
     if (s.writeMask50[position] == 0) {
       return s.cache.getIfPresent(key);
@@ -575,11 +575,11 @@ public class CleanRegimeBenchmark {
   }
 
   @State(Scope.Benchmark)
-  public static class Refresh1CState {
+  public static class RefreshSingleCacheState {
     Integer[] keys;
     Integer[] valuesA;
     Integer[] valuesB;
-    int[] zipfTrace;
+    int[] zipfianTrace;
     byte[] writeMask25;
     PaddedTicker ticker;
     LoadingCache<Integer, Integer> cache;
@@ -589,7 +589,7 @@ public class CleanRegimeBenchmark {
       keys = buildIntegerPool(SMALL_CAP, 0);
       valuesA = buildIntegerPool(SMALL_CAP, 0);
       valuesB = buildIntegerPool(SMALL_CAP, ALT_OFFSET);
-      zipfTrace = buildZipfTrace(TRACE_LEN, SMALL_CAP, 0.80, 106L);
+      zipfianTrace = buildZipfianTrace(TRACE_LEN, SMALL_CAP, 0.80, 106L);
       writeMask25 = buildPercentMask(TRACE_LEN, 25, 206L);
       ticker = new PaddedTicker();
       // Uses Runnable::run so logical-ticker refreshes do not flood ForkJoinPool.commonPool().
@@ -626,12 +626,12 @@ public class CleanRegimeBenchmark {
 
   @Benchmark
   @Threads(4)
-  public Integer refresh1C_4T(Refresh1CState s, ThreadState t) {
+  public Integer refresh1C_4T(RefreshSingleCacheState s, ThreadState t) {
     int position = t.nextPosition();
     if (t.slot == 0 && (t.step & 1023) == 0) {
       s.ticker.advance(REFRESH_TICK_STEP_NANOS);
     }
-    int id = s.zipfTrace[position];
+    int id = s.zipfianTrace[position];
     Integer key = s.keys[id];
     if (s.writeMask25[position] == 0) {
       return s.cache.get(key);
@@ -643,12 +643,12 @@ public class CleanRegimeBenchmark {
   }
 
   @State(Scope.Benchmark)
-  public static class WeakKeys1CState {
+  public static class WeakKeysSingleCacheState {
     // Strong references prevent GC collection of weak keys during the benchmark.
     Object[] weakKeys;
     Integer[] valuesA;
     Integer[] valuesB;
-    int[] zipfTrace;
+    int[] zipfianTrace;
     byte[] writeMask30;
     Cache<Object, Integer> cache;
 
@@ -657,7 +657,7 @@ public class CleanRegimeBenchmark {
       weakKeys = buildObjectPool(SMALL_CAP);
       valuesA = buildIntegerPool(SMALL_CAP, 0);
       valuesB = buildIntegerPool(SMALL_CAP, ALT_OFFSET);
-      zipfTrace = buildZipfTrace(TRACE_LEN, SMALL_CAP, 0.99, 107L);
+      zipfianTrace = buildZipfianTrace(TRACE_LEN, SMALL_CAP, 0.99, 107L);
       writeMask30 = buildPercentMask(TRACE_LEN, 30, 207L);
       // Matches State3C's weak-keys cache config for direct 1C-vs-3C comparison.
       cache = Caffeine.newBuilder().maximumSize(SMALL_CAP).weakKeys().recordStats().build();
@@ -675,9 +675,9 @@ public class CleanRegimeBenchmark {
 
   @Benchmark
   @Threads(1)
-  public @Nullable Integer weakKeys1C_1T(WeakKeys1CState s, ThreadState t) {
+  public @Nullable Integer weakKeys1C_1T(WeakKeysSingleCacheState s, ThreadState t) {
     int position = t.nextPosition();
-    int id = s.zipfTrace[position];
+    int id = s.zipfianTrace[position];
     Object key = s.weakKeys[id];
     if (s.writeMask30[position] == 0) {
       return s.cache.getIfPresent(key);
@@ -689,13 +689,13 @@ public class CleanRegimeBenchmark {
   }
 
   @State(Scope.Benchmark)
-  public static class Async1CState {
+  public static class AsyncSingleCacheState {
     Integer[] keys;
     Integer[] valuesA;
     Integer[] valuesB;
     List<CompletableFuture<Integer>> readyFuturesA;
     List<CompletableFuture<Integer>> readyFuturesB;
-    int[] zipfTrace;
+    int[] zipfianTrace;
     byte[] opBucket;
     List<List<Integer>> batches4;
     BiFunction<Integer, Executor, CompletableFuture<Integer>> asyncLoader;
@@ -715,9 +715,9 @@ public class CleanRegimeBenchmark {
         readyFuturesA.add(CompletableFuture.completedFuture(valuesA[i]));
         readyFuturesB.add(CompletableFuture.completedFuture(valuesB[i]));
       }
-      zipfTrace = buildZipfTrace(TRACE_LEN, MIXED_DOMAIN, 0.99, 108L);
+      zipfianTrace = buildZipfianTrace(TRACE_LEN, MIXED_DOMAIN, 0.99, 108L);
       opBucket = buildBucketMask(TRACE_LEN, 208L);
-      batches4 = buildFixedBatches(BATCH_COUNT, 4, zipfTrace, keys, SMALL_CAP / 2);
+      batches4 = buildFixedBatches(BATCH_COUNT, 4, zipfianTrace, keys, SMALL_CAP / 2);
 
       asyncLoader = (k, ex) -> readyFuturesA.get(k);
       asyncBulkLoader =
@@ -746,10 +746,10 @@ public class CleanRegimeBenchmark {
   @Benchmark
   @Threads(4)
   @SuppressWarnings("FutureReturnValueIgnored")
-  public @Nullable Object async1C_4T(Async1CState s, ThreadState t) {
+  public @Nullable Object async1C_4T(AsyncSingleCacheState s, ThreadState t) {
     int position = t.nextPosition();
     int bucket = s.opBucket[position];
-    int id = s.zipfTrace[position];
+    int id = s.zipfianTrace[position];
     Integer key = s.keys[id];
     if (bucket < 45) {
       // 45% synchronous ready-future hit
@@ -770,11 +770,11 @@ public class CleanRegimeBenchmark {
   }
 
   @State(Scope.Benchmark)
-  public static class ComputeFillRemove1CState {
+  public static class ComputeFillRemoveSingleCacheState {
     Integer[] keys;
     Integer[] valuesA;
     Integer[] valuesB;
-    int[] zipfTrace;
+    int[] zipfianTrace;
     byte[] opBucket;
     List<List<Integer>> invalidateBatches;
     BiFunction<Integer, @Nullable Integer, Integer> computeFn;
@@ -787,9 +787,9 @@ public class CleanRegimeBenchmark {
       keys = buildIntegerPool(MIXED_DOMAIN, 0);
       valuesA = buildIntegerPool(MIXED_DOMAIN, 0);
       valuesB = buildIntegerPool(MIXED_DOMAIN, ALT_OFFSET);
-      zipfTrace = buildZipfTrace(TRACE_LEN, MIXED_DOMAIN, 0.80, 109L);
+      zipfianTrace = buildZipfianTrace(TRACE_LEN, MIXED_DOMAIN, 0.80, 109L);
       opBucket = buildBucketMask(TRACE_LEN, 209L);
-      invalidateBatches = buildFixedBatches(BATCH_COUNT, 8, zipfTrace, keys, MIXED_DOMAIN);
+      invalidateBatches = buildFixedBatches(BATCH_COUNT, 8, zipfianTrace, keys, MIXED_DOMAIN);
 
       computeFn =
           (k, oldVal) -> {
@@ -822,10 +822,11 @@ public class CleanRegimeBenchmark {
 
   @Benchmark
   @Threads(4)
-  public @Nullable Integer computeFillRemove1C_4T(ComputeFillRemove1CState s, ThreadState t) {
+  public @Nullable Integer computeFillRemove1C_4T(
+      ComputeFillRemoveSingleCacheState s, ThreadState t) {
     int position = t.nextPosition();
     int bucket = s.opBucket[position];
-    int id = s.zipfTrace[position];
+    int id = s.zipfianTrace[position];
     Integer key = s.keys[id];
     if (bucket < 35) {
       // 35% asMap().compute (insert and update)
@@ -848,10 +849,10 @@ public class CleanRegimeBenchmark {
   }
 
   @State(Scope.Benchmark)
-  public static class LoadGetAll1CState {
+  public static class LoadGetAllSingleCacheState {
     Integer[] keys;
     Integer[] valuesA;
-    int[] zipfTrace;
+    int[] zipfianTrace;
     List<List<Integer>> batches;
     LoadingCache<Integer, Integer> cache;
 
@@ -859,8 +860,8 @@ public class CleanRegimeBenchmark {
     public void setup() {
       keys = buildIntegerPool(MIXED_DOMAIN, 0);
       valuesA = buildIntegerPool(MIXED_DOMAIN, 0);
-      zipfTrace = buildZipfTrace(TRACE_LEN, MIXED_DOMAIN, 0.99, 110L);
-      batches = buildMixedSmallBatches(BATCH_COUNT, zipfTrace, keys, 210L);
+      zipfianTrace = buildZipfianTrace(TRACE_LEN, MIXED_DOMAIN, 0.99, 110L);
+      batches = buildMixedSmallBatches(BATCH_COUNT, zipfianTrace, keys, 210L);
       // Single-key CacheLoader (no loadAll override) routes getAll through loadSequentially.
       cache = Caffeine.newBuilder().maximumSize(SMALL_CAP).build(k -> valuesA[k]);
       for (int i = 0; i < SMALL_CAP; i++) {
@@ -877,7 +878,7 @@ public class CleanRegimeBenchmark {
 
   @Benchmark
   @Threads(1)
-  public Map<Integer, Integer> loadGetAll1C_1T(LoadGetAll1CState s, ThreadState t) {
+  public Map<Integer, Integer> loadGetAll1C_1T(LoadGetAllSingleCacheState s, ThreadState t) {
     return s.cache.getAll(s.batches.get(t.nextPosition() & BATCH_MASK));
   }
 
@@ -902,8 +903,8 @@ public class CleanRegimeBenchmark {
     // Strong references prevent GC collection of weak keys during the benchmark.
     Object[] weakKeys;
 
-    int[] zipfGetPutTrace;
-    int[] zipfSmallTrace;
+    int[] zipfianGetPutTrace;
+    int[] zipfianSmallTrace;
     int[] scanTrace;
     byte[] writeMask5;
     byte[] writeMask25;
@@ -924,8 +925,8 @@ public class CleanRegimeBenchmark {
       valuesB = buildIntegerPool(EVICT_TOTAL_KEYS, ALT_OFFSET);
       weakKeys = buildObjectPool(SMALL_CAP);
 
-      zipfGetPutTrace = buildZipfTrace(TRACE_LEN, GET_PUT_DOMAIN, 0.99, 301L);
-      zipfSmallTrace = buildZipfTrace(TRACE_LEN, SMALL_CAP, 0.99, 302L);
+      zipfianGetPutTrace = buildZipfianTrace(TRACE_LEN, GET_PUT_DOMAIN, 0.99, 301L);
+      zipfianSmallTrace = buildZipfianTrace(TRACE_LEN, SMALL_CAP, 0.99, 302L);
       scanTrace = buildScanTrace(TRACE_LEN, SMALL_CAP, EVICT_TOTAL_KEYS, 20, 0.99, 303L);
       writeMask5 = buildPercentMask(TRACE_LEN, 5, 401L);
       writeMask25 = buildPercentMask(TRACE_LEN, 25, 402L);
@@ -984,8 +985,8 @@ public class CleanRegimeBenchmark {
       // 2. Interleaved warmup across all three caches so Tier 3/C2 records all three
       //    receiver types naturally.
       for (int i = 0; i < WARMUP_3C_OPS; i++) {
-        int idSize = isEvict ? zipfSmallTrace[i] : zipfGetPutTrace[i];
-        int idSmall = zipfSmallTrace[i];
+        int idSize = isEvict ? zipfianSmallTrace[i] : zipfianGetPutTrace[i];
+        int idSmall = zipfianSmallTrace[i];
         bh.consume(sizeCache.getIfPresent(keys[idSize]));
         bh.consume(expiryCache.getIfPresent(keys[idSmall]));
         bh.consume(weakCache.getIfPresent(weakKeys[idSmall]));
@@ -1038,14 +1039,14 @@ public class CleanRegimeBenchmark {
   @Benchmark
   @Threads(8)
   public @Nullable Integer getPut3C_readOnly8T(State3C s, ThreadState t) {
-    return s.sizeCache.getIfPresent(s.keys[s.zipfGetPutTrace[t.nextPosition()]]);
+    return s.sizeCache.getIfPresent(s.keys[s.zipfianGetPutTrace[t.nextPosition()]]);
   }
 
   @Benchmark
   @Threads(8)
   public @Nullable Integer getPut3C_readWrite8T(State3C s, ThreadState t) {
     int position = t.nextPosition();
-    int id = s.zipfGetPutTrace[position];
+    int id = s.zipfianGetPutTrace[position];
     Integer key = s.keys[id];
     if (s.writeMask25[position] == 0) {
       return s.sizeCache.getIfPresent(key);
@@ -1060,7 +1061,7 @@ public class CleanRegimeBenchmark {
   @Threads(1)
   public @Nullable Integer getPut3C_readHeavy1T(State3C s, ThreadState t) {
     int position = t.nextPosition();
-    int id = s.zipfGetPutTrace[position];
+    int id = s.zipfianGetPutTrace[position];
     Integer key = s.keys[id];
     if (s.writeMask5[position] == 0) {
       return s.sizeCache.getIfPresent(key);
@@ -1094,7 +1095,7 @@ public class CleanRegimeBenchmark {
     if ((t.step & 255) == 0) {
       s.expiryTicker.advance(EXPIRY_TICK_STEP_NANOS);
     }
-    int id = s.zipfSmallTrace[position];
+    int id = s.zipfianSmallTrace[position];
     Integer key = s.keys[id];
     if (s.writeMask50[position] == 0) {
       return s.expiryCache.getIfPresent(key);
@@ -1109,7 +1110,7 @@ public class CleanRegimeBenchmark {
   @Threads(1)
   public @Nullable Integer weakKeys3C_1T(State3C s, ThreadState t) {
     int position = t.nextPosition();
-    int id = s.zipfSmallTrace[position];
+    int id = s.zipfianSmallTrace[position];
     Object key = s.weakKeys[id];
     if (s.writeMask30[position] == 0) {
       return s.weakCache.getIfPresent(key);
