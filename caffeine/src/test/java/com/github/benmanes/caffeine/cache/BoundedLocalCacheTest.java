@@ -8938,6 +8938,43 @@ final class BoundedLocalCacheTest {
     return (node.getWeight() == 5);
   }
 
+  @Test
+  void cache_unsupported() {
+    var cache = new BoundedLocalCache<>(Caffeine.newBuilder(),
+        /* cacheLoader= */ null, /* isAsync= */ false);
+    var type = AssertionError.class;
+
+    assertThrows(type, cache::accessOrderWindowDeque);
+    assertThrows(type, cache::accessOrderProbationDeque);
+    assertThrows(type, cache::accessOrderProtectedDeque);
+    assertThrows(type, cache::writeOrderDeque);
+    assertThrows(type, cache::expiresAfterAccessNanos);
+    assertThrows(type, cache::expiresAfterAccessNanosAcquire);
+    assertThrows(type, () -> cache.setExpiresAfterAccessNanos(1L));
+    assertThrows(type, cache::expiresAfterWriteNanos);
+    assertThrows(type, cache::expiresAfterWriteNanosAcquire);
+    assertThrows(type, () -> cache.setExpiresAfterWriteNanos(1L));
+    assertThrows(type, cache::refreshAfterWriteNanos);
+    assertThrows(type, () -> cache.setRefreshAfterWriteNanos(1L));
+    assertThrows(type, cache::timerWheel);
+    assertThrows(type, cache::frequencySketch);
+    assertThrows(type, cache::maximum);
+    assertThrows(type, cache::maximumAcquire);
+    assertThrows(type, cache::windowMaximum);
+    assertThrows(type, cache::mainProtectedMaximum);
+    assertThrows(type, () -> cache.setMaximum(1L));
+    assertThrows(type, () -> cache.setWindowMaximum(1L));
+    assertThrows(type, () -> cache.setMainProtectedMaximum(1L));
+    assertThrows(type, cache::weightedSize);
+    assertThrows(type, cache::weightedSizeAcquire);
+    assertThrows(type, cache::windowWeightedSize);
+    assertThrows(type, cache::mainProtectedWeightedSize);
+    assertThrows(type, () -> cache.setWeightedSize(1L));
+    assertThrows(type, () -> cache.setWindowWeightedSize(0));
+    assertThrows(type, () -> cache.setMainProtectedWeightedSize(1L));
+    assertThrows(type, cache::climber);
+  }
+
   @ParameterizedTest
   @CacheSpec(population = Population.SINGLETON, compute = Compute.SYNC,
       initialCapacity = {InitialCapacity.DEFAULT, InitialCapacity.FULL})

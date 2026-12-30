@@ -397,24 +397,28 @@ final class BoundedLocalCache<K, V> extends BLCHeader.PadEvictionState<K, V>
   @GuardedBy("evictionLock")
   @SuppressWarnings({"DataFlowIssue", "NullAway"})
   AccessOrderDeque<Node<K, V>> accessOrderWindowDeque() {
+    assert evicts() || expiresAfterAccess() : "evicts or expiresAfterAccess must be enabled";
     return accessOrderWindowDeque;
   }
 
   @GuardedBy("evictionLock")
   @SuppressWarnings({"DataFlowIssue", "NullAway"})
   AccessOrderDeque<Node<K, V>> accessOrderProbationDeque() {
+    assert evicts() : "evicts must be enabled";
     return accessOrderProbationDeque;
   }
 
   @GuardedBy("evictionLock")
   @SuppressWarnings({"DataFlowIssue", "NullAway"})
   AccessOrderDeque<Node<K, V>> accessOrderProtectedDeque() {
+    assert evicts() : "evicts must be enabled";
     return accessOrderProtectedDeque;
   }
 
   @GuardedBy("evictionLock")
   @SuppressWarnings({"DataFlowIssue", "NullAway"})
   WriteOrderDeque<Node<K, V>> writeOrderDeque() {
+    assert expiresAfterWrite() : "expiresAfterWrite must be enabled";
     return writeOrderDeque;
   }
 
@@ -548,11 +552,6 @@ final class BoundedLocalCache<K, V> extends BLCHeader.PadEvictionState<K, V>
     return isInterner() ? getInternedNode(key) : data.get(new LookupKeyReference<>(key));
   }
 
-  // Kept separate from getWeakNode so miss bursts in put() do not pollute the read method profile.
-  private @Nullable Node<K, V> getWeakNodeForWrite(Object key) {
-    return isInterner() ? getInternedNode(key) : data.get(new LookupKeyReference<>(key));
-  }
-
   private @Nullable Node<K, V> getInternedNode(Object key) {
     return data.get(nodeFactory.newLookupKey(key));
   }
@@ -611,15 +610,18 @@ final class BoundedLocalCache<K, V> extends BLCHeader.PadEvictionState<K, V>
 
   /** Returns how long after the last access to an entry the map will retain that entry. */
   long expiresAfterAccessNanos() {
+    assert expiresAfterAccess() : "expiresAfterAccess must be enabled";
     return (long) EXPIRES_AFTER_ACCESS_NANOS.get(this);
   }
 
   /** Returns how long after the last access to an entry the map will retain that entry. */
   long expiresAfterAccessNanosAcquire() {
+    assert expiresAfterAccess() : "expiresAfterAccess must be enabled";
     return (long) EXPIRES_AFTER_ACCESS_NANOS.getAcquire(this);
   }
 
   void setExpiresAfterAccessNanos(long expireAfterAccessNanos) {
+    assert expiresAfterAccess() : "expiresAfterAccess must be enabled";
     EXPIRES_AFTER_ACCESS_NANOS.setRelease(this, expireAfterAccessNanos);
   }
 
@@ -630,15 +632,18 @@ final class BoundedLocalCache<K, V> extends BLCHeader.PadEvictionState<K, V>
 
   /** Returns how long after the last write to an entry the map will retain that entry. */
   long expiresAfterWriteNanos() {
+    assert expiresAfterWrite() : "expiresAfterWrite must be enabled";
     return (long) EXPIRES_AFTER_WRITE_NANOS.get(this);
   }
 
   /** Returns how long after the last write to an entry the map will retain that entry. */
   long expiresAfterWriteNanosAcquire() {
+    assert expiresAfterWrite() : "expiresAfterWrite must be enabled";
     return (long) EXPIRES_AFTER_WRITE_NANOS.getAcquire(this);
   }
 
   void setExpiresAfterWriteNanos(long expireAfterWriteNanos) {
+    assert expiresAfterWrite() : "expiresAfterWrite must be enabled";
     EXPIRES_AFTER_WRITE_NANOS.setRelease(this, expireAfterWriteNanos);
   }
 
@@ -649,10 +654,12 @@ final class BoundedLocalCache<K, V> extends BLCHeader.PadEvictionState<K, V>
 
   /** Returns how long after the last write an entry becomes a candidate for refresh. */
   long refreshAfterWriteNanos() {
+    assert refreshAfterWrite() : "refreshAfterWrite must be enabled";
     return (long) REFRESH_AFTER_WRITE_NANOS.getAcquire(this);
   }
 
   void setRefreshAfterWriteNanos(long refreshAfterWriteNanos) {
+    assert refreshAfterWrite() : "refreshAfterWrite must be enabled";
     REFRESH_AFTER_WRITE_NANOS.setRelease(this, refreshAfterWriteNanos);
   }
 
@@ -681,6 +688,7 @@ final class BoundedLocalCache<K, V> extends BLCHeader.PadEvictionState<K, V>
 
   @SuppressWarnings({"DataFlowIssue", "NullAway"})
   TimerWheel<K, V> timerWheel() {
+    assert expiresVariable() : "expiresVariable must be enabled";
     return timerWheel;
   }
 
@@ -702,82 +710,98 @@ final class BoundedLocalCache<K, V> extends BLCHeader.PadEvictionState<K, V>
 
   @SuppressWarnings({"DataFlowIssue", "NullAway"})
   FrequencySketch frequencySketch() {
+    assert evicts() : "evicts must be enabled";
     return sketch;
   }
 
   @GuardedBy("evictionLock")
   @SuppressWarnings({"DataFlowIssue", "NullAway"})
   WindowClimber climber() {
+    assert evicts() : "evicts must be enabled";
     return climber;
   }
 
   /** Returns the maximum weighted size. */
   long maximum() {
+    assert evicts() : "evicts must be enabled";
     return (long) MAXIMUM.get(this);
   }
 
   /** Returns the maximum weighted size. */
   long maximumAcquire() {
+    assert evicts() : "evicts must be enabled";
     return (long) MAXIMUM.getAcquire(this);
   }
 
   /** Returns the maximum weighted size of the window space. */
   long windowMaximum() {
+    assert evicts() : "evicts must be enabled";
     return windowMaximum;
   }
 
   /** Returns the maximum weighted size of the main's protected space. */
   long mainProtectedMaximum() {
+    assert evicts() : "evicts must be enabled";
     return mainProtectedMaximum;
   }
 
   @GuardedBy("evictionLock")
   void setMaximum(long maximum) {
+    assert evicts() : "evicts must be enabled";
     MAXIMUM.setRelease(this, maximum);
   }
 
   @GuardedBy("evictionLock")
   void setWindowMaximum(long maximum) {
+    assert evicts() : "evicts must be enabled";
     this.windowMaximum = maximum;
   }
 
   @GuardedBy("evictionLock")
   void setMainProtectedMaximum(long maximum) {
+    assert evicts() : "evicts must be enabled";
     this.mainProtectedMaximum = maximum;
   }
 
   /** Returns the combined weight of the values in the cache (may be negative). */
   long weightedSize() {
+    assert evicts() : "evicts must be enabled";
     return (long) WEIGHTED_SIZE.get(this);
   }
 
   /** Returns the combined weight of the values in the cache (may be negative). */
   long weightedSizeAcquire() {
+    assert evicts() : "evicts must be enabled";
     return (long) WEIGHTED_SIZE.getAcquire(this);
   }
 
   /** Returns the uncorrected combined weight of the values in the window space. */
   long windowWeightedSize() {
+    assert evicts() : "evicts must be enabled";
     return windowWeightedSize;
   }
 
   /** Returns the uncorrected combined weight of the values in the main's protected space. */
   long mainProtectedWeightedSize() {
+    assert evicts() : "evicts must be enabled";
     return mainProtectedWeightedSize;
   }
 
   @GuardedBy("evictionLock")
   void setWeightedSize(long weightedSize) {
+    assert evicts() : "evicts must be enabled";
     WEIGHTED_SIZE.setRelease(this, weightedSize);
   }
 
   @GuardedBy("evictionLock")
   void setWindowWeightedSize(long weightedSize) {
+    assert evicts() : "evicts must be enabled";
     this.windowWeightedSize = weightedSize;
   }
 
   @GuardedBy("evictionLock")
   void setMainProtectedWeightedSize(long weightedSize) {
+    assert evicts() : "evicts must be enabled";
     this.mainProtectedWeightedSize = weightedSize;
   }
 
@@ -2687,11 +2711,11 @@ final class BoundedLocalCache<K, V> extends BLCHeader.PadEvictionState<K, V>
     @Var Node<K, V> node = null;
     @Var Object lookupKey = null;
     for (int attempts = 1; ; attempts++) {
-      @Var Node<K, V> prior = collectKeys() ? getWeakNodeForWrite(key) : data.get(key);
+      @Var Node<K, V> prior = collectKeys() ? getWeakNode(key) : data.get(key);
       if (prior == null) {
         if (node == null) {
           if (newWeight < 0) {
-            newWeight = (hasConfiguredWeigher() || isAsync()) ? weigher.weigh(key, value) : 1;
+            newWeight = weigher.weigh(key, value);
           }
           long now = readExpirationTicker();
           keyRef = referenceKeyForInsertion(key);
@@ -2768,7 +2792,7 @@ final class BoundedLocalCache<K, V> extends BLCHeader.PadEvictionState<K, V>
       @Var boolean mayUpdate = true;
       @Var boolean exceedsTolerance = false;
       if (newWeight < 0) {
-        newWeight = (hasConfiguredWeigher() || isAsync()) ? weigher.weigh(key, value) : 1;
+        newWeight = weigher.weigh(key, value);
       }
       synchronized (prior) {
         if (!prior.isAlive()) {
@@ -2948,7 +2972,7 @@ final class BoundedLocalCache<K, V> extends BLCHeader.PadEvictionState<K, V>
     requireNonNull(key);
     requireNonNull(value);
     var ctx = new ReplaceContext<K, V>();
-    int weight = (hasConfiguredWeigher() || isAsync()) ? weigher.weigh(key, value) : 1;
+    int weight = weigher.weigh(key, value);
     Node<K, V> node = data.computeIfPresent(lookupKey(key), (k, n) -> {
       synchronized (n) {
         requireIsAlive(key, n);
@@ -3008,7 +3032,7 @@ final class BoundedLocalCache<K, V> extends BLCHeader.PadEvictionState<K, V>
     requireNonNull(oldValue);
     requireNonNull(newValue);
     var ctx = new ReplaceContext<K, V>();
-    int weight = (hasConfiguredWeigher() || isAsync()) ? weigher.weigh(key, newValue) : 1;
+    int weight = weigher.weigh(key, newValue);
     Node<K, V> node = data.computeIfPresent(lookupKey(key), (k, n) -> {
       synchronized (n) {
         requireIsAlive(key, n);
@@ -3181,8 +3205,7 @@ final class BoundedLocalCache<K, V> extends BLCHeader.PadEvictionState<K, V>
           return null;
         }
         ctx.now = readExpirationTicker();
-        ctx.newWeight =
-            (hasConfiguredWeigher() || isAsync()) ? weigher.weigh(key, ctx.newValue) : 1;
+        ctx.newWeight = weigher.weigh(key, ctx.newValue);
         var created = nodeFactory.newNode(k, ctx.newValue,
             readValueReferenceQueue(), ctx.newWeight, ctx.now);
         if (hasExpirationTicker()) {
@@ -3222,8 +3245,7 @@ final class BoundedLocalCache<K, V> extends BLCHeader.PadEvictionState<K, V>
             return null;
           }
           ctx.now = readExpirationTicker();
-          ctx.newWeight =
-              (hasConfiguredWeigher() || isAsync()) ? weigher.weigh(key, ctx.newValue) : 1;
+          ctx.newWeight = weigher.weigh(key, ctx.newValue);
           long varTime = expireAfterCreate(key, ctx.newValue, readExpiry(), ctx.now);
 
           n.setValue(ctx.newValue, valueReferenceQueue());
@@ -3383,8 +3405,7 @@ final class BoundedLocalCache<K, V> extends BLCHeader.PadEvictionState<K, V>
         }
         try {
           ctx.now = readExpirationTicker();
-          ctx.newWeight =
-              (hasConfiguredWeigher() || isAsync()) ? weigher.weigh(key, ctx.newValue) : 1;
+          ctx.newWeight = weigher.weigh(key, ctx.newValue);
           long varTime = hasExpirationTicker()
               ? expireAfterCreate(key, ctx.newValue, expiry, ctx.now)
               : 0L;
@@ -3454,8 +3475,7 @@ final class BoundedLocalCache<K, V> extends BLCHeader.PadEvictionState<K, V>
           }
 
           @Var long varTime = 0L;
-          ctx.newWeight =
-              (hasConfiguredWeigher() || isAsync()) ? weigher.weigh(key, ctx.newValue) : 1;
+          ctx.newWeight = weigher.weigh(key, ctx.newValue);
           ctx.now = readExpirationTicker();
           if (ctx.cause == null) {
             if (ctx.newValue != ctx.oldValue) {
